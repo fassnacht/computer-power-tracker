@@ -11,6 +11,12 @@ namespace Cpt.Collectors;
 /// scheme documented there). Platform implementations (Linux RAPL/hwmon — ticket #3,
 /// Windows LHM — ticket #11) come later; keep this interface simple so they can slot in.
 /// </para>
+/// <para>
+/// <b>Key-space ownership:</b> collectors must own disjoint key spaces — two collectors
+/// must never emit the same sensor key (e.g. RAPL and hwmon must not both claim
+/// <c>cpu-0.package_power0</c>). The host warns on duplicate keys when merging collector
+/// output; the sampling loop (ticket #14) must apply the same check before publishing.
+/// </para>
 /// </summary>
 public interface ISensorCollector
 {

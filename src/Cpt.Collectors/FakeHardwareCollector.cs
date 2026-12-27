@@ -6,14 +6,22 @@ namespace Cpt.Collectors;
 /// Deterministic fake-hardware collector for demos and tests (config
 /// <c>collector.fake_hardware: true</c>). It always returns a fixed set of ~20 sensors
 /// covering every <see cref="ComponentGroup"/> and every <see cref="SensorType"/>, including
-/// edge cases (a zero-valued fan/power sensor and a high-value GPU power sensor).
+/// edge cases (zero-valued fan/power sensors, a high-value GPU power sensor and a negative
+/// cold-region temperature sensor).
 /// <para>
 /// <b>Value policy:</b> each sensor has a fixed base value and a jitter amplitude. Every read
 /// jitters each value uniformly within ±jitter around its base, drawn from a seeded
 /// <see cref="Random"/>: the default constructor uses <see cref="DefaultSeed"/>, so the
-/// sequence of values is fully reproducible for a given seed (same seed → same values, on
-/// every platform), while consecutive reads still vary slightly like real hardware. Tests
-/// and demos can therefore rely on exact values by passing an explicit seed.
+/// sequence of values is reproducible for a given seed — same seed → same values on the same
+/// .NET runtime (per the official docs, seeded <see cref="Random"/> sequences are only
+/// guaranteed stable within a runtime, not across runtimes/platforms), while consecutive
+/// reads still vary slightly like real hardware. Tests and demos can therefore rely on exact
+/// values by passing an explicit seed.
+/// </para>
+/// <para>
+/// <b>Thread safety:</b> <see cref="ReadAsync"/> guards the RNG with a lock, so concurrent
+/// reads are safe; the value <i>sequence</i> is then defined by the seed and the call order
+/// of reads, not by thread interleaving.
 /// </para>
 /// <para>
 /// Component toggles and sensor filters (ticket #6) are deliberately NOT applied here —
@@ -38,8 +46,8 @@ public sealed class FakeHardwareCollector : ISensorCollector
         new(ComponentGroup.Gpu, "core_power", SensorType.Power, 285.0, 15.0, "GPU Core Power"),
         new(ComponentGroup.Gpu, "hotspot_temperature", SensorType.Temperature, 78.0, 5.0, "GPU Hotspot Temperature"),
         new(ComponentGroup.Gpu, "memory_temperature", SensorType.Temperature, 62.0, 4.0, "GPU Memory Temperature"),
-        // Motherboard
-        new(ComponentGroup.Motherboard, "tmp0", SensorType.Temperature, 34.5, 3.0, "Motherboard Temperature"),
+        // Motherboard (tmp0 is the deliberate negative-value edge case: cold-region sensor)
+        new(ComponentGroup.Motherboard, "tmp0", SensorType.Temperature, -12.0, 3.0, "Motherboard Temperature"),
         // Memory
         new(ComponentGroup.Memory, "temperature", SensorType.Temperature, 45.0, 3.0, "Memory Temperature"),
         // Storage (sata0_power is the deliberate zero-value edge case)
@@ -61,6 +69,7 @@ public sealed class FakeHardwareCollector : ISensorCollector
     ];
 
     private readonly Random _random;
+    private readonly object _randomLock = new();
 
     /// <summary>Creates the collector with the default seed (reproducible value sequence).</summary>
     public FakeHardwareCollector()
@@ -90,17 +99,27 @@ public sealed class FakeHardwareCollector : ISensorCollector
         cancellationToken.ThrowIfCancellationRequested();
 
         var sensors = new List<HardwareSensor>(SensorTable.Length);
-        foreach (var descriptor in SensorTable)
+        lock (_randomLock)
         {
-            var value = descriptor.BaseValue + (_random.NextDouble() * 2.0 - 1.0) * descriptor.Jitter;
-            sensors.Add(new HardwareSensor
+            foreach (var descriptor in SensorTable)
             {
-                Key = SensorKeys.Build(descriptor.Component, 0, descriptor.Role),
-                Component = descriptor.Component,
-                Type = descriptor.Type,
-                Value = Math.Max(0.0, value),
-                Name = descriptor.Name,
-            });
+                var value = descriptor.BaseValue + (_random.NextDouble() * 2.0 - 1.0) * descriptor.Jitter;
+                if (descriptor.Type != SensorType.Temperature)
+                {
+                    // Power draw, fan speed and voltage cannot be negative; temperatures can
+                    // (cold-region sensors), so only non-temperature values are clamped.
+                    value = Math.Max(0.0, value);
+                }
+
+                sensors.Add(new HardwareSensor
+                {
+                    Key = SensorKeys.Build(descriptor.Component, 0, descriptor.Role),
+                    Component = descriptor.Component,
+                    Type = descriptor.Type,
+                    Value = value,
+                    Name = descriptor.Name,
+                });
+            }
         }
 
         return Task.FromResult<IReadOnlyList<HardwareSensor>>(sensors);

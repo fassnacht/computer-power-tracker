@@ -16,8 +16,9 @@ public static class SensorTableFormatter
 
     /// <summary>
     /// Renders <paramref name="sensors"/> as an aligned table (one header row + one row per
-    /// sensor). Values use the invariant culture, rounded to 2 decimals with trailing zeros
-    /// trimmed (e.g. <c>1200</c>, <c>12.12</c>).
+    /// sensor, joined by <see cref="Environment.NewLine"/>; no trailing newline). Values use
+    /// the invariant culture, rounded to 2 decimals with trailing zeros trimmed
+    /// (e.g. <c>1200</c>, <c>12.12</c>); negative zero renders as <c>0</c>.
     /// </summary>
     /// <returns>The table text; empty when <paramref name="sensors"/> is empty.</returns>
     public static string Format(IReadOnlyList<HardwareSensor> sensors)
@@ -49,18 +50,18 @@ public static class SensorTableFormatter
                 rows.Max(row => row[column].Length));
         }
 
-        var builder = new StringBuilder();
-        AppendRow(builder, Headers, widths);
+        var lines = new List<string>(rows.Count + 1) { RenderRow(Headers, widths) };
         foreach (var row in rows)
         {
-            AppendRow(builder, row, widths);
+            lines.Add(RenderRow(row, widths));
         }
 
-        return builder.ToString();
+        return string.Join(Environment.NewLine, lines);
     }
 
-    private static void AppendRow(StringBuilder builder, IReadOnlyList<string> cells, int[] widths)
+    private static string RenderRow(IReadOnlyList<string> cells, int[] widths)
     {
+        var builder = new StringBuilder();
         for (var column = 0; column < cells.Count; column++)
         {
             if (column > 0)
@@ -75,9 +76,17 @@ public static class SensorTableFormatter
             }
         }
 
-        builder.AppendLine();
+        return builder.ToString();
     }
 
-    private static string FormatValue(double value) =>
-        Math.Round(value, 2, MidpointRounding.AwayFromZero).ToString("0.##", CultureInfo.InvariantCulture);
+    private static string FormatValue(double value)
+    {
+        var rounded = Math.Round(value, 2, MidpointRounding.AwayFromZero);
+        if (rounded == 0.0)
+        {
+            rounded = 0.0; // normalize negative zero (-0.004 must render as "0", not "-0")
+        }
+
+        return rounded.ToString("0.##", CultureInfo.InvariantCulture);
+    }
 }

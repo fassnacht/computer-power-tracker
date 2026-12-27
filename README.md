@@ -84,6 +84,8 @@ Download prebuilt executables from the [Releases](https://github.com/fassnacht/c
 | `homeassistant/sensor/<host>/<sensor-key>/config` | discovery JSON | Home Assistant auto-discovery (retained) |
 | `<topic_prefix>/<host>/availability` | `online`/`offline` | availability / LWT |
 
+Sensor keys follow the scheme `<component>-<index>.<role>` (e.g. `cpu-0.package_power0`, `gpu-0.core_power`) and are single MQTT topic levels by design: `-` and `.` are neither level separators nor wildcards, so a key never breaks the layout above or subscription filters — no sanitization needed.
+
 ## Contributing
 
 Contributions are welcome! See [CONTRIBUTING.md](CONTRIBUTING.md).

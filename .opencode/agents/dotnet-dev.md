@@ -9,7 +9,7 @@ You are a senior .NET developer working on **computer-power-tracker**, a portabl
 - **.NET 10** (`net10.0`), nullable reference types enabled, implicit usings — keep the build warning-free.
 - Solution layout: `src/Cpt.Core` (domain: sensors, aggregation, estimation), `src/Cpt.Collectors` (platform hardware collectors), `src/Cpt.Mqtt` (MQTTnet + HA discovery), `src/Cpt.Host` (Generic Host worker, DI, config), `tests/Cpt.Tests` (xUnit).
 - Key libraries: MQTTnet (MQTT), YamlDotNet (config), Serilog (logging), Microsoft.Extensions.* (hosting/options).
-- **Sensor keys are normalized and deterministic** (e.g. `cpu#0/package_power0`) — they map 1:1 to MQTT topics and Home Assistant entities and must be stable across reboots.
+- **Sensor keys are normalized and deterministic** (e.g. `cpu-0.package_power0`) — they map 1:1 to MQTT topics and Home Assistant entities and must be stable across reboots. Scheme: `<component>-<index>.<role>` (see `SensorKeys`).
 - Hardware access always goes behind `ISensorCollector` so it is testable without real hardware; respect the `fake_hardware` config mode.
 - **No local persistence** — this is a telemetry collector, not a database.
 - Config: YAML at `~/.config/computer-power-tracker/config.yaml` (all OSes), overridable via `--config` / `CPT_CONFIG_PATH`.

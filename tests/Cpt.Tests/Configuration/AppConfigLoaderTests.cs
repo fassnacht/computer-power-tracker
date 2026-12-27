@@ -40,10 +40,10 @@ public class AppConfigLoaderTests : IDisposable
             temperatures: { enabled: true }
           sensor_filters:
             exclude:
-              - "cpu#*/temp_*"
+              - "cpu-*.tmp*"
             include: []
             overrides:
-              "cpu#0/package_power0":
+              "cpu-0.package_power0":
                 enabled: false
                 topic_key: cpu_power
                 name: CPU Package Power
@@ -298,11 +298,11 @@ public class AppConfigLoaderTests : IDisposable
         Assert.True(options.Collector.FakeHardware);
         Assert.False(options.Collector.Components["cpu"].Enabled);
         Assert.True(options.Collector.Components["gpu"].Enabled);
-        Assert.Equal(["cpu#*/temp_*"], options.Collector.SensorFilters.Exclude);
+        Assert.Equal(["cpu-*.tmp*"], options.Collector.SensorFilters.Exclude);
         Assert.Empty(options.Collector.SensorFilters.Include);
 
         var overrideEntry = Assert.Single(options.Collector.SensorFilters.Overrides);
-        Assert.Equal("cpu#0/package_power0", overrideEntry.Key);
+        Assert.Equal("cpu-0.package_power0", overrideEntry.Key);
         Assert.Equal(false, overrideEntry.Value.Enabled);
         Assert.Equal("cpu_power", overrideEntry.Value.TopicKey);
         Assert.Equal("CPU Package Power", overrideEntry.Value.Name);

@@ -3,7 +3,7 @@ namespace Cpt.Core.Configuration;
 /// <summary>
 /// Level 2 filtering: per-sensor include/exclude patterns and overrides
 /// (YAML section <c>collector.sensor_filters</c>). Sensor keys are normalized,
-/// e.g. <c>cpu#0/package_power0</c>.
+/// e.g. <c>cpu-0.package_power0</c>.
 /// </summary>
 public sealed class SensorFilterOptions
 {

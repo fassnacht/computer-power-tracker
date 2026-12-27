@@ -167,8 +167,8 @@ public class ConfigValidationTests : IDisposable
     }
 
     [Theory]
-    [InlineData("collector:\n  sensor_filters:\n    overrides:\n      \"cpu#0/power\":\n        multiplier: 0\n")]
-    [InlineData("collector:\n  sensor_filters:\n    overrides:\n      \"cpu#0/power\":\n        multiplier: -1\n")]
+    [InlineData("collector:\n  sensor_filters:\n    overrides:\n      \"cpu-0.power\":\n        multiplier: 0\n")]
+    [InlineData("collector:\n  sensor_filters:\n    overrides:\n      \"cpu-0.power\":\n        multiplier: -1\n")]
     public void NonPositiveMultiplier_Fails(string yaml)
     {
         // A zero/negative calibration factor is always a mistake.
@@ -185,10 +185,10 @@ public class ConfigValidationTests : IDisposable
             collector:
               sensor_filters:
                 overrides:
-                  "cpu#0/power":
+                  "cpu-0.power":
                     multiplier: 1.25
             """);
 
-        Assert.Equal(1.25, result.Options.Collector.SensorFilters.Overrides["cpu#0/power"].Multiplier);
+        Assert.Equal(1.25, result.Options.Collector.SensorFilters.Overrides["cpu-0.power"].Multiplier);
     }
 }

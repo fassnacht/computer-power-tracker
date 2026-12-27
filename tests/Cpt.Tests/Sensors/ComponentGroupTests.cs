@@ -32,8 +32,12 @@ public class ComponentGroupTests
     [InlineData(null)]
     public void TryParseKey_UnknownKey_ReturnsFalse(string? key)
     {
+        // None (the enum default) is an explicit invalid sentinel — a failed parse must
+        // never be mistaken for a real group like Cpu.
+        Assert.Equal(ComponentGroup.None, default(ComponentGroup));
+
         Assert.False(ComponentGroupExtensions.TryParseKey(key, out var group));
-        Assert.Equal(default, group);
+        Assert.Equal(ComponentGroup.None, group);
     }
 
     [Fact]
@@ -41,14 +45,15 @@ public class ComponentGroupTests
     {
         var configNames = CollectorOptions.DefaultComponentNames;
 
-        Assert.Equal(Enum.GetValues<ComponentGroup>().Length, configNames.Count);
+        Assert.DoesNotContain(ComponentGroup.None, ComponentGroupExtensions.All);
+        Assert.Equal(ComponentGroupExtensions.All.Count, configNames.Count);
         foreach (var name in configNames)
         {
             Assert.True(ComponentGroupExtensions.TryParseKey(name, out _),
                 $"config component '{name}' must map to a ComponentGroup");
         }
 
-        var domainKeys = Enum.GetValues<ComponentGroup>().Select(g => g.ToKey()).OrderBy(k => k, StringComparer.Ordinal);
+        var domainKeys = ComponentGroupExtensions.All.Select(g => g.ToKey()).OrderBy(k => k, StringComparer.Ordinal);
         Assert.Equal(domainKeys, configNames.OrderBy(k => k, StringComparer.Ordinal));
     }
 
@@ -75,5 +80,6 @@ public class ComponentGroupTests
         };
 
         Assert.Equal("RPM", sensor.Unit);
+        Assert.Equal("fans-0.cpu_fan0", sensor.Key);
     }
 }

@@ -6,8 +6,8 @@ namespace Cpt.Core.Sensors;
 /// <summary>
 /// Deterministic normalization of sensor keys.
 /// <para>
-/// <b>Scheme:</b> <c>&lt;component&gt;#&lt;index&gt;/&lt;role&gt;</c> — e.g.
-/// <c>cpu#0/package_power0</c>, <c>gpu#0/core_power</c>, <c>motherboard#0/tmp0</c>.
+/// <b>Scheme:</b> <c>&lt;component&gt;-&lt;index&gt;.&lt;role&gt;</c> — e.g.
+/// <c>cpu-0.package_power0</c>, <c>gpu-0.core_power</c>, <c>motherboard-0.tmp0</c>.
 /// </para>
 /// <list type="bullet">
 /// <item><description>
@@ -16,36 +16,47 @@ namespace Cpt.Core.Sensors;
 /// </description></item>
 /// <item><description>
 /// <b>index</b>: 0-based instance number of the component (first CPU socket/GPU/motherboard
-/// is <c>0</c>). Collectors assign indices by enumerating physical instances in a stable
-/// order — e.g. sorted by sysfs device path on Linux, by PCI bus order on Windows — never
-/// by discovery completion order.
+/// is <c>0</c>). <b>Instance identity lives in this segment</b>: <c>gpu-1.core_power</c> is
+/// the core power sensor of GPU instance 1. Collectors assign indices by enumerating
+/// physical instances in a stable order — e.g. sorted by sysfs device path on Linux, by PCI
+/// bus order on Windows — never by discovery completion order.
 /// </description></item>
 /// <item><description>
 /// <b>role</b>: a normalized slug describing <i>what</i> is measured on that instance
 /// (e.g. <c>package_power0</c>, <c>core_power</c>, <c>tmp0</c>, <c>fan1</c>, <c>v12</c>).
 /// Roles are normalized by <see cref="SanitizeRole"/>: lowercase ASCII, <c>[a-z0-9]</c> kept,
 /// every run of other characters collapsed to a single <c>_</c>, leading/trailing <c>_</c>
-/// trimmed. Suffix numbers (e.g. <c>tmp0</c>, <c>tmp1</c>) disambiguate repeated roles on
-/// the same instance and must follow the same stable enumeration order as the index.
+/// trimmed. <b>Role numbering convention:</b> role suffixes ONLY disambiguate repeated roles
+/// on the SAME instance and must follow the same stable enumeration order as within the
+/// index — e.g. <c>cpu-0.package_power0</c> and <c>cpu-0.package_power1</c> are two package
+/// power sensors on instance 0, while <c>cpu-1.package_power0</c> is instance 1. Never encode
+/// the instance in the role.
 /// </description></item>
 /// </list>
 /// <para>
 /// The same hardware must always yield the same keys: keys are derived only from stable
 /// hardware identities (device topology, labels, PCI/sysfs paths), never from timestamps,
-/// enumeration side effects or locale. Keys are ASCII-only and safe to embed directly in
-/// MQTT topics and Home Assistant entity ids.
+/// enumeration side effects or locale.
+/// </para>
+/// <para>
+/// <b>MQTT/HA safety:</b> keys are safe to embed directly in MQTT topics and Home Assistant
+/// entity ids <b>as-is</b> — no mapping or sanitization function is needed. <c>-</c> and
+/// <c>.</c> are valid within a single MQTT topic level (neither is a level separator nor a
+/// wildcard, unlike <c>/</c>, <c>+</c> and <c>#</c>), so a key never injects an extra topic
+/// level into <c>&lt;topic_prefix&gt;/&lt;host&gt;/&lt;sensor-key&gt;/state</c> nor breaks
+/// subscription filters; keys are ASCII-only, so HA entity-id sanitization is deterministic.
 /// </para>
 /// </summary>
 public static class SensorKeys
 {
-    /// <summary>Separator between component and instance index (e.g. <c>cpu#0</c>).</summary>
-    public const string InstanceSeparator = "#";
+    /// <summary>Separator between component and instance index (e.g. <c>cpu-0</c>).</summary>
+    public const string InstanceSeparator = "-";
 
-    /// <summary>Separator between the instance part and the role (e.g. <c>.../package_power0</c>).</summary>
-    public const string RoleSeparator = "/";
+    /// <summary>Separator between the instance part and the role (e.g. <c>...package_power0</c>).</summary>
+    public const string RoleSeparator = ".";
 
     /// <summary>
-    /// Builds the normalized key <c>&lt;component&gt;#&lt;index&gt;/&lt;role&gt;</c>.
+    /// Builds the normalized key <c>&lt;component&gt;-&lt;index&gt;.&lt;role&gt;</c>.
     /// </summary>
     /// <param name="component">Component group of the sensor.</param>
     /// <param name="index">0-based instance number of the component (must be &gt;= 0).</param>

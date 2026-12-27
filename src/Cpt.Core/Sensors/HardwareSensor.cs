@@ -4,7 +4,7 @@ namespace Cpt.Core.Sensors;
 /// A single normalized sensor reading.
 /// <para>
 /// <see cref="Key"/> is the stable, human-readable identifier produced by
-/// <see cref="SensorKeys.Build"/> (scheme: <c>&lt;component&gt;#&lt;index&gt;/&lt;role&gt;</c>).
+/// <see cref="SensorKeys.Build"/> (scheme: <c>&lt;component&gt;-&lt;index&gt;.&lt;role&gt;</c>).
 /// Keys become MQTT topics and Home Assistant entity ids later on, so they must be
 /// deterministic and stable across runs and reboots — see <see cref="SensorKeys"/> for the
 /// full scheme and the rules collectors must follow.
@@ -13,7 +13,7 @@ namespace Cpt.Core.Sensors;
 public sealed record HardwareSensor
 {
     /// <summary>
-    /// Normalized, stable sensor key (e.g. <c>cpu#0/package_power0</c>). Produced by
+    /// Normalized, stable sensor key (e.g. <c>cpu-0.package_power0</c>). Produced by
     /// <see cref="SensorKeys.Build"/>; never derived from volatile information such as
     /// enumeration order side effects or timestamps.
     /// </summary>
@@ -26,7 +26,7 @@ public sealed record HardwareSensor
     public required SensorType Type { get; init; }
 
     /// <summary>Current value in the unit implied by <see cref="Type"/> (see <see cref="Unit"/>).</summary>
-    public double Value { get; init; }
+    public required double Value { get; init; }
 
     /// <summary>Human-readable display name (e.g. "CPU Package Power").</summary>
     public required string Name { get; init; }

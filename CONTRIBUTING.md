@@ -33,7 +33,7 @@ tests/
 ## Conventions
 
 - **Nullable reference types** are enabled; keep the build warning-free.
-- **Sensor keys** must be normalized and deterministic (stable across reboots) — they map 1:1 to MQTT topics and HA entities.
+- **Sensor keys** must be normalized and deterministic (stable across reboots) — they map 1:1 to MQTT topics and HA entities. Scheme: `<component>-<index>.<role>` (e.g. `cpu-0.package_power0`), MQTT-topic- and HA-entity-id-safe as-is — see `SensorKeys` in `Cpt.Core`.
 - **No local persistence** — this project is a telemetry collector, not a database.
 - Hardware access goes behind `ISensorCollector` so everything is testable without real hardware (use `fake_hardware: true`).
 - Commit style: imperative, concise subject line; reference issues in the body.

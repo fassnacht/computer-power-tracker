@@ -28,7 +28,10 @@ public static class ServiceCollectionExtensions
 
         if (collectorOptions.FakeHardware)
         {
-            services.TryAddSingleton<ISensorCollector>(static _ => new FakeHardwareCollector());
+            // TryAddEnumerable (not TryAddSingleton): dedupes per implementation type, so
+            // repeated calls stay idempotent while distinct collectors (fake + RAPL + hwmon
+            // from ticket #3 on) can all register as ISensorCollector.
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<ISensorCollector, FakeHardwareCollector>());
         }
 
         // TODO(ticket #3): register Linux collectors (RAPL, hwmon, amdgpu/nouveau).

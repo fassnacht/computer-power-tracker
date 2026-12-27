@@ -27,11 +27,13 @@ public class FakeHardwareCollectorTests
     }
 
     [Fact]
-    public async Task ReadAsync_ReturnsBetween15And20Sensors()
+    public async Task ReadAsync_ReturnsTheFullFixedSensorSet()
     {
         var sensors = await new FakeHardwareCollector().ReadAsync();
 
-        Assert.InRange(sensors.Count, 15, 20);
+        // The sensor table is fixed; pin the exact count so accidental additions/removals
+        // are noticed (n2: exact assert, not a boundary range).
+        Assert.Equal(20, sensors.Count);
     }
 
     [Fact]
@@ -40,8 +42,8 @@ public class FakeHardwareCollectorTests
         var sensors = await new FakeHardwareCollector().ReadAsync();
 
         var groups = sensors.Select(s => s.Component).Distinct().ToList();
-        Assert.Equal(Enum.GetValues<ComponentGroup>().Length, groups.Count);
-        foreach (var group in Enum.GetValues<ComponentGroup>())
+        Assert.Equal(ComponentGroupExtensions.All.Count, groups.Count);
+        foreach (var group in ComponentGroupExtensions.All)
         {
             Assert.Contains(group, groups);
         }
@@ -68,9 +70,11 @@ public class FakeHardwareCollectorTests
         Assert.Equal(sensors.Count, sensors.Select(s => s.Key).Distinct(StringComparer.Ordinal).Count());
         foreach (var sensor in sensors)
         {
-            Assert.Matches("^[a-z0-9]+#[0-9]+/[a-z0-9_]+$", sensor.Key);
-            Assert.StartsWith(sensor.Component.ToKey() + "#0/", sensor.Key, StringComparison.Ordinal);
-            Assert.Equal(sensor.Key, SensorKeys.Build(sensor.Component, 0, sensor.Key.Split('/')[1]));
+            Assert.Matches("^[a-z0-9]+-[0-9]+\\.[a-z0-9_]+$", sensor.Key);
+            Assert.DoesNotContain('#', sensor.Key);
+            Assert.DoesNotContain('/', sensor.Key);
+            Assert.StartsWith(sensor.Component.ToKey() + "-0.", sensor.Key, StringComparison.Ordinal);
+            Assert.Equal(sensor.Key, SensorKeys.Build(sensor.Component, 0, sensor.Key.Split('.')[1]));
         }
     }
 
@@ -83,17 +87,26 @@ public class FakeHardwareCollectorTests
         {
             Assert.False(double.IsNaN(sensor.Value));
             Assert.False(double.IsInfinity(sensor.Value));
-            Assert.True(sensor.Value >= 0.0, $"{sensor.Key} is negative: {sensor.Value}");
 
-            var upperBound = sensor.Type switch
+            if (sensor.Type == SensorType.Temperature)
             {
-                SensorType.Power => 600.0,
-                SensorType.Temperature => 120.0,
-                SensorType.Fan => 5000.0,
-                SensorType.Voltage => 36.0,
-                _ => throw new ArgumentOutOfRangeException(nameof(sensor), sensor.Type, null),
-            };
-            Assert.True(sensor.Value <= upperBound, $"{sensor.Key}={sensor.Value} exceeds {upperBound}");
+                // Temperatures may go negative (cold-region sensors); bound them loosely.
+                Assert.InRange(sensor.Value, -40.0, 120.0);
+            }
+            else
+            {
+                // Power draw, fan speed and voltage cannot be negative.
+                Assert.True(sensor.Value >= 0.0, $"{sensor.Key} is negative: {sensor.Value}");
+
+                var upperBound = sensor.Type switch
+                {
+                    SensorType.Power => 600.0,
+                    SensorType.Fan => 5000.0,
+                    SensorType.Voltage => 36.0,
+                    _ => throw new ArgumentOutOfRangeException(nameof(sensor), sensor.Type, null),
+                };
+                Assert.True(sensor.Value <= upperBound, $"{sensor.Key}={sensor.Value} exceeds {upperBound}");
+            }
         }
     }
 
@@ -102,10 +115,12 @@ public class FakeHardwareCollectorTests
     {
         var sensors = await new FakeHardwareCollector().ReadAsync();
 
-        // Edge cases: at least one zero value (idle fan / inactive port) and one high value
-        // (GPU core power in the hundreds of watts).
+        // Edge cases: at least one zero value (idle fan / inactive port), one high value
+        // (GPU core power in the hundreds of watts) and one negative temperature
+        // (cold-region motherboard sensor).
         Assert.Contains(sensors, s => s.Value == 0.0);
         Assert.Contains(sensors, s => s.Type == SensorType.Power && s.Value >= 200.0);
+        Assert.Contains(sensors, s => s.Type == SensorType.Temperature && s.Value < 0.0);
     }
 
     [Fact]

@@ -138,8 +138,10 @@ public class CliParserTests
     }
 
     [Fact]
-    public void Parse_ListSensorsWithHelp_HelpIsAlsoParsedAndWinsInHost()
+    public void Parse_ListSensorsWithHelp_BothFlagsAreParsedIndependently()
     {
+        // The parser reports both flags; which one takes precedence (--help wins) is a
+        // Program.cs decision and not covered by these parser tests.
         var result = CliParser.Parse(["--help", CliParser.ListSensorsOption]);
 
         Assert.True(result.Success);

@@ -22,16 +22,8 @@ public class SensorTableFormatterTests
             Name = name,
         };
 
-    private static string[] Lines(string table)
-    {
-        var lines = table.Split('\n').Select(line => line.TrimEnd('\r')).ToList();
-        if (lines.Count > 0 && lines[^1].Length == 0)
-        {
-            lines.RemoveAt(lines.Count - 1); // trailing newline from the last row
-        }
-
-        return lines.ToArray();
-    }
+    private static string[] Lines(string table) =>
+        table.Split('\n').Select(line => line.TrimEnd('\r')).ToArray();
 
     [Fact]
     public void Format_EmptyList_ReturnsEmptyString()
@@ -44,8 +36,8 @@ public class SensorTableFormatterTests
     {
         var sensors = new[]
         {
-            Sensor("cpu#0/package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power"),
-            Sensor("gpu#0/core_power", ComponentGroup.Gpu, SensorType.Power, 285.0, "GPU Core Power"),
+            Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power"),
+            Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 285.0, "GPU Core Power"),
         };
 
         var table = SensorTableFormatter.Format(sensors);
@@ -63,8 +55,19 @@ public class SensorTableFormatterTests
         {
             Assert.Contains(lines, line => line.Contains(sensor.Key, StringComparison.Ordinal));
             Assert.Contains(lines, line => line.Contains(sensor.Name, StringComparison.Ordinal));
-            Assert.Contains(lines, line => line.Contains(sensor.Unit, StringComparison.Ordinal));
         }
+    }
+
+    [Fact]
+    public void Format_HasNoTrailingNewline()
+    {
+        var table = SensorTableFormatter.Format(
+        [
+            Sensor("cpu-0.tmp0", ComponentGroup.Cpu, SensorType.Temperature, 54.0, "CPU Temperature"),
+        ]);
+
+        Assert.False(table.EndsWith('\n'));
+        Assert.Equal(2, Lines(table).Length);
     }
 
     [Fact]
@@ -72,8 +75,8 @@ public class SensorTableFormatterTests
     {
         var sensors = new[]
         {
-            Sensor("a#0/x", ComponentGroup.Cpu, SensorType.Power, 1.0, "Tiny"),
-            Sensor("much_longer_key#1/y", ComponentGroup.Motherboard, SensorType.Temperature, 2.0, "A much longer name"),
+            Sensor("a-0.x", ComponentGroup.Cpu, SensorType.Power, 1.0, "Tiny"),
+            Sensor("much_longer_key-1.y", ComponentGroup.Motherboard, SensorType.Temperature, 2.0, "A much longer name"),
         };
 
         var lines = Lines(SensorTableFormatter.Format(sensors));
@@ -96,18 +99,24 @@ public class SensorTableFormatterTests
     [InlineData(12.12, "12.12")]
     [InlineData(48.324, "48.32")]
     [InlineData(0.0, "0")]
-    [InlineData(0.125, "0.13")] // exactly representable midpoint, away-from-zero rounding
+    [InlineData(0.125, "0.13")]  // exactly representable midpoint, away-from-zero rounding
+    [InlineData(-12.5, "-12.5")]
+    [InlineData(-0.004, "0")]    // negative zero must render as "0", not "-0"
     public void Format_ValueIsRoundedToTwoDecimalsInvariant(double value, string expected)
     {
+        // Single known sensor so the VALUE cell position is deterministic:
+        // KEY("voltages-0.v12" = 14) + 2 + COMPONENT(9) + 2 + TYPE("voltage" = 7) + 2 = 36.
+        const int valueColumn = 36;
         var sensors = new[]
         {
-            Sensor("voltages#0/v12", ComponentGroup.Voltages, SensorType.Voltage, value, "Rail"),
+            Sensor("voltages-0.v12", ComponentGroup.Voltages, SensorType.Voltage, value, "Rail"),
         };
 
         var lines = Lines(SensorTableFormatter.Format(sensors));
 
-        // VALUE cell: after KEY/COMPONENT/TYPE columns; just assert the formatted token occurs.
-        Assert.Contains(expected, lines[1], StringComparison.Ordinal);
+        // Assert the exact VALUE cell (not a substring that could also match the key, e.g. "0").
+        var cell = lines[1].Substring(valueColumn, Math.Max(5, expected.Length)).TrimEnd();
+        Assert.Equal(expected, cell);
     }
 
     [Fact]
@@ -115,13 +124,15 @@ public class SensorTableFormatterTests
     {
         var sensors = new[]
         {
-            Sensor("fans#0/cpu_fan0", ComponentGroup.Fans, SensorType.Fan, 1200.0, "CPU Fan"),
+            Sensor("fans-0.cpu_fan0", ComponentGroup.Fans, SensorType.Fan, 1200.0, "CPU Fan"),
         };
 
         var lines = Lines(SensorTableFormatter.Format(sensors));
 
-        Assert.Contains("fan", lines[1], StringComparison.Ordinal);
-        Assert.Contains("RPM", lines[1], StringComparison.Ordinal);
+        // KEY(15) + 2 + COMPONENT(9) + 2 = 28 → TYPE cell (width 4);
+        // + TYPE(4) + 2 + VALUE(5) + 2 = 41 → UNIT cell (width 4).
+        Assert.Equal("fan", lines[1].Substring(28, 4).TrimEnd());
+        Assert.Equal("RPM", lines[1].Substring(41, 4).TrimEnd());
     }
 
     [Fact]

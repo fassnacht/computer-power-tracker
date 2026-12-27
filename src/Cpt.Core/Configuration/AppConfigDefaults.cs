@@ -59,7 +59,7 @@ public static class AppConfigDefaults
             voltages:     { enabled: true }
             temperatures: { enabled: true }
 
-          # Level 2: per-sensor filtering (keys are normalized, e.g. "cpu#0/package_power0")
+          # Level 2: per-sensor filtering (keys are normalized, e.g. "cpu-0.package_power0")
           sensor_filters:
             # Exclude patterns (glob). Include takes precedence when both match.
             exclude: []
@@ -68,7 +68,7 @@ public static class AppConfigDefaults
             overrides: {}
             # Example:
             # overrides:
-            #   "cpu#0/package_power0":
+            #   "cpu-0.package_power0":
             #     enabled: true
             #     topic_key: cpu_power        # custom MQTT topic key
             #     name: "CPU Package Power"   # display name in Home Assistant

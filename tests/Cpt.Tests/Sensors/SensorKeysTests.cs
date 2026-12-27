@@ -4,18 +4,18 @@ namespace Cpt.Tests.Sensors;
 
 /// <summary>
 /// Sensor key normalization (ticket #2): keys must be deterministic, stable and follow the
-/// documented <c>&lt;component&gt;#&lt;index&gt;/&lt;role&gt;</c> scheme, because they become
+/// documented <c>&lt;component&gt;-&lt;index&gt;.&lt;role&gt;</c> scheme, because they become
 /// MQTT topics and Home Assistant entity ids later on.
 /// </summary>
 public class SensorKeysTests
 {
     [Theory]
-    [InlineData(ComponentGroup.Cpu, 0, "package_power0", "cpu#0/package_power0")]
-    [InlineData(ComponentGroup.Gpu, 0, "core_power", "gpu#0/core_power")]
-    [InlineData(ComponentGroup.Gpu, 1, "core_power", "gpu#1/core_power")]
-    [InlineData(ComponentGroup.Motherboard, 0, "tmp0", "motherboard#0/tmp0")]
-    [InlineData(ComponentGroup.Voltages, 0, "v12", "voltages#0/v12")]
-    [InlineData(ComponentGroup.Fans, 2, "chassis_fan1", "fans#2/chassis_fan1")]
+    [InlineData(ComponentGroup.Cpu, 0, "package_power0", "cpu-0.package_power0")]
+    [InlineData(ComponentGroup.Gpu, 0, "core_power", "gpu-0.core_power")]
+    [InlineData(ComponentGroup.Gpu, 1, "core_power", "gpu-1.core_power")]
+    [InlineData(ComponentGroup.Motherboard, 0, "tmp0", "motherboard-0.tmp0")]
+    [InlineData(ComponentGroup.Voltages, 0, "v12", "voltages-0.v12")]
+    [InlineData(ComponentGroup.Fans, 2, "chassis_fan1", "fans-2.chassis_fan1")]
     public void Build_FollowsDocumentedScheme(ComponentGroup component, int index, string role, string expected)
     {
         Assert.Equal(expected, SensorKeys.Build(component, index, role));
@@ -77,7 +77,20 @@ public class SensorKeysTests
     {
         var key = SensorKeys.Build(ComponentGroup.Cpu, 0, "Package Power 0");
 
-        Assert.Matches("^[a-z0-9]+#[0-9]+/[a-z0-9_]+$", key);
+        Assert.Matches("^[a-z0-9]+-[0-9]+\\.[a-z0-9_]+$", key);
+    }
+
+    [Fact]
+    public void Build_KeyContainsNoMqttLevelSeparatorsOrWildcards()
+    {
+        // Keys are embedded directly into MQTT topics (<prefix>/<host>/<key>/state) and
+        // subscription filters: '/' would add a topic level, '#' and '+' are wildcards.
+        var key = SensorKeys.Build(ComponentGroup.Motherboard, 12, "VRM Temperature 3");
+
+        Assert.DoesNotContain('#', key);
+        Assert.DoesNotContain('/', key);
+        Assert.DoesNotContain('+', key);
+        Assert.Equal("motherboard-12.vrm_temperature_3", key);
     }
 
     [Theory]

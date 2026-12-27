@@ -7,6 +7,12 @@ namespace Cpt.Core.Sensors;
 /// </summary>
 public enum ComponentGroup
 {
+    /// <summary>
+    /// Invalid/unknown sentinel. Always the <c>default</c> value of the enum, so a failed
+    /// parse can be distinguished from a real group (e.g. by <see cref="ComponentGroupExtensions.TryParseKey"/>).
+    /// </summary>
+    None = 0,
+
     /// <summary>CPU package/core power, temperature and voltage sensors.</summary>
     Cpu,
 
@@ -54,6 +60,12 @@ public static class ComponentGroupExtensions
         Keys.ToDictionary(pair => pair.Value, pair => pair.Key, StringComparer.Ordinal);
 
     /// <summary>
+    /// All valid component groups (excludes the <see cref="ComponentGroup.None"/> sentinel).
+    /// </summary>
+    public static IReadOnlyList<ComponentGroup> All { get; } =
+        Enum.GetValues<ComponentGroup>().Where(group => group != ComponentGroup.None).ToArray();
+
+    /// <summary>
     /// The normalized key of the group (e.g. <c>cpu</c>). Keys are stable across runs and
     /// reboots and are used in configuration files and sensor keys.
     /// </summary>
@@ -61,6 +73,7 @@ public static class ComponentGroupExtensions
 
     /// <summary>
     /// Parses a normalized key. Matching is case-sensitive (keys are lowercase by convention).
+    /// On failure, <paramref name="group"/> is set to <see cref="ComponentGroup.None"/>.
     /// </summary>
     public static bool TryParseKey(string? key, out ComponentGroup group)
     {
@@ -69,7 +82,7 @@ public static class ComponentGroupExtensions
             return true;
         }
 
-        group = default;
+        group = ComponentGroup.None;
         return false;
     }
 }

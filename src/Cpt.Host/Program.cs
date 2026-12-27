@@ -80,17 +80,47 @@ if (cli.ListSensorsRequested)
         return 0;
     }
 
+    // One failing collector must not take down the listing: warn and continue with the
+    // others (matters from ticket #3 on, where multiple platform collectors exist).
     var sensors = new List<HardwareSensor>();
+    var failedCollectors = 0;
     foreach (var collector in collectors)
     {
-        sensors.AddRange(await collector.ReadAsync(CancellationToken.None));
+        try
+        {
+            sensors.AddRange(await collector.ReadAsync(CancellationToken.None));
+        }
+        catch (Exception ex)
+        {
+            failedCollectors++;
+            Console.Error.WriteLine($"computer-power-tracker: warning: collector '{collector.Name}' failed to read sensors: {ex.Message}");
+        }
     }
 
     if (sensors.Count == 0)
     {
-        Console.WriteLine("computer-power-tracker: no sensors discovered.");
-        return 0;
+        Console.WriteLine(failedCollectors > 0
+            ? $"computer-power-tracker: no sensors could be read ({failedCollectors} collector(s) failed)."
+            : "computer-power-tracker: no sensors discovered.");
+        return failedCollectors > 0 ? 1 : 0;
     }
+
+    // Collectors own disjoint key spaces (see ISensorCollector docs); duplicates mean two
+    // collectors claim the same sensor, which would later produce duplicate MQTT topics
+    // and Home Assistant entities. Warn loudly but keep listing.
+    var duplicateKeys = sensors
+        .GroupBy(sensor => sensor.Key, StringComparer.Ordinal)
+        .Where(group => group.Count() > 1)
+        .Select(group => group.Key)
+        .OrderBy(key => key, StringComparer.Ordinal)
+        .ToList();
+    if (duplicateKeys.Count > 0)
+    {
+        Console.Error.WriteLine($"computer-power-tracker: warning: duplicate sensor keys across collectors: {string.Join(", ", duplicateKeys)}");
+    }
+
+    // TODO(ticket #14): the sampling loop must apply the same duplicate-key check before
+    // publishing to MQTT.
 
     // Stable output order regardless of collector registration order.
     sensors.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
