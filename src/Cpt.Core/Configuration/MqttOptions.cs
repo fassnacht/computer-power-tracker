@@ -7,7 +7,8 @@ namespace Cpt.Core.Configuration;
 /// </summary>
 public sealed class MqttOptions
 {
-    /// <summary>Broker hostname or address.</summary>
+    /// <summary>Broker hostname or address; must not be empty.</summary>
+    [NonEmptyString(ErrorMessage = "mqtt.host must not be empty.")]
     public string Host { get; set; } = "localhost";
 
     /// <summary>Broker TCP port (1-65535).</summary>
@@ -34,6 +35,7 @@ public sealed class MqttOptions
     public string DiscoveryPrefix { get; set; } = "homeassistant";
 
     /// <summary>QoS level for retained sensor state messages (0, 1 or 2).</summary>
+    [Range(0, 2, ErrorMessage = "mqtt.qos must be 0, 1 or 2.")]
     public int Qos { get; set; } = 1;
 
     /// <summary>Whether sensor state messages are retained.</summary>

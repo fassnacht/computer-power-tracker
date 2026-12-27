@@ -32,6 +32,7 @@ public sealed class SensorOverrideOptions
     /// <summary>Display name (e.g. in Home Assistant).</summary>
     public string? Name { get; set; }
 
-    /// <summary>Calibration factor applied to the sensor value.</summary>
+    /// <summary>Calibration factor applied to the sensor value; must be &gt; 0.</summary>
+    [PositiveNumber(ErrorMessage = "sensor override multiplier must be greater than 0.")]
     public double? Multiplier { get; set; }
 }

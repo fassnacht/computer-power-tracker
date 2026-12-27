@@ -377,4 +377,183 @@ public class AppConfigLoaderTests : IDisposable
         Assert.Equal(ConfigErrorKind.ParseError, exception.Kind);
         Assert.Contains(file, exception.Message);
     }
+
+    [Fact]
+    public void Load_FirstRun_WritesFileAndDirectoryWithOwnerOnlyPermissions()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // Unix file modes do not apply; on Windows the file inherits the
+                    // ACLs of the user profile (see AppConfigLoader.WriteDefaultConfigFile).
+        }
+
+        var result = new AppConfigLoader().Load(new AppConfigLoaderOptions { HomeDirectory = _temp.RootPath });
+
+        Assert.True(result.DefaultFileCreated);
+        Assert.Equal(
+            UnixFileMode.UserRead | UnixFileMode.UserWrite, // 600
+            File.GetUnixFileMode(result.ConfigPath));
+        Assert.Equal(
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, // 700
+            new DirectoryInfo(Path.GetDirectoryName(result.ConfigPath)!).UnixFileMode);
+    }
+
+    [Fact]
+    public void Load_MultiDocumentYaml_ThrowsClearParseError()
+    {
+        var file = Path.Combine(_temp.RootPath, "multidoc.yaml");
+        File.WriteAllText(file, "mqtt:\n  port: 1883\n---\nmqtt:\n  port: 1884\n");
+
+        var exception = Assert.Throws<ConfigFileException>(
+            () => new AppConfigLoader().Load(new AppConfigLoaderOptions { CliConfigPath = file }));
+
+        Assert.Equal(ConfigErrorKind.ParseError, exception.Kind);
+        Assert.Contains(file, exception.Message);
+        Assert.Contains("multiple YAML documents", exception.Message);
+    }
+
+    [Theory]
+    [InlineData("collector:\n  interval_seconds: CPTSENTINELINT9X7\n", "CPTSENTINELINT9X7")]
+    [InlineData("collector:\n  fake_hardware: CPTSENTINELBOOL4Z\n", "CPTSENTINELBOOL4Z")]
+    public void Load_ConversionError_NeverEchoesRawConfigValues(string yaml, string sentinel)
+    {
+        // Regression (review m2): stderr ends up in journald/CI logs and the config will
+        // hold credentials from phase 2 on, so parse/conversion errors must report
+        // position and expected type — never the offending scalar.
+        var file = Path.Combine(_temp.RootPath, "sentinel.yaml");
+        File.WriteAllText(file, yaml);
+
+        var exception = Assert.Throws<ConfigFileException>(
+            () => new AppConfigLoader().Load(new AppConfigLoaderOptions { CliConfigPath = file }));
+
+        Assert.Equal(ConfigErrorKind.ParseError, exception.Kind);
+        Assert.DoesNotContain(sentinel, exception.Message);
+        Assert.Contains(file, exception.Message);
+        Assert.Contains("line", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Load_ComponentGroupKeys_AreCaseNormalized_AndUnknownGroupsWarned()
+    {
+        // Review m4: "CPU" used to produce a second entry next to the default "cpu"
+        // without disabling anything. Known groups must be case-insensitive.
+        var file = Path.Combine(_temp.RootPath, "case.yaml");
+        File.WriteAllText(file, """
+            collector:
+              components:
+                CPU: { enabled: false }
+                GPU: { enabled: false }
+                Bogus: { enabled: false }
+            """);
+
+        var result = new AppConfigLoader().Load(new AppConfigLoaderOptions { CliConfigPath = file });
+
+        Assert.Equal(CollectorOptions.DefaultComponentNames.Count, result.Options.Collector.Components.Count);
+        Assert.False(result.Options.Collector.Components["cpu"].Enabled);
+        Assert.False(result.Options.Collector.Components["gpu"].Enabled);
+        Assert.True(result.Options.Collector.Components["motherboard"].Enabled); // merged default
+        Assert.DoesNotContain(result.Warnings, warning => warning.Contains("CPU"));
+        Assert.DoesNotContain(result.Warnings, warning => warning.Contains("GPU"));
+        Assert.Contains(result.Warnings, warning => warning.Contains("Bogus"));
+    }
+
+    [Fact]
+    public void Load_FixedWattsKeys_AreCaseNormalized_AndUnknownKeysWarned()
+    {
+        var file = Path.Combine(_temp.RootPath, "case.yaml");
+        File.WriteAllText(file, """
+            estimation:
+              fixed_watts:
+                RAM: 6
+                BOGUS: 3
+            """);
+
+        var result = new AppConfigLoader().Load(new AppConfigLoaderOptions { CliConfigPath = file });
+
+        Assert.Equal(4, result.Options.Estimation.FixedWatts.Count);
+        Assert.Equal(6, result.Options.Estimation.FixedWatts["ram"]);
+        Assert.Equal(3, result.Options.Estimation.FixedWatts["storage"]); // merged default
+        Assert.DoesNotContain(result.Warnings, warning => warning.Contains("RAM"));
+        Assert.Contains(result.Warnings, warning => warning.Contains("BOGUS"));
+    }
+
+    [Fact]
+    public void Load_DefaultLocationUnwritable_WarnsAndContinuesWithDefaults()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // chmod-based simulation is Unix-only.
+        }
+
+        var configDirectory = Path.Combine(_temp.RootPath, ".config", "computer-power-tracker");
+        Directory.CreateDirectory(configDirectory);
+        new DirectoryInfo(configDirectory).UnixFileMode =
+            UnixFileMode.UserRead | UnixFileMode.UserExecute; // 500: owner cannot write
+
+        try
+        {
+            var result = new AppConfigLoader().Load(new AppConfigLoaderOptions { HomeDirectory = _temp.RootPath });
+
+            // Degradation path: never fatal — warn and continue with the built-in defaults.
+            Assert.False(result.DefaultFileCreated);
+            Assert.False(File.Exists(ConfigPaths.GetDefaultConfigPath(_temp.RootPath)));
+            Assert.Equal(AppConfigDefaults.Create().Mqtt.Port, result.Options.Mqtt.Port);
+            Assert.Contains(result.Warnings, warning => warning.Contains("could not write default config file"));
+        }
+        finally
+        {
+            new DirectoryInfo(configDirectory).UnixFileMode =
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute; // allow cleanup
+        }
+    }
+
+    [Fact]
+    public void Load_DefaultPathIsADirectory_WarnsAndContinuesWithDefaults()
+    {
+        var configPath = ConfigPaths.GetDefaultConfigPath(_temp.RootPath);
+        Directory.CreateDirectory(configPath); // a directory sits where the config file should be
+
+        var result = new AppConfigLoader().Load(new AppConfigLoaderOptions { HomeDirectory = _temp.RootPath });
+
+        Assert.False(result.DefaultFileCreated);
+        Assert.True(Directory.Exists(configPath));
+        Assert.Equal(AppConfigDefaults.Create().Mqtt.Port, result.Options.Mqtt.Port);
+        Assert.Contains(result.Warnings, warning => warning.Contains("could not write default config file"));
+    }
+
+    [Fact]
+    public void Load_ExplicitFileUnreadable_ThrowsUnreadable()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return; // chmod-based simulation is Unix-only.
+        }
+
+        var file = Path.Combine(_temp.RootPath, "locked.yaml");
+        File.WriteAllText(file, "mqtt:\n  port: 1883\n");
+        File.SetUnixFileMode(file, UnixFileMode.None); // 000: even the owner cannot read
+
+        try
+        {
+            var exception = Assert.Throws<ConfigFileException>(
+                () => new AppConfigLoader().Load(new AppConfigLoaderOptions { CliConfigPath = file }));
+
+            Assert.Equal(ConfigErrorKind.Unreadable, exception.Kind);
+            Assert.Equal(file, exception.FilePath);
+            Assert.Contains(file, exception.Message);
+        }
+        finally
+        {
+            File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite); // allow cleanup
+        }
+    }
+
+    [Fact]
+    public void Load_PathWithNullCharacter_ThrowsInvalidPath()
+    {
+        var exception = Assert.Throws<ConfigFileException>(
+            () => new AppConfigLoader().Load(new AppConfigLoaderOptions { CliConfigPath = "/tmp/cpt\0invalid.yaml" }));
+
+        Assert.Equal(ConfigErrorKind.InvalidPath, exception.Kind);
+    }
 }

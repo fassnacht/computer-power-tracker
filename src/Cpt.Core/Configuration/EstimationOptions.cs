@@ -1,3 +1,5 @@
+using System.ComponentModel.DataAnnotations;
+
 namespace Cpt.Core.Configuration;
 
 /// <summary>
@@ -22,7 +24,9 @@ public sealed class EstimationOptions
     /// <summary>
     /// Voltage regulator module efficiency: measured power is drawn after losses,
     /// so estimated wall draw = measured / vrm_efficiency (plus fixed watts).
+    /// Must be &gt; 0 (a zero would cause division by zero) and &lt;= 1.
     /// </summary>
+    [Range(typeof(double), "0.000001", "1.0", ErrorMessage = "estimation.vrm_efficiency must be > 0 and <= 1.")]
     public double VrmEfficiency { get; set; } = 0.9;
 
     /// <summary>

@@ -83,4 +83,112 @@ public class ConfigValidationTests : IDisposable
         Assert.Contains("port", exception.Message);
         Assert.Contains("interval_seconds", exception.Message);
     }
+
+    [Theory]
+    [InlineData("mqtt:\n  qos: 3\n")]
+    [InlineData("mqtt:\n  qos: -1\n")]
+    [InlineData("mqtt:\n  qos: 100\n")]
+    public void QosOutsideZeroToTwo_Fails(string yaml)
+    {
+        var exception = Assert.Throws<ConfigFileException>(() => Load(yaml));
+
+        Assert.Equal(ConfigErrorKind.ValidationFailed, exception.Kind);
+        Assert.Contains("qos", exception.Message);
+    }
+
+    [Theory]
+    [InlineData("mqtt:\n  qos: 0\n")]
+    [InlineData("mqtt:\n  qos: 1\n")]
+    [InlineData("mqtt:\n  qos: 2\n")]
+    public void QosWithinZeroToTwo_Passes(string yaml)
+    {
+        var result = Load(yaml);
+
+        Assert.InRange(result.Options.Mqtt.Qos, 0, 2);
+    }
+
+    [Theory]
+    [InlineData("estimation:\n  vrm_efficiency: 0\n")]
+    [InlineData("estimation:\n  vrm_efficiency: -0.5\n")]
+    [InlineData("estimation:\n  vrm_efficiency: 1.5\n")]
+    public void VrmEfficiencyOutsideValidRange_Fails(string yaml)
+    {
+        // 0 would cause division by zero (NaN telemetry) in the estimation phase.
+        var exception = Assert.Throws<ConfigFileException>(() => Load(yaml));
+
+        Assert.Equal(ConfigErrorKind.ValidationFailed, exception.Kind);
+        Assert.Contains("vrm_efficiency", exception.Message);
+    }
+
+    [Theory]
+    [InlineData("estimation:\n  vrm_efficiency: 0.000001\n")]
+    [InlineData("estimation:\n  vrm_efficiency: 1.0\n")]
+    [InlineData("estimation:\n  vrm_efficiency: 0.5\n")]
+    public void VrmEfficiencyWithinValidRange_Passes(string yaml)
+    {
+        var result = Load(yaml);
+
+        Assert.InRange(result.Options.Estimation.VrmEfficiency, 0.000001, 1.0);
+    }
+
+    [Theory]
+    [InlineData("logging:\n  level: trace\n")]
+    [InlineData("logging:\n  level: info\n")]
+    [InlineData("logging:\n  level: \"\"\n")]
+    public void LoggingLevelOutsideWhitelist_Fails(string yaml)
+    {
+        var exception = Assert.Throws<ConfigFileException>(() => Load(yaml));
+
+        Assert.Equal(ConfigErrorKind.ValidationFailed, exception.Kind);
+        Assert.Contains("logging.level", exception.Message);
+    }
+
+    [Theory]
+    [InlineData("logging:\n  level: DEBUG\n", "DEBUG")]
+    [InlineData("logging:\n  level: Verbose\n", "Verbose")]
+    [InlineData("logging:\n  level: fatal\n", "fatal")]
+    public void LoggingLevelIsCaseInsensitive_Passes(string yaml, string expectedLevel)
+    {
+        var result = Load(yaml);
+
+        Assert.Equal(expectedLevel, result.Options.Logging.Level);
+    }
+
+    [Theory]
+    [InlineData("mqtt:\n  host: \"\"\n")]
+    [InlineData("mqtt:\n  host: \"   \"\n")]
+    [InlineData("mqtt:\n  host:\n")]
+    public void EmptyHost_Fails(string yaml)
+    {
+        var exception = Assert.Throws<ConfigFileException>(() => Load(yaml));
+
+        Assert.Equal(ConfigErrorKind.ValidationFailed, exception.Kind);
+        Assert.Contains("mqtt.host", exception.Message);
+    }
+
+    [Theory]
+    [InlineData("collector:\n  sensor_filters:\n    overrides:\n      \"cpu#0/power\":\n        multiplier: 0\n")]
+    [InlineData("collector:\n  sensor_filters:\n    overrides:\n      \"cpu#0/power\":\n        multiplier: -1\n")]
+    public void NonPositiveMultiplier_Fails(string yaml)
+    {
+        // A zero/negative calibration factor is always a mistake.
+        var exception = Assert.Throws<ConfigFileException>(() => Load(yaml));
+
+        Assert.Equal(ConfigErrorKind.ValidationFailed, exception.Kind);
+        Assert.Contains("multiplier", exception.Message);
+    }
+
+    [Fact]
+    public void PositiveMultiplier_Passes()
+    {
+        var result = Load("""
+            collector:
+              sensor_filters:
+                overrides:
+                  "cpu#0/power":
+                    multiplier: 1.25
+            """);
+
+        Assert.Equal(1.25, result.Options.Collector.SensorFilters.Overrides["cpu#0/power"].Multiplier);
+    }
 }

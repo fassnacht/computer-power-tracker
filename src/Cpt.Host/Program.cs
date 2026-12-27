@@ -62,11 +62,10 @@ builder.Services.AddSingleton(config);
 builder.Services.AddOptions<AppOptions>()
     .Configure(options => options.CopyFrom(config.Options));
 
-var host = builder.Build();
-
 // TODO(ticket #3+): register collectors, the MQTT publisher and the sampling loop as
 // IHostedService instances and switch to `await host.RunAsync();` to keep the process
 // alive. For now the config system is the only wired feature, so the host is built
 // (proving the DI + Options wiring) and the app exits cleanly.
+using var host = builder.Build();
 
 return 0;

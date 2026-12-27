@@ -16,18 +16,16 @@ internal sealed class TempDirectory : IDisposable
         Directory.CreateDirectory(RootPath);
     }
 
-    public string Combine(params string[] parts) =>
-        System.IO.Path.Combine(new[] { RootPath }.Concat(parts).ToArray());
-
     public void Dispose()
     {
         try
         {
             Directory.Delete(RootPath, recursive: true);
         }
-        catch (IOException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            // Best effort: never fail a test because of cleanup.
+            // Best effort: never fail a test because of cleanup. UnauthorizedAccessException
+            // covers directories whose permissions a test deliberately tightened.
         }
     }
 }
