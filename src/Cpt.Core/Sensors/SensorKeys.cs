@@ -1,0 +1,117 @@
+using System.Globalization;
+using System.Text;
+
+namespace Cpt.Core.Sensors;
+
+/// <summary>
+/// Deterministic normalization of sensor keys.
+/// <para>
+/// <b>Scheme:</b> <c>&lt;component&gt;#&lt;index&gt;/&lt;role&gt;</c> — e.g.
+/// <c>cpu#0/package_power0</c>, <c>gpu#0/core_power</c>, <c>motherboard#0/tmp0</c>.
+/// </para>
+/// <list type="bullet">
+/// <item><description>
+/// <b>component</b>: the normalized <see cref="ComponentGroup"/> key (lowercase, e.g.
+/// <c>cpu</c>, <c>motherboard</c>).
+/// </description></item>
+/// <item><description>
+/// <b>index</b>: 0-based instance number of the component (first CPU socket/GPU/motherboard
+/// is <c>0</c>). Collectors assign indices by enumerating physical instances in a stable
+/// order — e.g. sorted by sysfs device path on Linux, by PCI bus order on Windows — never
+/// by discovery completion order.
+/// </description></item>
+/// <item><description>
+/// <b>role</b>: a normalized slug describing <i>what</i> is measured on that instance
+/// (e.g. <c>package_power0</c>, <c>core_power</c>, <c>tmp0</c>, <c>fan1</c>, <c>v12</c>).
+/// Roles are normalized by <see cref="SanitizeRole"/>: lowercase ASCII, <c>[a-z0-9]</c> kept,
+/// every run of other characters collapsed to a single <c>_</c>, leading/trailing <c>_</c>
+/// trimmed. Suffix numbers (e.g. <c>tmp0</c>, <c>tmp1</c>) disambiguate repeated roles on
+/// the same instance and must follow the same stable enumeration order as the index.
+/// </description></item>
+/// </list>
+/// <para>
+/// The same hardware must always yield the same keys: keys are derived only from stable
+/// hardware identities (device topology, labels, PCI/sysfs paths), never from timestamps,
+/// enumeration side effects or locale. Keys are ASCII-only and safe to embed directly in
+/// MQTT topics and Home Assistant entity ids.
+/// </para>
+/// </summary>
+public static class SensorKeys
+{
+    /// <summary>Separator between component and instance index (e.g. <c>cpu#0</c>).</summary>
+    public const string InstanceSeparator = "#";
+
+    /// <summary>Separator between the instance part and the role (e.g. <c>.../package_power0</c>).</summary>
+    public const string RoleSeparator = "/";
+
+    /// <summary>
+    /// Builds the normalized key <c>&lt;component&gt;#&lt;index&gt;/&lt;role&gt;</c>.
+    /// </summary>
+    /// <param name="component">Component group of the sensor.</param>
+    /// <param name="index">0-based instance number of the component (must be &gt;= 0).</param>
+    /// <param name="role">Raw role slug (normalized via <see cref="SanitizeRole"/>; e.g.
+    /// <c>Package Power 0</c> becomes <c>package_power_0</c> after normalization — pass roles
+    /// that already read like slugs where possible).</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is negative.</exception>
+    /// <exception cref="ArgumentException"><paramref name="role"/> normalizes to an empty string.</exception>
+    public static string Build(ComponentGroup component, int index, string role)
+    {
+        ArgumentNullException.ThrowIfNull(role);
+
+        if (index < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(index), index, "Sensor key instance index must be >= 0.");
+        }
+
+        var normalizedRole = SanitizeRole(role);
+        if (normalizedRole.Length == 0)
+        {
+            throw new ArgumentException("Sensor key role must not be empty after normalization.", nameof(role));
+        }
+
+        return string.Concat(
+            component.ToKey(),
+            InstanceSeparator,
+            index.ToString(CultureInfo.InvariantCulture),
+            RoleSeparator,
+            normalizedRole);
+    }
+
+    /// <summary>
+    /// Normalizes a raw role into a key-safe slug: lowercase, <c>[a-z0-9]</c> kept, runs of
+    /// any other character collapsed to a single <c>_</c>, leading/trailing <c>_</c> trimmed.
+    /// The result is always ASCII, so the resulting key is safe in MQTT topics and HA entity ids.
+    /// </summary>
+    /// <example>
+    /// <c>"Package Power"</c> → <c>"package_power"</c><br/>
+    /// <c>"+12V Rail"</c> → <c>"12v_rail"</c><br/>
+    /// <c>"CPU-Core"</c> → <c>"cpu_core"</c>
+    /// </example>
+    public static string SanitizeRole(string role)
+    {
+        ArgumentNullException.ThrowIfNull(role);
+
+        var builder = new StringBuilder(role.Length);
+        var pendingSeparator = false;
+
+        foreach (var c in role.Trim())
+        {
+            if (char.IsAsciiLetterOrDigit(c))
+            {
+                if (pendingSeparator && builder.Length > 0)
+                {
+                    builder.Append('_');
+                }
+
+                pendingSeparator = false;
+                builder.Append(char.ToLowerInvariant(c));
+            }
+            else
+            {
+                pendingSeparator = true;
+            }
+        }
+
+        return builder.ToString();
+    }
+}

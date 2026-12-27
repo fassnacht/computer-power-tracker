@@ -1,13 +1,16 @@
-﻿using Cpt.Core.Configuration;
+﻿using Cpt.Collectors;
+using Cpt.Core.Configuration;
+using Cpt.Core.Sensors;
 using Cpt.Host;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
 // Computer Power Tracker - console host.
 //
-// Scope of ticket #1: the configuration system only (YAML config from the home folder
-// with overrides and validation). Collectors, MQTT publishing and the logging loop are
-// separate tickets; nothing consumes the options yet.
+// Ticket #1: the configuration system (YAML config from the home folder with overrides and
+// validation). Ticket #2: sensor collector registration (fake-hardware mode) and the
+// --list-sensors CLI flag. MQTT publishing and the sampling loop are separate tickets;
+// nothing consumes the options beyond collector registration yet.
 
 var cli = CliParser.Parse(args);
 
@@ -62,10 +65,41 @@ builder.Services.AddSingleton(config);
 builder.Services.AddOptions<AppOptions>()
     .Configure(options => options.CopyFrom(config.Options));
 
-// TODO(ticket #3+): register collectors, the MQTT publisher and the sampling loop as
-// IHostedService instances and switch to `await host.RunAsync();` to keep the process
-// alive. For now the config system is the only wired feature, so the host is built
-// (proving the DI + Options wiring) and the app exits cleanly.
+// Ticket #2: pick collectors from the config (fake-hardware mode for now; platform
+// collectors land with tickets #3/#11). Collectors register as ISensorCollector.
+builder.Services.AddSensorCollectors(config.Options.Collector);
+
 using var host = builder.Build();
 
+if (cli.ListSensorsRequested)
+{
+    var collectors = host.Services.GetServices<ISensorCollector>().ToList();
+    if (collectors.Count == 0)
+    {
+        Console.WriteLine("computer-power-tracker: no hardware collectors registered for this platform yet — enable collector.fake_hardware to demo.");
+        return 0;
+    }
+
+    var sensors = new List<HardwareSensor>();
+    foreach (var collector in collectors)
+    {
+        sensors.AddRange(await collector.ReadAsync(CancellationToken.None));
+    }
+
+    if (sensors.Count == 0)
+    {
+        Console.WriteLine("computer-power-tracker: no sensors discovered.");
+        return 0;
+    }
+
+    // Stable output order regardless of collector registration order.
+    sensors.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
+    Console.WriteLine(SensorTableFormatter.Format(sensors));
+    return 0;
+}
+
+// TODO(ticket #3+): register the MQTT publisher and the sampling loop as IHostedService
+// instances and switch to `await host.RunAsync();` to keep the process alive. For now the
+// config system and --list-sensors are the only wired features, so the host is built
+// (proving the DI + Options wiring) and the app exits cleanly.
 return 0;

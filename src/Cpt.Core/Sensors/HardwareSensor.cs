@@ -1,0 +1,39 @@
+namespace Cpt.Core.Sensors;
+
+/// <summary>
+/// A single normalized sensor reading.
+/// <para>
+/// <see cref="Key"/> is the stable, human-readable identifier produced by
+/// <see cref="SensorKeys.Build"/> (scheme: <c>&lt;component&gt;#&lt;index&gt;/&lt;role&gt;</c>).
+/// Keys become MQTT topics and Home Assistant entity ids later on, so they must be
+/// deterministic and stable across runs and reboots — see <see cref="SensorKeys"/> for the
+/// full scheme and the rules collectors must follow.
+/// </para>
+/// </summary>
+public sealed record HardwareSensor
+{
+    /// <summary>
+    /// Normalized, stable sensor key (e.g. <c>cpu#0/package_power0</c>). Produced by
+    /// <see cref="SensorKeys.Build"/>; never derived from volatile information such as
+    /// enumeration order side effects or timestamps.
+    /// </summary>
+    public required string Key { get; init; }
+
+    /// <summary>The component group this sensor belongs to.</summary>
+    public required ComponentGroup Component { get; init; }
+
+    /// <summary>The physical quantity measured (power, temperature, fan speed, voltage).</summary>
+    public required SensorType Type { get; init; }
+
+    /// <summary>Current value in the unit implied by <see cref="Type"/> (see <see cref="Unit"/>).</summary>
+    public double Value { get; init; }
+
+    /// <summary>Human-readable display name (e.g. "CPU Package Power").</summary>
+    public required string Name { get; init; }
+
+    /// <summary>
+    /// The unit of measurement, derived from <see cref="Type"/> so type and unit can never
+    /// disagree (<c>W</c>, <c>°C</c>, <c>RPM</c>, <c>V</c>).
+    /// </summary>
+    public string Unit => Type.GetUnit();
+}

@@ -3,7 +3,8 @@ using Cpt.Host;
 namespace Cpt.Tests;
 
 /// <summary>
-/// Command-line parsing (ticket #1 scope: only --config, plus -h/--help).
+/// Command-line parsing (ticket #1 scope: --config plus -h/--help;
+/// ticket #2 adds --list-sensors).
 /// </summary>
 public class CliParserTests
 {
@@ -112,5 +113,55 @@ public class CliParserTests
     {
         Assert.Contains("--config", CliParser.UsageText);
         Assert.Contains("CPT_CONFIG_PATH", CliParser.UsageText);
+    }
+
+    [Fact]
+    public void Parse_ListSensorsFlag_IsRecognized()
+    {
+        var result = CliParser.Parse([CliParser.ListSensorsOption]);
+
+        Assert.True(result.Success);
+        Assert.True(result.ListSensorsRequested);
+        Assert.False(result.HelpRequested);
+        Assert.Null(result.ConfigPath);
+        Assert.Empty(result.Warnings);
+    }
+
+    [Fact]
+    public void Parse_ListSensorsWithConfig_BothAreParsed()
+    {
+        var result = CliParser.Parse([CliParser.ListSensorsOption, "--config", "/x.yaml"]);
+
+        Assert.True(result.Success);
+        Assert.True(result.ListSensorsRequested);
+        Assert.Equal("/x.yaml", result.ConfigPath);
+    }
+
+    [Fact]
+    public void Parse_ListSensorsWithHelp_HelpIsAlsoParsedAndWinsInHost()
+    {
+        var result = CliParser.Parse(["--help", CliParser.ListSensorsOption]);
+
+        Assert.True(result.Success);
+        Assert.True(result.HelpRequested);
+        Assert.True(result.ListSensorsRequested);
+    }
+
+    [Theory]
+    [InlineData("--list")]
+    [InlineData("--list-sensors=true")]
+    public void Parse_NearMissOfListSensors_WarnsButDoesNotEnable(string unknown)
+    {
+        var result = CliParser.Parse([unknown]);
+
+        Assert.True(result.Success);
+        Assert.False(result.ListSensorsRequested);
+        Assert.Contains(result.Warnings, warning => warning.Contains(unknown));
+    }
+
+    [Fact]
+    public void UsageText_MentionsListSensors()
+    {
+        Assert.Contains("--list-sensors", CliParser.UsageText);
     }
 }
