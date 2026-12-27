@@ -1,0 +1,37 @@
+namespace Cpt.Core.Configuration;
+
+/// <summary>
+/// Total power estimation settings (YAML section <c>estimation</c>).
+/// Estimated total power = deduplicated sum of measured sensors + loss model.
+/// </summary>
+public sealed class EstimationOptions
+{
+    /// <summary>Fixed watt estimates for components without sensors (YAML <c>fixed_watts</c> map).</summary>
+    public static IReadOnlyDictionary<string, double> DefaultFixedWatts { get; } =
+        new Dictionary<string, double>(StringComparer.Ordinal)
+        {
+            ["ram"] = 5,
+            ["storage"] = 3,
+            ["fans"] = 4,
+            ["usb_peripherals"] = 2,
+        };
+
+    /// <summary>Whether the total power estimation is enabled.</summary>
+    public bool Enabled { get; set; } = true;
+
+    /// <summary>
+    /// Voltage regulator module efficiency: measured power is drawn after losses,
+    /// so estimated wall draw = measured / vrm_efficiency (plus fixed watts).
+    /// </summary>
+    public double VrmEfficiency { get; set; } = 0.9;
+
+    /// <summary>
+    /// Fixed watt estimates per component (watts). Components missing from a parsed
+    /// config are filled in with the defaults; set a component to 0 to disable it.
+    /// </summary>
+    public Dictionary<string, double> FixedWatts { get; set; } = CreateDefaultFixedWatts();
+
+    /// <summary>Creates the default fixed-watt map.</summary>
+    public static Dictionary<string, double> CreateDefaultFixedWatts() =>
+        new(DefaultFixedWatts.ToDictionary(pair => pair.Key, pair => pair.Value));
+}

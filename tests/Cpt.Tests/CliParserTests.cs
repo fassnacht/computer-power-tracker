@@ -1,0 +1,116 @@
+using Cpt.Host;
+
+namespace Cpt.Tests;
+
+/// <summary>
+/// Command-line parsing (ticket #1 scope: only --config, plus -h/--help).
+/// </summary>
+public class CliParserTests
+{
+    [Fact]
+    public void Parse_NoArguments_SucceedsWithoutConfigPath()
+    {
+        var result = CliParser.Parse([]);
+
+        Assert.True(result.Success);
+        Assert.Null(result.ConfigPath);
+        Assert.False(result.HelpRequested);
+        Assert.Empty(result.Warnings);
+    }
+
+    [Fact]
+    public void Parse_ConfigWithSeparateValue()
+    {
+        var result = CliParser.Parse(["--config", "/path/to/config.yaml"]);
+
+        Assert.True(result.Success);
+        Assert.Equal("/path/to/config.yaml", result.ConfigPath);
+    }
+
+    [Fact]
+    public void Parse_ConfigWithInlineValue()
+    {
+        var result = CliParser.Parse(["--config=/path/to/config.yaml"]);
+
+        Assert.True(result.Success);
+        Assert.Equal("/path/to/config.yaml", result.ConfigPath);
+    }
+
+    [Fact]
+    public void Parse_DuplicateConfigOption_LastOneWins()
+    {
+        var result = CliParser.Parse(["--config", "/first.yaml", "--config", "/second.yaml"]);
+
+        Assert.True(result.Success);
+        Assert.Equal("/second.yaml", result.ConfigPath);
+    }
+
+    public static IEnumerable<object[]> ConfigWithoutUsableValueCases()
+    {
+        yield return new object[] { new[] { "--config" } };
+        yield return new object[] { new[] { "--config", "" } };
+        yield return new object[] { new[] { "--config", "   " } };
+        yield return new object[] { new[] { "--config=" } };
+        yield return new object[] { new[] { "--config", "--other" } };
+    }
+
+    [Theory]
+    [MemberData(nameof(ConfigWithoutUsableValueCases))]
+    public void Parse_ConfigWithoutUsableValue_Fails(string[] args)
+    {
+        var result = CliParser.Parse(args);
+
+        Assert.False(result.Success);
+        Assert.NotNull(result.Error);
+        Assert.Contains("--config", result.Error);
+    }
+
+    [Theory]
+    [InlineData("--verbose")]
+    [InlineData("-x")]
+    public void Parse_UnknownOption_WarnsButSucceeds(string unknown)
+    {
+        var result = CliParser.Parse([unknown]);
+
+        Assert.True(result.Success);
+        Assert.Null(result.ConfigPath);
+        Assert.Contains(result.Warnings, warning => warning.Contains(unknown));
+    }
+
+    [Fact]
+    public void Parse_PositionalArgument_WarnsButSucceeds()
+    {
+        var result = CliParser.Parse(["leftover"]);
+
+        Assert.True(result.Success);
+        Assert.Contains(result.Warnings, warning => warning.Contains("leftover"));
+    }
+
+    [Theory]
+    [InlineData("-h")]
+    [InlineData("--help")]
+    public void Parse_HelpFlag_IsRecognized(string flag)
+    {
+        var result = CliParser.Parse([flag]);
+
+        Assert.True(result.Success);
+        Assert.True(result.HelpRequested);
+    }
+
+    [Fact]
+    public void Parse_HelpWithConfig_HelpWins()
+    {
+        var result = CliParser.Parse(["--help", "--config", "/x.yaml"]);
+
+        Assert.True(result.Success);
+        Assert.True(result.HelpRequested);
+        Assert.Equal("/x.yaml", result.ConfigPath);
+    }
+
+    [Fact]
+    public void UsageText_MentionsConfigAndEnvironmentVariable()
+    {
+        Assert.Contains("--config", CliParser.UsageText);
+        Assert.Contains("CPT_CONFIG_PATH", CliParser.UsageText);
+    }
+}
