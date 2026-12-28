@@ -1,5 +1,6 @@
 using Cpt.Collectors;
 using Cpt.Core.Configuration;
+using Cpt.Core.Filtering;
 using Cpt.Core.Sensors;
 using Cpt.Mqtt;
 using Microsoft.Extensions.Hosting;
@@ -35,10 +36,21 @@ namespace Cpt.Host;
 /// </para>
 /// <para>
 /// <b>MQTT publishing (ticket #4):</b> when an enabled <see cref="ISensorPublisher"/> is
-/// registered (mqtt.host configured), every cycle's merged sensor set is additionally handed
-/// to it via <see cref="ISensorPublisher.Enqueue"/> — non-blocking, after the duplicate-key
-/// guard below. Disabled configurations register a no-op publisher; stdout-only runs never
-/// contact a broker.
+/// registered (mqtt.host configured), every cycle's FILTERED sensor set is additionally
+/// handed to it via <see cref="ISensorPublisher.Enqueue"/> — non-blocking, after the
+/// duplicate-key guard below. Disabled configurations register a no-op publisher;
+/// stdout-only runs never contact a broker.
+/// </para>
+/// <para>
+/// <b>Filter pipeline (ticket #6):</b> each cycle's merged set passes through
+/// <see cref="FilterService"/> (component toggles → include/exclude globs → per-sensor
+/// overrides → default dedup rules) BEFORE everything downstream — the stdout table, the
+/// per-sensor debug lines and the publisher hand-off all see the filtered set (the
+/// published set is the filtered, deduped set; Phase 5's estimation will consume it).
+/// The pipeline is pure; its diagnostics (unknown/invalid override keys and values,
+/// malformed globs, topic-key collisions, dedup suppressions) are logged here — each
+/// distinct condition key at most ONCE PER RUN (hardware varies per machine, but a
+/// condition recurring across cycles is the same condition, not a new one).
 /// </para>
 /// </summary>
 public sealed class SamplingWorker : BackgroundService
@@ -52,30 +64,48 @@ public sealed class SamplingWorker : BackgroundService
     /// production DI always registers an <see cref="ISensorPublisher"/> (real or no-op).
     /// </summary>
     private readonly ISensorPublisher? _publisher;
+
+    /// <summary>
+    /// The filter pipeline's config snapshot (ticket #6: <c>collector.components</c>
+    /// toggles + <c>collector.sensor_filters</c>), read once at construction — same
+    /// no-hot-reload posture as the interval.
+    /// </summary>
+    private readonly CollectorOptions _collectorOptions;
+
+    // Ticket #6: filter diagnostic condition keys already reported this run (the
+    // once-per-condition-key logging policy — see LogFilterDiagnostics). Only the
+    // sampling loop thread touches these; the lock mirrors the collectors'
+    // DebugOnceLogger posture (defensive, cheap).
+    private readonly HashSet<string> _loggedFilterDiagnostics = new(StringComparer.Ordinal);
+    private readonly Lock _filterDiagnosticGate = new();
+
     private int _cycles;
 
     /// <summary>
     /// DI constructor: the sampling period comes from <c>collector.interval_seconds</c>
-    /// (read once — no hot reload; a restart applies changes).
+    /// (read once — no hot reload; a restart applies changes); the filter config from
+    /// the same snapshot.
     /// </summary>
     public SamplingWorker(
         IEnumerable<ISensorCollector> collectors,
         IOptions<AppOptions> options,
         ILogger<SamplingWorker> logger,
         ISensorPublisher? publisher = null)
-        : this(collectors, GetSamplingPeriod(options), logger, publisher)
+        : this(collectors, GetSamplingPeriod(options), logger, publisher, options.Value.Collector)
     {
     }
 
     /// <summary>
     /// Test seam: explicit sampling period instead of the configured one (tests run with
-    /// sub-second periods; config validation keeps production intervals ≥ 1 s).
+    /// sub-second periods; config validation keeps production intervals ≥ 1 s). The filter
+    /// config defaults to the built-in defaults (pass-through) when not provided.
     /// </summary>
     internal SamplingWorker(
         IEnumerable<ISensorCollector> collectors,
         TimeSpan samplingPeriod,
         ILogger<SamplingWorker> logger,
-        ISensorPublisher? publisher = null)
+        ISensorPublisher? publisher = null,
+        CollectorOptions? collectorOptions = null)
     {
         ArgumentNullException.ThrowIfNull(collectors);
         ArgumentNullException.ThrowIfNull(logger);
@@ -88,6 +118,7 @@ public sealed class SamplingWorker : BackgroundService
         _samplingPeriod = samplingPeriod;
         _logger = logger;
         _publisher = publisher;
+        _collectorOptions = collectorOptions ?? new CollectorOptions();
     }
 
     /// <inheritdoc />
@@ -142,8 +173,10 @@ public sealed class SamplingWorker : BackgroundService
     }
 
     /// <summary>
-    /// Runs one sampling cycle: read + merge (failures and duplicate keys warned), then log
-    /// the cycle table at Information and per-sensor detail at Debug.
+    /// Runs one sampling cycle: read + merge (failures and duplicate keys warned), filter
+    /// (ticket #6 — toggles/patterns/overrides/dedup, diagnostics logged once per run),
+    /// then log the cycle table at Information and per-sensor detail at Debug. Everything
+    /// downstream of the merge sees the filtered set.
     /// </summary>
     private async Task RunCycleAsync(CancellationToken cancellationToken)
     {
@@ -169,6 +202,13 @@ public sealed class SamplingWorker : BackgroundService
                 string.Join(", ", outcome.DuplicateKeys));
         }
 
+        // Ticket #6: the filter pipeline between collection and everything downstream —
+        // the stdout table, the per-sensor debug lines and the publisher hand-off all see
+        // the FILTERED set. Pure call; the host owns the logging policy (below).
+        var filterResult = FilterService.Filter(outcome.Sensors, _collectorOptions);
+        LogFilterDiagnostics(filterResult.Diagnostics);
+        var sensors = filterResult.Sensors;
+
         // Ticket #4: hand this cycle's sensors to the publishing path (non-blocking; the
         // publisher buffers while the broker is unreachable). The duplicate-key guard applies
         // here too (carried over from the --list-sensors TODO): sensors whose key is claimed
@@ -179,7 +219,7 @@ public sealed class SamplingWorker : BackgroundService
         {
             try
             {
-                _publisher.Enqueue(ForPublishing(outcome));
+                _publisher.Enqueue(ForPublishing(sensors, outcome.DuplicateKeys));
             }
             catch (Exception ex)
             {
@@ -193,7 +233,7 @@ public sealed class SamplingWorker : BackgroundService
             }
         }
 
-        if (outcome.Sensors.Count == 0)
+        if (sensors.Count == 0)
         {
             _logger.LogInformation("Cycle {Cycle}: no sensors reported.", cycle);
             return;
@@ -204,10 +244,10 @@ public sealed class SamplingWorker : BackgroundService
         _logger.LogInformation(
             "Cycle {Cycle}: {Count} sensor(s):\n{Table}",
             cycle,
-            outcome.Sensors.Count,
-            SensorTableFormatter.Format(outcome.Sensors));
+            sensors.Count,
+            SensorTableFormatter.Format(sensors));
 
-        foreach (var sensor in outcome.Sensors)
+        foreach (var sensor in sensors)
         {
             // Per-sensor detail, only visible when logging.level allows debug. Values go
             // through the shared SensorTableFormatter.FormatValue so the debug lines can
@@ -229,20 +269,62 @@ public sealed class SamplingWorker : BackgroundService
     }
 
     /// <summary>
+    /// Ticket #6 logging policy for the filter pipeline's diagnostics: each distinct
+    /// <see cref="FilterDiagnostic.ConditionKey"/> is logged at most ONCE PER RUN —
+    /// hardware varies per machine (an override for a sensor this machine does not
+    /// report must not spam the log every cycle), but a condition recurring across
+    /// cycles is the same condition, not a new one. The filter core stays pure (it
+    /// reports diagnostics as data); this is where they reach the log.
+    /// </summary>
+    private void LogFilterDiagnostics(IReadOnlyList<FilterDiagnostic> diagnostics)
+    {
+        foreach (var diagnostic in diagnostics)
+        {
+            bool firstOfRun;
+            lock (_filterDiagnosticGate)
+            {
+                firstOfRun = _loggedFilterDiagnostics.Add(diagnostic.ConditionKey);
+            }
+
+            if (!firstOfRun)
+            {
+                continue;
+            }
+
+            switch (diagnostic.Level)
+            {
+                case FilterDiagnosticLevel.Warning:
+                    // The message is a ready-to-log string built by the pipeline (sensor
+                    // keys / globs are config values, not secrets); the single-placeholder
+                    // template keeps any braces inside it from being reinterpreted.
+                    _logger.LogWarning("{Message}", diagnostic.Message);
+                    break;
+                case FilterDiagnosticLevel.Debug:
+                    _logger.LogDebug("{Message}", diagnostic.Message);
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
     /// Ticket #4 duplicate-key guard for the publishing path: sensors whose key is claimed
     /// by more than one collector are dropped (same guard as <c>--list-sensors</c> via
     /// <see cref="SensorSampler.FindDuplicateKeys"/> — duplicate keys would produce duplicate
     /// MQTT topics and Home Assistant entities). The cycle warning above stays the
-    /// user-facing signal; publishing simply skips the ambiguous keys.
+    /// user-facing signal; publishing simply skips the ambiguous keys. Ticket #6: the guard
+    /// runs on the FILTERED set (the duplicate keys are still computed from the raw set —
+    /// a registration bug is a registration bug, filters or not).
     /// </summary>
-    private static IReadOnlyList<HardwareSensor> ForPublishing(SamplingOutcome outcome)
+    private static IReadOnlyList<HardwareSensor> ForPublishing(
+        IReadOnlyList<HardwareSensor> sensors,
+        IReadOnlyList<string> duplicateKeys)
     {
-        if (outcome.DuplicateKeys.Count == 0)
+        if (duplicateKeys.Count == 0)
         {
-            return outcome.Sensors;
+            return sensors;
         }
 
-        var duplicates = outcome.DuplicateKeys.ToHashSet(StringComparer.Ordinal);
-        return outcome.Sensors.Where(sensor => !duplicates.Contains(sensor.Key)).ToList();
+        var duplicates = duplicateKeys.ToHashSet(StringComparer.Ordinal);
+        return sensors.Where(sensor => !duplicates.Contains(sensor.Key)).ToList();
     }
 }

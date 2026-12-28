@@ -58,12 +58,37 @@ collector:
     voltages:     { enabled: true }
     temperatures: { enabled: true }
 
-  # Level 2: per-sensor filtering (keys are normalized, e.g. "cpu-0.package_power0")
+  # Level 2: per-sensor filtering. Pipeline order: component toggles (above) →
+  # include/exclude patterns → per-sensor overrides → default dedup rules.
+  #
+  # Patterns are globs matched against the sensor KEY (e.g. "cpu-0.package_power0"):
+  # '*' matches any run of characters, '?' matches exactly one character
+  # (case-sensitive; no escape syntax — keys never contain '*' or '?'). INCLUDE
+  # BEATS EXCLUDE when both match; a non-empty include list acts as a whitelist
+  # (sensors matching no include pattern are dropped). Empty/whitespace patterns
+  # are ignored with a warning.
   sensor_filters:
-    # Exclude patterns (glob). Include takes precedence when both match.
+    # Exclude patterns (glob)
     exclude: []
+    # Include patterns (glob) — takes precedence over exclude when both match
     include: []
-    # Per-sensor overrides
+    # Per-sensor overrides, keyed by the full normalized sensor key
+    # "<component>-<index>.<role>" (e.g. "cpu-0.package_power0"). All fields are
+    # optional: `enabled` overrides the pattern result (but never a component
+    # toggle — a disabled group stays off); `topic_key` replaces the sensor key in
+    # the MQTT topic layout and must be a single valid topic level (no '/', '+'
+    # or '#'); `name` sets the display name (e.g. in Home Assistant);
+    # `multiplier` is a calibration factor applied to the value (finite, > 0).
+    # Unknown or invalid override keys/values produce a warning (once per run)
+    # and fall back to the raw values — never fatal.
+    #
+    # Default dedup (avoid double counting): when a CPU power sensor is present
+    # (e.g. RAPL "cpu-0.package_power0"), motherboard power channels that measure
+    # CPU power (display name containing "cpu", "core" or "package") are
+    # suppressed — the published set is the deduped set (Phase 5's estimation
+    # consumes it). An `enabled: true` override re-adds such a sensor when it is
+    # a genuinely separate rail. The rule table lives in the code
+    # (Cpt.Core FilterService / SensorDedupRules).
     overrides: {}
     # Example:
     # overrides:
