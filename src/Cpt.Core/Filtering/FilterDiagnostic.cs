@@ -33,7 +33,7 @@ public enum FilterDiagnosticLevel
 /// </summary>
 /// <param name="Level">How the host should log the condition.</param>
 /// <param name="ConditionKey">Stable once-per-run identity of the condition (e.g.
-/// <c>filter:override-key-unmatched:cpu-9.tmp0</c>). Never contains log-template
+/// <c>filter:override-key-unmatched:cpu-9.package_power0</c>). Never contains log-template
 /// placeholders beyond what the message already renders.</param>
 /// <param name="Message">The rendered, log-ready message (config values like sensor
 /// keys and globs are echoed — they are not secrets; the filter never echoes raw

@@ -38,7 +38,7 @@ public class AppConfigLoaderTests : IDisposable
             storage: { enabled: true }
           sensor_filters:
             exclude:
-              - "cpu-*.tmp*"
+              - "gpu-*.core_power"
             include: []
             overrides:
               "cpu-0.package_power0":
@@ -347,7 +347,7 @@ public class AppConfigLoaderTests : IDisposable
         Assert.True(options.Collector.FakeHardware);
         Assert.False(options.Collector.Components["cpu"].Enabled);
         Assert.True(options.Collector.Components["gpu"].Enabled);
-        Assert.Equal(["cpu-*.tmp*"], options.Collector.SensorFilters.Exclude);
+        Assert.Equal(["gpu-*.core_power"], options.Collector.SensorFilters.Exclude);
         Assert.Empty(options.Collector.SensorFilters.Include);
 
         var overrideEntry = Assert.Single(options.Collector.SensorFilters.Overrides);

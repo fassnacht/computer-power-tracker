@@ -7,7 +7,7 @@ namespace Cpt.Core.Sensors;
 /// Deterministic normalization of sensor keys.
 /// <para>
 /// <b>Scheme:</b> <c>&lt;component&gt;-&lt;index&gt;.&lt;role&gt;</c> — e.g.
-/// <c>cpu-0.package_power0</c>, <c>gpu-0.core_power</c>, <c>motherboard-0.tmp0</c>.
+/// <c>cpu-0.package_power0</c>, <c>gpu-0.core_power</c>, <c>motherboard-0.power1</c>.
 /// </para>
 /// <list type="bullet">
 /// <item><description>

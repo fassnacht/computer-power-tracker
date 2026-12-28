@@ -1,6 +1,6 @@
 # Computer Power Tracker
 
-A lightweight, portable telemetry collector that reads hardware sensor data from the machine it runs on (CPU, GPU, motherboard, …), estimates the overall power draw, and publishes everything via **MQTT** with automatic **Home Assistant discovery**.
+A lightweight, portable telemetry collector that reads hardware **power** data (power draw) from the machine it runs on (CPU, GPU, motherboard, storage), estimates the overall power draw, and publishes everything via **MQTT** with automatic **Home Assistant discovery**.
 
 - **Single portable executable** — no installation, no runtime dependencies (.NET 10, self-contained)
 - **Cross-platform** — Linux and Windows first, macOS planned
@@ -28,8 +28,8 @@ A lightweight, portable telemetry collector that reads hardware sensor data from
 └─────────────────────────────┘
 ```
 
-1. **Collect** — platform-specific collectors read every sensor value they can find (power, temperature, fan speed, voltage) from CPU, GPU, motherboard, memory, and storage.
-2. **Filter** — the YAML config lets you enable/disable component groups and individual sensors, rename them, and apply calibration factors. By default only **power** sensors are published (the product is power telemetry — temperature/fan/voltage are opt-in via `collector.sensor_filters.types`). Default dedup rules suppress sensors measuring the same quantity from more than one source (e.g. a motherboard CPU-power channel when RAPL package power is available), so nothing is double-counted.
+1. **Collect** — platform-specific collectors read every power sensor they can find (CPU package/core, GPU, motherboard and storage power channels) from CPU, GPU, motherboard, and storage. The product is power telemetry: temperature/fan/voltage collection was cut (ticket #45) — power is the only collected quantity.
+2. **Filter** — the YAML config lets you enable/disable component groups and individual sensors, rename them, and apply calibration factors. Every collected sensor is a **power** sensor, so the default config publishes everything it collects. Default dedup rules suppress sensors measuring the same quantity from more than one source (e.g. a motherboard CPU-power channel when RAPL package power is available), so nothing is double-counted.
 3. **Estimate** — an overall power estimation combines the deduplicated sum of measured sensors with a configurable loss model (VRM efficiency + fixed watts for components without sensors, e.g. RAM, storage, fans, USB).
 4. **Publish** — all values are published to MQTT; Home Assistant discovers them automatically via the MQTT discovery convention.
 
@@ -53,7 +53,7 @@ collector:
   interval_seconds: 10      # how often to sample the sensors
   fake_hardware: true       # demo mode: deterministic fake sensors, no hardware access
   components:
-    gpu: { enabled: false } # coarse on/off per component group (cpu, memory, storage, …)
+    gpu: { enabled: false } # coarse on/off per component group (cpu, gpu, motherboard, storage)
 
 logging:
   level: information
