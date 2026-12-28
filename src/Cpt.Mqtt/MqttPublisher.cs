@@ -12,6 +12,18 @@ using MQTTnet.Protocol;
 namespace Cpt.Mqtt;
 
 /// <summary>
+/// Publishes one message on the publisher's current broker connection with the configured
+/// QoS (ticket #5 seam — see <see cref="MqttPublisher.ConnectedAsync"/>). Failures surface
+/// as exceptions; connected-handlers are expected to absorb them or let the publisher's
+/// connect loop do so (it logs and continues).
+/// </summary>
+/// <param name="topic">The full MQTT topic.</param>
+/// <param name="payload">The UTF-8 payload bytes.</param>
+/// <param name="retain">The retain flag (Home Assistant discovery configs: always true).</param>
+/// <param name="cancellationToken">The publisher's lifetime token.</param>
+public delegate Task ConnectionPublishDelegate(string topic, byte[] payload, bool retain, CancellationToken cancellationToken);
+
+/// <summary>
 /// The MQTT publishing layer (ticket #4): a hosted service that keeps a connection to the
 /// configured broker, publishes each sampling cycle's sensor states to
 /// <c>&lt;topic_prefix&gt;/&lt;host&gt;/&lt;sensor-key&gt;/state</c> and maintains the
@@ -55,22 +67,23 @@ namespace Cpt.Mqtt;
 /// default (<c>computer-power-tracker-&lt;sanitized device identity&gt;</c>, where the
 /// identity is <c>mqtt.device_name</c> when set, else the machine hostname — the same
 /// seam as the topic host segment), so two machines sharing one broker never take over
-/// each other's sessions with an identical static id.
+/// each other's sessions with an identical static id. The derivation lives in
+/// <see cref="DeviceIdentity"/> — the shared seam with the Home Assistant discovery layer
+/// (ticket #5), whose device identifier derives from the same value.
+/// </para>
+/// <para>
+/// <b>Downstream seams (ticket #5):</b> the publisher stays transport-generic; the Home
+/// Assistant discovery layer (Cpt.HomeAssistant) hooks into it through two minimal seams
+/// instead of restructuring it: <see cref="AddSensorBatchObserver"/> (a callback per
+/// sensor batch handed to <see cref="Enqueue"/>) and <see cref="ConnectedAsync"/> (raised
+/// after every successful connect/reconnect, carrying a
+/// <see cref="ConnectionPublishDelegate"/> for the live connection). Observer and
+/// handler failures are absorbed (Debug-logged) — downstream layers must never break the
+/// publish loop.
 /// </para>
 /// </summary>
 public sealed class MqttPublisher : BackgroundService, ISensorPublisher
 {
-    /// <summary>
-    /// Base name of the derived default client id (ticket #33): when <c>mqtt.client_id</c>
-    /// is empty/unset the publisher uses <c>&lt;DefaultClientId&gt;-&lt;sanitized device
-    /// identity&gt;</c> instead of a static shared id — two machines sharing one broker
-    /// would otherwise take over each other's sessions (broker-side disconnect → flap →
-    /// state-loss loop). The device identity (mqtt.device_name when set, else the machine
-    /// hostname) comes from the same injectable seam as the topic host segment
-    /// (<see cref="MqttPublisherTuning.HostName"/>), so tests stay deterministic.
-    /// </summary>
-    internal const string DefaultClientId = "computer-power-tracker";
-
     private readonly ILogger<MqttPublisher> _logger;
     private readonly MqttPublisherTuning _tuning;
     private readonly Func<IMqttClient> _clientFactory;
@@ -87,6 +100,14 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
     private readonly MqttQualityOfServiceLevel _qos;
     private readonly bool _retain;
 
+    // Ticket #5 downstream seams. Observers are added at host startup (before the first
+    // Enqueue); the gate makes add/raise race-free regardless. The live client is set
+    // when ExecuteAsync creates it — connection-scoped publishers (the ConnectedAsync
+    // handlers) publish through it; only the ExecuteAsync thread touches it.
+    private readonly List<Action<IReadOnlyList<HardwareSensor>>> _batchObservers = [];
+    private readonly Lock _observerGate = new();
+    private IMqttClient? _client;
+
     // Connection-lifecycle state — only touched by the ExecuteAsync thread (plus the
     // DisconnectedAsync wake hook, which only touches the queue's semaphore).
     private bool _wasConnected;
@@ -97,23 +118,14 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
     /// <summary>
     /// DI constructor: everything derives from the <c>mqtt</c> config section; production
     /// tuning defaults apply (see <see cref="MqttPublisherTuning.Default"/>), with the
-    /// device identity resolved by <see cref="ResolveHostName"/> (ticket #33:
-    /// <c>mqtt.device_name</c> when set, else the machine hostname).
+    /// device identity resolved by <see cref="DeviceIdentity.ResolveHostName"/> (ticket
+    /// #33/#5: <c>mqtt.device_name</c> when set, else the machine hostname — the shared
+    /// identity seam with the Home Assistant discovery layer).
     /// </summary>
     public MqttPublisher(MqttOptions options, ILogger<MqttPublisher> logger)
-        : this(options, logger, MqttPublisherTuning.Default with { HostName = ResolveHostName(options) })
+        : this(options, logger, MqttPublisherTuning.Default with { HostName = DeviceIdentity.ResolveHostName(options, Dns.GetHostName()) })
     {
     }
-
-    /// <summary>
-    /// Device identity behind the topic host segment and the derived default client id
-    /// (ticket #33): <c>mqtt.device_name</c> when set (a friendly name — the publisher
-    /// sanitizes it exactly like a hostname), else the machine hostname. Tests pin
-    /// <see cref="MqttPublisherTuning.HostName"/> directly, so the suite stays
-    /// deterministic regardless of the machine it runs on.
-    /// </summary>
-    private static string ResolveHostName(MqttOptions options) =>
-        string.IsNullOrWhiteSpace(options.DeviceName) ? Dns.GetHostName() : options.DeviceName;
 
     /// <summary>
     /// Test seam: explicit tuning (short delays/queues) and MQTT client factory.
@@ -140,8 +152,9 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
         // derive the per-device default from the SAME device-identity seam as the topic
         // host segment (mqtt.device_name when set, else the machine hostname — pinned via
         // tuning in tests), so two machines sharing one broker never collide on the id.
+        // The base name is shared with the HA device identifier (DeviceIdentity, ticket #5).
         _clientId = string.IsNullOrWhiteSpace(options.ClientId)
-            ? DefaultClientId + "-" + _hostSegment
+            ? DeviceIdentity.BaseName + "-" + _hostSegment
             : options.ClientId.Trim();
         _availabilityTopic = MqttTopicLayout.AvailabilityTopic(_topicPrefix, _hostSegment);
         _qos = MapQos(options.Qos);
@@ -172,6 +185,34 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
     /// <summary>Test seam: the bounded state queue (exposed for offline-behavior assertions).</summary>
     internal BoundedSensorStateQueue StateQueue => _queue;
 
+    /// <summary>
+    /// Raised after every successful connect AND reconnect — after the availability
+    /// announcement (ticket #5 seam). Handlers receive a <see cref="ConnectionPublishDelegate"/>
+    /// for the live broker connection (configured QoS) and the publisher's lifetime token.
+    /// Used by the Home Assistant discovery layer to re-publish its retained configs on
+    /// every connection. Handler failures are absorbed (Debug-logged): a broken downstream
+    /// layer must never break the publish loop — shutdown cancellation propagates to the
+    /// connect loop as a normal exit.
+    /// </summary>
+    public event Func<ConnectionPublishDelegate, CancellationToken, Task>? ConnectedAsync;
+
+    /// <summary>
+    /// Registers an observer invoked with every sensor batch handed to <see cref="Enqueue"/>
+    /// (after the states are buffered; ticket #5 seam). Used by the Home Assistant
+    /// discovery layer to learn the published sensor set. Add observers at host startup
+    /// (before the first enqueue); observer exceptions are absorbed (Debug-logged) so a
+    /// broken observer never breaks publishing.
+    /// </summary>
+    public void AddSensorBatchObserver(Action<IReadOnlyList<HardwareSensor>> observer)
+    {
+        ArgumentNullException.ThrowIfNull(observer);
+
+        lock (_observerGate)
+        {
+            _batchObservers.Add(observer);
+        }
+    }
+
     /// <inheritdoc />
     public void Enqueue(IReadOnlyList<HardwareSensor> sensors)
     {
@@ -195,12 +236,43 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
                 "Buffered states are flushed once the connection is re-established.",
                 _queue.Capacity);
         }
+
+        // Ticket #5 seam: hand the batch to the registered observers (e.g. Home Assistant
+        // discovery tracking). Runs on the sampling loop thread — observers must stay
+        // fast and non-blocking; their failures are absorbed below.
+        RaiseSensorsEnqueued(sensors);
+    }
+
+    /// <summary>
+    /// Invokes every registered batch observer, absorbing failures (Debug-logged): the
+    /// observers are a downstream convenience (ticket #5), never a publishing dependency.
+    /// </summary>
+    private void RaiseSensorsEnqueued(IReadOnlyList<HardwareSensor> sensors)
+    {
+        Action<IReadOnlyList<HardwareSensor>>[] observers;
+        lock (_observerGate)
+        {
+            observers = [.. _batchObservers];
+        }
+
+        foreach (var observer in observers)
+        {
+            try
+            {
+                observer(sensors);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "A sensor batch observer failed; publishing continues.");
+            }
+        }
     }
 
     /// <inheritdoc />
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         var client = _clientFactory();
+        _client = client; // live-client reference for the ConnectedAsync seam (ticket #5)
         client.DisconnectedAsync += OnClientDisconnectedAsync;
 
         try
@@ -296,6 +368,13 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
             }
 
             await AnnounceAvailabilityAsync(client, MqttTopicLayout.OnlinePayload, stoppingToken).ConfigureAwait(false);
+
+            // Ticket #5 seam: every successful connect AND reconnect hands the live
+            // connection to the connected-handlers (Home Assistant discovery re-publishes
+            // its retained configs here). Handler failures are absorbed — the publish
+            // loop must not depend on any downstream layer.
+            await RaiseConnectedAsync(PublishOnConnectionAsync, stoppingToken).ConfigureAwait(false);
+
             return true;
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -448,6 +527,69 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Failed to announce availability '{Payload}' on {Topic}.", payload, _availabilityTopic);
+        }
+    }
+
+    /// <summary>
+    /// Invokes every <see cref="ConnectedAsync"/> handler with the live-connection publish
+    /// delegate (ticket #5 seam). Failures are absorbed per handler (Debug-logged) so one
+    /// broken downstream layer cannot break the connect loop; shutdown cancellation
+    /// propagates (the connect loop treats it as a normal exit).
+    /// </summary>
+    private async Task RaiseConnectedAsync(ConnectionPublishDelegate publish, CancellationToken stoppingToken)
+    {
+        var handlers = ConnectedAsync;
+        if (handlers is null)
+        {
+            return;
+        }
+
+        foreach (var handler in handlers.GetInvocationList())
+        {
+            try
+            {
+                await ((Func<ConnectionPublishDelegate, CancellationToken, Task>)handler)(publish, stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                // Shutdown landed mid-handler: not a failure.
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "A connected-handler failed; the publish loop continues.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// The <see cref="ConnectionPublishDelegate"/> handed to connected-handlers (ticket
+    /// #5): publishes one message on the publisher's CURRENT broker connection with the
+    /// configured QoS. The client reference is only valid while the publisher runs —
+    /// handlers publish best-effort and absorb failures (the discovery layer re-publishes
+    /// on the next connect anyway).
+    /// </summary>
+    private async Task PublishOnConnectionAsync(string topic, byte[] payload, bool retain, CancellationToken cancellationToken)
+    {
+        var client = _client;
+        if (client is null || !client.IsConnected)
+        {
+            throw new InvalidOperationException("The MQTT publisher is not connected — the message was not published.");
+        }
+
+        var message = new MqttApplicationMessageBuilder()
+            .WithTopic(topic)
+            .WithPayload(payload)
+            .WithRetainFlag(retain)
+            .WithQualityOfServiceLevel(_qos)
+            .Build();
+
+        var result = await client.PublishAsync(message, cancellationToken).ConfigureAwait(false);
+        if (!result.IsSuccess)
+        {
+            // The broker rejected the publish (e.g. unsupported QoS): surface it so the
+            // caller's failure logging sees it (a silent drop would hide the reason).
+            throw new InvalidOperationException(
+                $"Publishing to '{topic}' was not accepted by the broker ({result.ReasonString}).");
         }
     }
 
