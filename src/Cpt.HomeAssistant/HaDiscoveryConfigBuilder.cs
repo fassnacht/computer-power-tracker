@@ -16,11 +16,11 @@ namespace Cpt.HomeAssistant;
 /// state/availability topics can never drift from the real ones). That makes the whole
 /// payload contract golden-testable without a broker.
 /// <para>
-/// <b>Phase 4 seam:</b> <see cref="HaDiscoverySensor.TopicKey"/> and
-/// <see cref="HaDiscoverySensor.Name"/> are already the RESOLVED values — today
-/// <see cref="HaDiscoveryPublisher"/> takes them from the sensor; the filter pipeline
-/// (ticket #6, <c>collector.sensor_filters.overrides</c>: <c>topic_key</c>, <c>name</c>)
-/// will hand its resolved overrides through the same inputs.
+/// <b>Resolved inputs (ticket #6):</b> <see cref="HaDiscoverySensor.TopicKey"/> and
+/// <see cref="HaDiscoverySensor.Name"/> carry the RESOLVED values — the filter pipeline
+/// (<c>collector.sensor_filters.overrides</c>: <c>topic_key</c>, <c>name</c>) folds its
+/// overrides into the sensors BEFORE <see cref="HaDiscoveryPublisher"/> derives these
+/// inputs, so the builder only ever sees resolved, validated values.
 /// </para>
 /// </summary>
 public static class HaDiscoveryConfigBuilder
@@ -226,11 +226,11 @@ public static class HaDiscoveryConfigBuilder
 
 /// <summary>
 /// One sensor's RESOLVED discovery inputs (ticket #5). <see cref="TopicKey"/> and
-/// <see cref="Name"/> are explicit resolved values — today
-/// <see cref="HaDiscoveryPublisher"/> derives them from the sensor
-/// (<c>HardwareSensor.Key</c> / <c>HardwareSensor.Name</c>); the Phase 4 filter pipeline
-/// (overrides: <c>topic_key</c>, <c>name</c>) will hand its resolved values through the
-/// same inputs. The builder itself never resolves anything from config.
+/// <see cref="Name"/> are explicit resolved values — <see cref="HaDiscoveryPublisher"/>
+/// derives them from the sensor (<c>HardwareSensor.Key</c> / <c>HardwareSensor.Name</c>),
+/// and the filter pipeline (ticket #6) folds its resolved overrides (<c>topic_key</c>,
+/// <c>name</c>) into those sensors before they arrive. The builder itself never
+/// resolves anything from config.
 /// </summary>
 public sealed record HaDiscoverySensor
 {

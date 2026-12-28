@@ -64,12 +64,40 @@ public sealed class HaDiscoveryPublisher : BackgroundService
     internal const int ExpireAfterFloorSeconds = 30;
     private const int ExpireAfterIntervalFactor = 3;
 
+    /// <summary>
+    /// Consecutive absent cycles before a vanished sensor's discovery config is removed
+    /// (ticket #6 ghost-entity removal). A sensor missing from ONE cycle is usually a
+    /// transient glitch (the collectors skip unreadable/negative readings per cycle by
+    /// design) — removing its HA entity on a single hiccup and re-adding it the next
+    /// cycle would churn the entity registry (and lose its history) for nothing. Two
+    /// consecutive absent cycles confirm the sensor is really gone (hardware removal,
+    /// filter/toggle drop). The hand-off's literal wording ("sees keys that vanished")
+    /// is implemented with this one-cycle debounce; see <see cref="TrackSensors"/>.
+    /// </summary>
+    internal const int VanishRemovalGraceCycles = 2;
+
     private readonly ILogger<HaDiscoveryPublisher> _logger;
     private readonly HaDiscoveryContext _context;
     private readonly string _discoveryPrefix;
     private readonly ConcurrentQueue<DiscoveryConfig> _pendingConfigs = new();
     private readonly SemaphoreSlim _signal = new(0, int.MaxValue);
     private readonly Dictionary<string, HaDiscoverySensor> _sensors = new(StringComparer.Ordinal);
+
+    // Ticket #6 / R1: sensor keys whose resolved discovery inputs are malformed (blank
+    // name/topic_key — reachable via YAML overrides) and already warned about: the
+    // episode state of the per-sensor isolation (Warning on the first occurrence,
+    // Debug on repeats; reset when the sensor is healthy again). Under _gate.
+    private readonly HashSet<string> _malformedSensorKeys = new(StringComparer.Ordinal);
+
+    // Ticket #6: consecutive absent cycles per tracked sensor (the vanish-removal
+    // grace counter — see VanishRemovalGraceCycles). Under _gate.
+    private readonly Dictionary<string, int> _absentCycles = new(StringComparer.Ordinal);
+
+    // Ticket #6 / R1: tracked keys whose config build failed during the reconnect
+    // re-publish enumeration (SnapshotConfigs) and already warned about — the episode
+    // state of that isolation (reset when the entry builds again). Under _gate.
+    private readonly HashSet<string> _requeueMalformedKeys = new(StringComparer.Ordinal);
+
     private readonly Lock _gate = new();
 
     // The publish delegate of the CURRENT connection — (re)set by the connected-handler
@@ -170,17 +198,42 @@ public sealed class HaDiscoveryPublisher : BackgroundService
     /// tracking is a dictionary update plus JSON build for NEW keys only; the actual
     /// publishing happens on the drain loop.
     /// <para>
-    /// Phase 4 seam: today the resolved topic key + display name come straight from the
-    /// sensor; the filter pipeline (ticket #6) will hand resolved overrides
-    /// (<c>sensor_filters.overrides</c>: <c>topic_key</c>, <c>name</c>) through here.
+    /// <b>Resolved overrides (ticket #6):</b> the filter pipeline runs BEFORE this seam —
+    /// the batch carries the RESOLVED sensors (overrides folded in: <c>topic_key</c> →
+    /// <see cref="HardwareSensor.Key"/>, <c>name</c> → <see cref="HardwareSensor.Name"/>,
+    /// multiplier folded into the value), so the inputs stored here are already the
+    /// resolved ones the config builder consumes.
     /// </para>
     /// <para>
-    /// <b>Known limitation (accepted for ticket #5):</b> tracking only ADDS/UPDATES — a
-    /// sensor that stops appearing (removed hardware, or a Phase 4 filter drop) keeps its
-    /// tracked entry, so its config is re-queued on every reconnect and the retained
-    /// config lives on as a ghost entity in HA. Removal (publishing an EMPTY payload on
-    /// the config topic — HA's documented removal mechanism) is a Phase 4 concern
-    /// (ticket #6), which owns the filter lifecycle.
+    /// <b>Per-sensor isolation (ticket #6 / review R1):</b> one malformed sensor — a
+    /// blank resolved name/topic_key (reachable via YAML overrides), or any future
+    /// builder failure — is skipped for THAT sensor alone: Warning on the first
+    /// occurrence of an episode, Debug on repeats (state-change pattern; the episode
+    /// resets when the sensor is healthy again). A malformed sensor never discards the
+    /// batch's configs and never poisons the reconnect re-queue (the lazy enumeration in
+    /// <see cref="SnapshotConfigs"/> isolates per sensor as well). The resolved inputs
+    /// are validated against the builder's fail-fast contract BEFORE storing; a sensor
+    /// that turns malformed mid-run keeps its last-known-good tracked entry.
+    /// </para>
+    /// <para>
+    /// <b>Ghost-entity removal (ticket #6):</b> tracked sensors that vanish from the
+    /// batch (hardware removal, filter/toggle drop, collector degradation) are removed
+    /// after <see cref="VanishRemovalGraceCycles"/> consecutive absent cycles: an EMPTY
+    /// (retained) payload is published to the sensor's discovery config topic — Home
+    /// Assistant's documented removal mechanism ("To remove the component, publish an
+    /// empty string to the discovery topic",
+    /// https://www.home-assistant.io/integrations/mqtt/) — and the sensor is dropped
+    /// from tracking, so the reconnect re-queue cannot resurrect it. Removal and the
+    /// re-publish-on-reconnect logic cannot fight: a removed sensor is gone from the
+    /// tracked set the reconnect enumerates, and a vanished-then-restored sensor simply
+    /// re-enters as new (within the grace window it never left).
+    /// <b>Scope caveat (precise reason):</b> removal is per-run — the tracker starts
+    /// empty on every run, so retained configs of a PREVIOUS run (e.g. a component
+    /// toggled off before a restart) are not removed by this mechanism; cleaning those
+    /// up would require cross-run state (a broker subscribe seam to enumerate retained
+    /// configs, or local persistence — the latter conflicts with the project's
+    /// no-local-persistence design). Mid-run vanish — the case this mechanism owns —
+    /// is fully covered.
     /// </para>
     /// </summary>
     public void TrackSensors(IReadOnlyList<HardwareSensor> sensors)
@@ -188,23 +241,94 @@ public sealed class HaDiscoveryPublisher : BackgroundService
         ArgumentNullException.ThrowIfNull(sensors);
 
         List<DiscoveryConfig>? freshConfigs = null;
+        List<DiscoveryConfig>? removalConfigs = null;
+        List<(string Key, Exception Error)>? malformedWarnings = null;
+        List<(string Key, Exception Error)>? malformedDebugs = null;
+        var present = new HashSet<string>(StringComparer.Ordinal);
+
         lock (_gate)
         {
             foreach (var sensor in sensors)
             {
-                var input = new HaDiscoverySensor
-                {
-                    TopicKey = sensor.Key,
-                    Name = sensor.Name,
-                    Type = sensor.Type,
-                };
+                // Present in the batch — even if malformed (skipped below): a transiently
+                // broken reading must not count toward removal of its config.
+                present.Add(sensor.Key);
 
-                var isNew = !_sensors.ContainsKey(sensor.Key);
-                _sensors[sensor.Key] = input; // keep the latest inputs for the re-publish on connect
-
-                if (isNew)
+                try
                 {
-                    (freshConfigs ??= []).Add(BuildConfig(input));
+                    var input = new HaDiscoverySensor
+                    {
+                        TopicKey = sensor.Key,
+                        Name = sensor.Name,
+                        Type = sensor.Type,
+                    };
+
+                    // R1 layer 1 (ticket #6): validate against the builder's fail-fast
+                    // contract BEFORE storing — a blank resolved name/topic_key would
+                    // create a nameless entity / an empty topic level, and HA's failure
+                    // mode on a broken config is silent.
+                    ValidateResolvedInputs(input);
+
+                    bool isNew = !_sensors.ContainsKey(sensor.Key);
+                    DiscoveryConfig? config = isNew ? BuildConfig(input) : null; // build BEFORE storing: a throwing build must not leave a tracked-but-configless entry
+
+                    _absentCycles.Remove(sensor.Key);
+                    _malformedSensorKeys.Remove(sensor.Key); // healthy: reset the R1 episode
+                    _sensors[sensor.Key] = input;            // keep the latest inputs for the reconnect re-publish
+
+                    if (config is not null)
+                    {
+                        (freshConfigs ??= []).Add(config);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    // R1 (ticket #6): per-sensor isolation — skip JUST this sensor.
+                    // Episode state under the gate; logging happens after the lock.
+                    if (_malformedSensorKeys.Add(sensor.Key))
+                    {
+                        (malformedWarnings ??= []).Add((sensor.Key, ex));
+                    }
+                    else
+                    {
+                        (malformedDebugs ??= []).Add((sensor.Key, ex));
+                    }
+                }
+            }
+
+            // Ghost-entity removal (ticket #6): tracked sensors missing from this batch.
+            // Absence counting (grace) happens under the gate; the removal publications
+            // are queued like any other config (the drain loop publishes them retained).
+            List<string>? vanished = null;
+            foreach (var key in _sensors.Keys)
+            {
+                if (present.Contains(key))
+                {
+                    continue;
+                }
+
+                var absentCycles = _absentCycles.GetValueOrDefault(key) + 1;
+                if (absentCycles < VanishRemovalGraceCycles)
+                {
+                    _absentCycles[key] = absentCycles;
+                    continue;
+                }
+
+                (vanished ??= []).Add(key);
+            }
+
+            if (vanished is not null)
+            {
+                foreach (var key in vanished)
+                {
+                    var input = _sensors[key];
+                    _sensors.Remove(key);
+                    _absentCycles.Remove(key);
+                    _malformedSensorKeys.Remove(key);
+
+                    (removalConfigs ??= []).Add(new DiscoveryConfig(
+                        HaDiscoveryConfigBuilder.DiscoveryTopic(_discoveryPrefix, _context.HostSegment, input.TopicKey),
+                        string.Empty)); // HA's documented removal mechanism: empty (retained) payload
                 }
             }
         }
@@ -213,6 +337,49 @@ public sealed class HaDiscoveryPublisher : BackgroundService
         {
             EnqueueConfigs(freshConfigs);
         }
+
+        if (removalConfigs is not null)
+        {
+            EnqueueConfigs(removalConfigs);
+        }
+
+        // Malformed-sensor logging OUTSIDE the gate (the episode state was decided under
+        // it): Warning on the first occurrence of an episode, Debug on repeats.
+        if (malformedWarnings is not null)
+        {
+            foreach (var (key, error) in malformedWarnings)
+            {
+                _logger.LogWarning(
+                    error,
+                    "Home Assistant discovery: skipping sensor '{Key}' — its resolved discovery inputs are " +
+                    "malformed (blank name or topic key); it is not tracked and no config is published for it " +
+                    "until it is healthy again.",
+                    key);
+            }
+        }
+
+        if (malformedDebugs is not null)
+        {
+            foreach (var (key, error) in malformedDebugs)
+            {
+                _logger.LogDebug(
+                    error,
+                    "Home Assistant discovery: skipping sensor '{Key}' (malformed resolved inputs; episode ongoing).",
+                    key);
+            }
+        }
+    }
+
+    /// <summary>
+    /// R1 layer 1 (ticket #6): the builder's fail-fast contract, checked before storing —
+    /// mirrors <see cref="HaDiscoveryConfigBuilder.Build"/>'s guards exactly (a blank
+    /// resolved name would create a nameless HA entity; a blank topic key an empty topic
+    /// level). Kept in sync by the per-sensor isolation tests.
+    /// </summary>
+    private static void ValidateResolvedInputs(HaDiscoverySensor input)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(input.Name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(input.TopicKey);
     }
 
     /// <summary>
@@ -294,13 +461,51 @@ public sealed class HaDiscoveryPublisher : BackgroundService
             HaDiscoveryConfigBuilder.DiscoveryTopic(_discoveryPrefix, _context.HostSegment, sensor.TopicKey),
             HaDiscoveryConfigBuilder.Build(sensor, _context));
 
-    /// <summary>Snapshot of the configs for ALL tracked sensors (the re-publish set).</summary>
+    /// <summary>
+    /// Snapshot of the configs for ALL tracked sensors (the re-publish set). R1 layer 2
+    /// (ticket #6): per-sensor isolation in the enumeration path — a single failing entry
+    /// is skipped (Warning on the first occurrence of an episode, silent repeats) and
+    /// never poisons the re-publish of the remaining configs. Entries are validated
+    /// before storing (see <see cref="TrackSensors"/>), so this is defense in depth
+    /// against future builder failures.
+    /// </summary>
     private List<DiscoveryConfig> SnapshotConfigs()
     {
+        List<DiscoveryConfig>? configs = null;
+        List<(string Key, Exception Error)>? warnings = null;
+
         lock (_gate)
         {
-            return [.. _sensors.Values.Select(BuildConfig)];
+            foreach (var (key, input) in _sensors)
+            {
+                try
+                {
+                    (configs ??= []).Add(BuildConfig(input));
+                    _requeueMalformedKeys.Remove(key); // builds again: reset the episode
+                }
+                catch (Exception ex)
+                {
+                    if (_requeueMalformedKeys.Add(key))
+                    {
+                        (warnings ??= []).Add((key, ex));
+                    }
+                }
+            }
         }
+
+        if (warnings is not null)
+        {
+            foreach (var (key, error) in warnings)
+            {
+                _logger.LogWarning(
+                    error,
+                    "Home Assistant discovery: skipping sensor '{Key}' in the reconnect re-publish — building its " +
+                    "config failed; the remaining tracked configs are re-published.",
+                    key);
+            }
+        }
+
+        return configs ?? [];
     }
 
     private void EnqueueConfigs(IEnumerable<DiscoveryConfig> configs)
