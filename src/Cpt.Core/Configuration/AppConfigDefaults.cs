@@ -122,11 +122,30 @@ public static class AppConfigDefaults
             #     multiplier: 1.0             # calibration factor
 
         estimation:
-          # Estimated total power = deduplicated sum of measured sensors + loss model
+          # Estimated total power — published as a regular power sensor (key
+          # motherboard-0.estimated_total_power, device_class power, unit W):
+          #
+          #   estimate = (sum of the measured power sensors / vrm_efficiency) + sum(fixed_watts)
+          #
+          # The measured sum is the DEDUPLICATED, post-filter power set (the
+          # collector.sensor_filters pipeline output — only power-type sensors enter the
+          # sum). Division by the efficiency: the sensors measure the power the
+          # components receive AFTER the voltage-regulator losses, so the wall draw is
+          # the measured sum DIVIDED by the efficiency (0.9 ≈ 11% VRM loss → the
+          # estimate grows). The fixed watts estimate unmeasured component draws and
+          # are added afterwards, UNADJUSTED (the knob is specifically the VRM's
+          # efficiency).
+          #
+          # No power sensors available (e.g. no RAPL) → the estimate is the fixed
+          # watts only, with a warning log (once per run).
           enabled: true
-          # Voltage regulator module efficiency (measured power is drawn after losses)
+          # VRM efficiency: must be > 0 and <= 1 (0 would divide by zero; > 1 is not
+          # a loss). Invalid values are rejected at startup; a runtime guard (direct
+          # construction) skips the loss adjustment (efficiency 1.0) with a warning.
           vrm_efficiency: 0.9
-          # Fixed watt estimates for components without sensors
+          # Fixed watt estimates for components without sensors — summed as configured
+          # (missing components fall back to the defaults below; 0 disables a
+          # component; negative/invalid values are ignored with a warning).
           fixed_watts:
             ram: 5
             storage: 3

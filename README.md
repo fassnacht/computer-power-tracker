@@ -68,6 +68,20 @@ See [config.example.yaml](config.example.yaml) for the full schema — MQTT auth
 - **`client_id`** — empty by default, which derives a per-device id `computer-power-tracker-<device_name or hostname>`: several machines can share one broker without kicking each other off (identical client ids mean broker-side session takeover). Set an explicit `client_id` only when a fixed id is required, e.g. for broker ACLs — note that strictly-conformant MQTT 3.1.1 brokers may cap client ids at 23 bytes (the derived id exceeds that), so such brokers need an explicit short id.
 - **`tls` + `ca_certificate`** — `tls: true` validates the broker certificate with the OS trust store. For self-signed or private-CA brokers, point `ca_certificate` at a PEM file containing the CA certificate; a missing, unreadable or invalid file aborts startup (fail fast — a silently ignored CA setting is worse than none). `ca_certificate` requires `tls: true`. Note: the PEM's certificate **replaces** the OS trust store for the connection (it becomes the sole trust anchor) — use the issuing CA certificate (or the self-signed server certificate). Acceptance is decided against this anchor in managed code: a peer certificate that chains to it is trusted even when the platform's TLS stack reports a chain error (Windows' Schannel handshake validation does not consult custom trust stores during the handshake); a hostname mismatch is always rejected.
 
+### Power estimation
+
+The headline number: **`estimated_total_power`** — one estimate of the machine's total wall draw, published like any other sensor (state topic `<topic_prefix>/<host>/motherboard-0.estimated_total_power/state`, Home Assistant discovery with `device_class: power`, `state_class: measurement`, unit `W`):
+
+```
+estimate = (sum of the measured power sensors / vrm_efficiency) + sum(fixed_watts)
+```
+
+- **`enabled`** (default `true`) — master switch; `false` publishes no estimate at all (silently).
+- **`vrm_efficiency`** (default `0.9`, must be `> 0` and `≤ 1`) — the VRM efficiency of the measured power path: the sensors measure the power the components receive *after* the regulator losses, so the wall draw is the measured sum **divided** by the efficiency (an invalid value is rejected at startup).
+- **`fixed_watts`** — watt estimates for components without sensors (`ram`, `storage`, `fans`, `usb_peripherals`; defaults 5/3/4/2 W). Summed as configured; `0` disables a component. These are added **unadjusted** — the knob is specifically the VRM's efficiency.
+
+The measured sum is the **deduplicated, post-filter power set** (the `collector.sensor_filters` pipeline output — the estimator sums power sensors only). **No power sensors** available (e.g. a machine without RAPL) → the estimate is the fixed watts only, with a warning log (once per run). The estimate is injected as a regular sensor and flows through the same publishing/discovery machinery — an explicit `topic_key` override resolving to `motherboard-0.estimated_total_power` wins over the estimate (with a warning), so the estimate is never a duplicate topic/entity.
+
 ## Install
 
 ### Linux — one-liner installer
