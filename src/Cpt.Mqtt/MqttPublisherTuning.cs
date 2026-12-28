@@ -29,7 +29,11 @@ internal sealed record MqttPublisherTuning
     /// <summary>Best-effort time budget for the graceful shutdown (drain + offline + clean disconnect).</summary>
     public TimeSpan ShutdownTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
-    /// <summary>Capacity of the offline state queue (drop-oldest when full).</summary>
+    /// <summary>
+    /// Capacity of the offline state queue (drop-oldest when full). Counts individual sensor
+    /// STATES, not cycles: the default 1000 covers roughly 10–20 s of a typical 50–100-sensor
+    /// machine at 1 Hz — enough to ride out short broker outages.
+    /// </summary>
     public int QueueCapacity { get; init; } = 1000;
 
     /// <summary>Reconnect backoff: exponential + jitter, capped (see <see cref="ReconnectBackoff"/>).</summary>

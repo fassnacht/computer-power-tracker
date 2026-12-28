@@ -70,8 +70,10 @@ public class MqttPublishingWorkerWiringTests
             because: "the cycle should still hand over (an empty) batch");
         await worker.StopAsync(CancellationToken.None);
 
-        var batch = Assert.Single(publisher.Batches);
-        Assert.Empty(batch);
+        // Race-free shape: a second cycle may legitimately land between the wait above and
+        // StopAsync — every batch must be empty, not necessarily exactly one.
+        Assert.NotEmpty(publisher.Batches);
+        Assert.All(publisher.Batches, batch => Assert.Empty(batch));
     }
 
     [Fact]

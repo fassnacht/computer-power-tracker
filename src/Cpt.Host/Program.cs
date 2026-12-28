@@ -88,6 +88,9 @@ builder.Services.AddMqttPublishing(config.Options.Mqtt);
 // Ticket #14: the sampling loop runs for normal invocations. --list-sensors is a one-shot
 // dump and must not start the worker (the host is still built below so the listing can
 // resolve the registered collectors from DI).
+// NOTE: registered AFTER AddMqttPublishing above — hosted services stop in REVERSE
+// registration order, so sampling stops enqueuing before the publisher drains its queue,
+// announces 'offline' and disconnects (the final cycle's states are still published).
 if (!cli.ListSensorsRequested)
 {
     builder.Services.AddHostedService<SamplingWorker>();

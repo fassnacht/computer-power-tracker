@@ -173,10 +173,24 @@ public sealed class SamplingWorker : BackgroundService
         // publisher buffers while the broker is unreachable). The duplicate-key guard applies
         // here too (carried over from the --list-sensors TODO): sensors whose key is claimed
         // by more than one collector are NOT published — the warning above is the
-        // user-facing signal.
-        if (_publisher is { IsEnabled: true })
+        // user-facing signal. Skipped while shutting down: a cancelled cycle must not start
+        // new publish work.
+        if (_publisher is { IsEnabled: true } && !cancellationToken.IsCancellationRequested)
         {
-            _publisher.Enqueue(ForPublishing(outcome));
+            try
+            {
+                _publisher.Enqueue(ForPublishing(outcome));
+            }
+            catch (Exception ex)
+            {
+                // A payload-build bug (e.g. a sensor the publisher cannot map) must not kill
+                // the cycle's user-visible output: warn and let the table print below — the
+                // next cycle retries. (The ExecuteAsync guard stays the last resort.)
+                _logger.LogWarning(
+                    ex,
+                    "Failed to hand cycle {Cycle}'s sensors to the publisher; continuing.",
+                    cycle);
+            }
         }
 
         if (outcome.Sensors.Count == 0)

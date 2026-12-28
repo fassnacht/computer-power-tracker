@@ -22,7 +22,9 @@ public class MqttPublisherIntegrationTests
 
     private static MqttOptions CreateOptions(int port, string clientId) => new()
     {
-        Host = "localhost",
+        // Literal loopback IPv4: never let "localhost" resolve to ::1 first (the test
+        // broker binds IPv4 loopback only) — deterministic on every platform.
+        Host = "127.0.0.1",
         Port = port,
         ClientId = clientId,
         TopicPrefix = "cpt",
@@ -213,18 +215,20 @@ public class MqttPublisherIntegrationTests
         var publisher = new MqttPublisher(
             CreateOptions(port, "cpt-graceful-test"), new CapturingPublisherLogger(), MqttTestInfrastructure.CreateTestTuning());
 
-        await publisher.StartAsync(CancellationToken.None);
-        await SamplingTestDoubles.WaitUntilAsync(
-            () => broker.CapturedAvailability.Any(m => m.Payload == MqttTopicLayout.OnlinePayload),
-            timeoutMilliseconds: 5000,
-            because: "the publisher should be connected");
-
-        // Graceful shutdown: drain, announce 'offline' explicitly, disconnect cleanly.
-        await publisher.StopAsync(CancellationToken.None);
-        publisher.Dispose();
-
+        var stopped = false;
         try
         {
+            await publisher.StartAsync(CancellationToken.None);
+            await SamplingTestDoubles.WaitUntilAsync(
+                () => broker.CapturedAvailability.Any(m => m.Payload == MqttTopicLayout.OnlinePayload),
+                timeoutMilliseconds: 5000,
+                because: "the publisher should be connected");
+
+            // Graceful shutdown: drain, announce 'offline' explicitly, disconnect cleanly.
+            await publisher.StopAsync(CancellationToken.None);
+            publisher.Dispose();
+            stopped = true;
+
             await SamplingTestDoubles.WaitUntilAsync(
                 () => broker.CapturedAvailability.Any(m => m.Payload == MqttTopicLayout.OfflinePayload),
                 timeoutMilliseconds: 5000,
@@ -250,6 +254,14 @@ public class MqttPublisherIntegrationTests
         }
         finally
         {
+            if (!stopped)
+            {
+                // A timeout/assertion failure above must not leave the publisher running
+                // against a broker that is about to be torn down.
+                await publisher.StopAsync(CancellationToken.None);
+                publisher.Dispose();
+            }
+
             await broker.DisposeAsync();
         }
     }
@@ -277,8 +289,16 @@ public class MqttPublisherIntegrationTests
 
             foreach (var entry in logger.Entries)
             {
+                // Message AND exception text: the production sink (Serilog console default
+                // template) appends {Exception}, so a secret inside an exception message
+                // would reach real logs — both surfaces must be credential-free.
                 Assert.DoesNotContain("sup3r-s3cret!", entry.Message, StringComparison.Ordinal);
                 Assert.DoesNotContain("cpt-user", entry.Message, StringComparison.Ordinal);
+                if (entry.Exception is not null)
+                {
+                    Assert.DoesNotContain("sup3r-s3cret!", entry.Exception, StringComparison.Ordinal);
+                    Assert.DoesNotContain("cpt-user", entry.Exception, StringComparison.Ordinal);
+                }
             }
 
             // Sanity: the failure warning was actually emitted (assertions above are meaningful).

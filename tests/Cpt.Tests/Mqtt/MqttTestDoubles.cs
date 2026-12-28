@@ -79,8 +79,14 @@ internal sealed class EmbeddedBroker : IAsyncDisposable
 
     public static async Task<EmbeddedBroker> StartAsync(int port)
     {
+        // Loopback-only bind (IPv4 on 127.0.0.1, IPv6 disabled): the integration clients
+        // connect to "127.0.0.1", so no localhost-resolution ambiguity (IPv4 vs. IPv6) can
+        // make a green suite flaky across platforms — and no wildcard bind can collide with
+        // a dual-stack IPv6 socket on Windows.
         var options = new MqttServerOptionsBuilder()
             .WithDefaultEndpoint()
+            .WithDefaultEndpointBoundIPAddress(IPAddress.Loopback)
+            .WithDefaultEndpointBoundIPV6Address(IPAddress.None)
             .WithDefaultEndpointPort(port)
             .Build();
 
@@ -172,16 +178,18 @@ internal sealed class EmbeddedBroker : IAsyncDisposable
 }
 
 /// <summary>
-/// Captures every logged event (level + rendered message) for a given category so the
-/// publisher's logging behavior (state-change-based failure logs, credential safety) can
-/// be asserted without a real logger.
+/// Captures every logged event (level + rendered message + exception text) for a given
+/// category so the publisher's logging behavior (state-change-based failure logs,
+/// credential safety) can be asserted without a real logger. The exception text is
+/// captured too because the production sink (Serilog console, default template) appends
+/// <c>{Exception}</c> — a secret inside an exception message would reach real logs.
 /// </summary>
 internal sealed class CapturingPublisherLogger : ILogger<MqttPublisher>
 {
-    private readonly List<(LogLevel Level, string Message)> _entries = [];
+    private readonly List<(LogLevel Level, string Message, string? Exception)> _entries = [];
     private readonly Lock _lock = new();
 
-    public IReadOnlyList<(LogLevel Level, string Message)> Entries
+    public IReadOnlyList<(LogLevel Level, string Message, string? Exception)> Entries
     {
         get
         {
@@ -200,7 +208,7 @@ internal sealed class CapturingPublisherLogger : ILogger<MqttPublisher>
     {
         lock (_lock)
         {
-            _entries.Add((logLevel, formatter(state, exception)));
+            _entries.Add((logLevel, formatter(state, exception), exception?.ToString()));
         }
     }
 }

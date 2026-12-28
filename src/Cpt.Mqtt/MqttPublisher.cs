@@ -1,4 +1,3 @@
-using System.Net;
 using Cpt.Core.Configuration;
 using Cpt.Core.Sensors;
 using Microsoft.Extensions.Hosting;
@@ -206,9 +205,10 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
     }
 
     /// <summary>
-    /// One connect attempt. On success: resets the backoff, logs the transition once and
-    /// announces <c>online</c> (retained). On failure: logs the FIRST failure of an outage
-    /// episode at Warning (repeats at Debug), returns <c>false</c>. Cancellation of
+    /// One connect attempt. On success: resets the backoff and the failure-log state,
+    /// announces <c>online</c> (retained) and logs the transition at Information (first
+    /// connect vs. reconnect). On failure: logs the FIRST failure of an outage episode at
+    /// Warning (repeats at Debug), returns <c>false</c>. Cancellation of
     /// <paramref name="stoppingToken"/> propagates (shutdown is not a connection failure).
     /// </summary>
     private async Task<bool> TryConnectAsync(IMqttClient client, CancellationToken stoppingToken)
@@ -225,11 +225,12 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
             }
 
             _backoff.Reset();
+            _connectFailureLogged = false;
             _publishFailureLogged = false;
+
             if (!_wasConnected)
             {
                 _wasConnected = true;
-                _connectFailureLogged = false;
                 _logger.LogInformation(
                     "Connected to the MQTT broker {Host}:{Port} (client id '{ClientId}'); " +
                     "announced availability '{Online}' on {AvailabilityTopic}.",
@@ -238,6 +239,16 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
                     _clientId,
                     MqttTopicLayout.OnlinePayload,
                     _availabilityTopic);
+            }
+            else
+            {
+                // Recovery after a drop episode is an Information too (the class contract:
+                // failure Warning → repeats Debug → recovery Information) — episodes ≥ 2
+                // must not be silent.
+                _logger.LogInformation(
+                    "Reconnected to the MQTT broker {Host}:{Port}; flushing buffered sensor states.",
+                    _host,
+                    _port);
             }
 
             await AnnounceAvailabilityAsync(client, MqttTopicLayout.OnlinePayload, stoppingToken).ConfigureAwait(false);
@@ -355,8 +366,9 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
                 _publishFailureLogged = true;
                 _logger.LogWarning(
                     ex,
-                    "Lost the MQTT connection while publishing to {Topic}; buffered states are kept " +
-                    "and flushed after reconnecting.",
+                    "Lost the MQTT connection while publishing to {Topic}; that state is dropped " +
+                    "(the broker does not retry it). Remaining buffered states are kept and " +
+                    "flushed after reconnecting.",
                     state.Topic);
             }
 
