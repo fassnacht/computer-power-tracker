@@ -240,6 +240,29 @@ public class HwmonCollectorTests
     }
 
     [Fact]
+    public async Task ReadAsync_GlitchedDirectPower_FallsThroughToComputedPairing()
+    {
+        using var fixture = new SysFsFixture();
+        // The value-conditional directPowerChannels rule (#45) — pinned for the #46
+        // diagnose mirror (ticket #46 review N4; the interaction was unpinned on both
+        // sides): a negative power1_input is a glitch, so the channel does NOT join
+        // directPowerChannels and the in1 × curr1 pairing still publishes the computed
+        // power1 (12 V × 2 A = 24 W). Unparseable/unreadable power files fall through
+        // identically (the read/parse branch precedes the add).
+        fixture.WriteFile("class/hwmon/hwmon0/name", "nct6775");
+        fixture.WriteFile("class/hwmon/hwmon0/power1_input", "-5"); // glitch — does NOT block the pairing
+        fixture.WriteFile("class/hwmon/hwmon0/in1_input", "12000"); // 12 V rail
+        fixture.WriteFile("class/hwmon/hwmon0/curr1_input", "2000"); // 2 A rail → 24 W computed
+        var (collector, logger) = Create(fixture);
+
+        var sensor = Assert.Single(await collector.ReadAsync());
+        Assert.Equal("motherboard-0.power1", sensor.Key);
+        Assert.Equal(24.0, sensor.Value, precision: 9);
+        Assert.Contains("computed", sensor.Name, StringComparison.Ordinal);
+        Assert.Contains(DebugEntries(logger), entry => entry.Message.Contains("negative", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ReadAsync_MotherboardToggleDisabled_StoragePowerSurvives()
     {
         using var fixture = new SysFsFixture();
