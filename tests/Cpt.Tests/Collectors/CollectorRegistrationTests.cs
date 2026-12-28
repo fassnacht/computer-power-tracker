@@ -8,46 +8,67 @@ namespace Cpt.Tests.Collectors;
 
 /// <summary>
 /// DI registration of collectors via <c>AddSensorCollectors</c> (ticket #2 review M1/m5a):
-/// fake-on registers exactly one collector, fake-off registers none, repeated calls stay
-/// idempotent, and distinct collector implementations coexist (registration must not cap
-/// the list at one — ticket #3 registers RAPL + hwmon alongside the fake collector).
+/// fake-on registers the fake collector, fake-off registers no collectors on non-Linux
+/// platforms, repeated calls stay idempotent, and distinct collector implementations coexist
+/// (registration must not cap the list at one — ticket #3 registers RAPL + hwmon + GPU
+/// alongside the fake collector, Linux only; the platform-specific expectations live in
+/// <c>LinuxCollectorRegistrationTests</c>).
 /// </summary>
 public class CollectorRegistrationTests
 {
     [Fact]
-    public void AddSensorCollectors_FakeOn_RegistersExactlyTheFakeCollector()
+    public void AddSensorCollectors_FakeOn_RegistersTheFakeCollector_PlusPlatformCollectors()
     {
         var services = new ServiceCollection();
+        services.AddLogging(); // platform collectors (Linux) resolve ILogger<T> through DI
 
         services.AddSensorCollectors(new CollectorOptions { FakeHardware = true });
 
         var collectors = services.BuildServiceProvider().GetServices<ISensorCollector>().ToList();
-        var collector = Assert.Single(collectors);
-        Assert.IsType<FakeHardwareCollector>(collector);
-        Assert.Equal(FakeHardwareCollector.CollectorName, collector.Name);
+        var fake = Assert.Single(collectors, collector => collector is FakeHardwareCollector);
+        Assert.Equal(FakeHardwareCollector.CollectorName, fake.Name);
+
+        // Ticket #3: on Linux the real collectors (RAPL, hwmon, GPU) register alongside the
+        // fake one; on macOS/Windows platform registration is a no-op.
+        var expectedPlatformCollectors = OperatingSystem.IsLinux() ? 3 : 0;
+        Assert.Equal(1 + expectedPlatformCollectors, collectors.Count);
     }
 
     [Fact]
-    public void AddSensorCollectors_FakeOff_RegistersNoCollectors()
+    public void AddSensorCollectors_FakeOff_RegistersPlatformCollectors_OnLinuxOnly()
     {
         var services = new ServiceCollection();
+        services.AddLogging(); // platform collectors (Linux) resolve ILogger<T> through DI
 
         services.AddSensorCollectors(new CollectorOptions { FakeHardware = false });
 
-        Assert.Empty(services.BuildServiceProvider().GetServices<ISensorCollector>());
+        var collectors = services.BuildServiceProvider().GetServices<ISensorCollector>().ToList();
+        if (OperatingSystem.IsLinux())
+        {
+            // Ticket #3: RAPL + hwmon + GPU on Linux.
+            Assert.Equal(
+                ["gpu", "hwmon", "rapl"],
+                collectors.Select(collector => collector.Name).Order(StringComparer.Ordinal));
+        }
+        else
+        {
+            Assert.Empty(collectors);
+        }
     }
 
     [Fact]
     public void AddSensorCollectors_CalledTwice_StaysIdempotent()
     {
         var services = new ServiceCollection();
+        services.AddLogging(); // platform collectors (Linux) resolve ILogger<T> through DI
         var options = new CollectorOptions { FakeHardware = true };
 
         services.AddSensorCollectors(options);
         services.AddSensorCollectors(options);
 
         var collectors = services.BuildServiceProvider().GetServices<ISensorCollector>().ToList();
-        Assert.Single(collectors);
+        var expectedPlatformCollectors = OperatingSystem.IsLinux() ? 3 : 0; // ticket #3
+        Assert.Equal(1 + expectedPlatformCollectors, collectors.Count);
     }
 
     [Fact]
@@ -57,13 +78,15 @@ public class CollectorRegistrationTests
         // ISensorCollector list at one — a second, distinct collector (e.g. RAPL/hwmon from
         // ticket #3) has to register alongside the fake one.
         var services = new ServiceCollection();
+        services.AddLogging(); // platform collectors (Linux) resolve ILogger<T> through DI
 
         services.AddSensorCollectors(new CollectorOptions { FakeHardware = true });
         services.TryAddEnumerable(ServiceDescriptor.Singleton<ISensorCollector, StubCollector>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<ISensorCollector, StubCollector>()); // duplicate stub: deduped
 
         var collectors = services.BuildServiceProvider().GetServices<ISensorCollector>().ToList();
-        Assert.Equal(2, collectors.Count);
+        var expectedPlatformCollectors = OperatingSystem.IsLinux() ? 3 : 0; // ticket #3
+        Assert.Equal(2 + expectedPlatformCollectors, collectors.Count);
         Assert.Contains(collectors, c => c is FakeHardwareCollector);
         Assert.Contains(collectors, c => c is StubCollector);
     }
