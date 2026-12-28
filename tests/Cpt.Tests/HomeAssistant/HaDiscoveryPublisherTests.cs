@@ -100,8 +100,9 @@ public class HaDiscoveryPublisherTests
         Assert.Equal(3, discovery.PendingConfigCount);
         Assert.Equal(3, discovery.TrackedSensors.Count);
 
-        // The queued configs carry the designed topics + the resolved sensor inputs.
-        var fanConfig = discovery.PendingConfigs.Single(c => c.Topic == "homeassistant/sensor/testhost/fans-0.fan1/config");
+        // The queued configs carry the designed topics + the resolved sensor inputs
+        // (C1 review: the discovery topic's key level is sanitized, '.' → '_').
+        var fanConfig = discovery.PendingConfigs.Single(c => c.Topic == "homeassistant/sensor/testhost/fans-0_fan1/config");
         using (var document = JsonDocument.Parse(fanConfig.Payload))
         {
             var root = document.RootElement;
@@ -176,9 +177,65 @@ public class HaDiscoveryPublisherTests
         Assert.Throws<ArgumentNullException>(() => new HaDiscoveryPublisher(publisher, null!, collectorOptions, logger, "TestHost"));
         Assert.Throws<ArgumentNullException>(() => new HaDiscoveryPublisher(publisher, mqttOptions, null!, logger, "TestHost"));
         Assert.Throws<ArgumentNullException>(() => new HaDiscoveryPublisher(publisher, mqttOptions, collectorOptions, null!, "TestHost"));
-        Assert.Throws<ArgumentException>(() => new HaDiscoveryPublisher(publisher, mqttOptions, collectorOptions, logger, "  "));
+        Assert.Throws<ArgumentNullException>(() => new HaDiscoveryPublisher(publisher, mqttOptions, collectorOptions, logger, null!));
+        // NOTE: an empty/whitespace hostname must NOT throw (review M2) — it degrades to
+        // the "unknown" host segment; see EmptyMachineHostName_DegradesToTheUnknownHostSegment.
 
         Assert.Throws<ArgumentNullException>(() => CreateDiscovery(publisher).TrackSensors(null!));
+    }
+
+    [Fact]
+    public void EmptyMachineHostName_DegradesToTheUnknownHostSegment_InsteadOfThrowing()
+    {
+        // Review M2: startup must not fail on an empty hostname — the identity seam
+        // degrades exactly like the pre-#5 behavior (SanitizeHostSegment → "unknown").
+        var publisher = CreateMqttPublisher();
+        var discovery = new HaDiscoveryPublisher(
+            publisher, CreateMqttOptions(), CreateCollectorOptions(), new CapturingDiscoveryLogger(), machineHostName: "");
+
+        Assert.Equal(MqttTopicLayout.FallbackHostSegment, discovery.Context.HostSegment);
+        Assert.Equal("computer-power-tracker-" + MqttTopicLayout.FallbackHostSegment, discovery.Context.DeviceIdentifier);
+        Assert.Equal("", discovery.Context.DeviceName); // no device_name: the raw (empty) hostname is the display name
+
+        // With mqtt.device_name set, the hostname is irrelevant — no throw, device_name wins.
+        var named = new HaDiscoveryPublisher(
+            publisher,
+            CreateMqttOptions(deviceName: "My Laptop"),
+            CreateCollectorOptions(),
+            new CapturingDiscoveryLogger(),
+            machineHostName: "  ");
+        Assert.Equal("my_laptop", named.Context.HostSegment);
+        Assert.Equal("My Laptop", named.Context.DeviceName);
+    }
+
+    [Fact]
+    public void DottedDeviceName_SanitizesTheDiscoveryTopicNodeSegment_KeepingRawKeyPayloads()
+    {
+        // Review C1 end-to-end: device_name "FlorianMBP.local" → the host segment is
+        // lowercased by the existing sanitizer ("florianmbp.local", #4 behavior) and the
+        // discovery topic's node_id becomes "florianmbp_local" (dots are illegal in HA's
+        // discovery topic matcher). The state topic and unique_id keep the dotted form —
+        // HA subscribes to the exact state-topic string, unique ids accept any characters.
+        var publisher = CreateMqttPublisher();
+        var discovery = new HaDiscoveryPublisher(
+            publisher,
+            CreateMqttOptions(deviceName: "FlorianMBP.local"),
+            CreateCollectorOptions(),
+            new CapturingDiscoveryLogger(),
+            machineHostName: "TestHost");
+
+        Assert.Equal("florianmbp.local", discovery.Context.HostSegment);
+
+        publisher.Enqueue([Sensor(CpuPowerKey, SensorType.Power, "CPU Package Power")]);
+        var config = Assert.Single(discovery.PendingConfigs);
+        Assert.Equal("homeassistant/sensor/florianmbp_local/cpu-0_package_power0/config", config.Topic);
+
+        using (var document = JsonDocument.Parse(config.Payload))
+        {
+            var root = document.RootElement;
+            Assert.Equal("cpt_florianmbp.local_cpu-0.package_power0", root.GetProperty("unique_id").GetString());
+            Assert.Equal("cpt/florianmbp.local/cpu-0.package_power0/state", root.GetProperty("state_topic").GetString());
+        }
     }
 
     [Fact]

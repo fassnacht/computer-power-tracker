@@ -27,11 +27,19 @@ public static class DeviceIdentity
     /// The raw device identity: <paramref name="options"/>'s <c>mqtt.device_name</c> when
     /// set, else <paramref name="machineHostName"/> (the machine hostname in production —
     /// <see cref="Dns.GetHostName"/>; tests pin it to stay deterministic).
+    /// <para>
+    /// An empty/whitespace hostname must NOT fail startup: when no <c>device_name</c> is
+    /// set, the empty value flows into <see cref="MqttTopicLayout.SanitizeHostSegment"/>,
+    /// which degrades to its <c>"unknown"</c> fallback segment (the pre-ticket-#5
+    /// behavior — review finding M2). <c>null</c> is a programming error at this seam
+    /// (<see cref="Dns.GetHostName"/> never returns null); the empty-value degradation is
+    /// an environment condition, not one.
+    /// </para>
     /// </summary>
     public static string ResolveHostName(MqttOptions options, string machineHostName)
     {
         ArgumentNullException.ThrowIfNull(options);
-        ArgumentException.ThrowIfNullOrWhiteSpace(machineHostName);
+        ArgumentNullException.ThrowIfNull(machineHostName);
 
         return string.IsNullOrWhiteSpace(options.DeviceName) ? machineHostName : options.DeviceName;
     }

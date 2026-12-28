@@ -167,15 +167,38 @@ public class HaDiscoveryConfigBuilderTests
     public void DiscoveryTopic_BuildsTheDesignedLayout()
     {
         // The README's MQTT topic layout: <discovery_prefix>/sensor/<host>/<sensor-key>/config
-        // with the HA default prefix.
+        // with the HA default prefix — host/key levels sanitized (C1 review: '.' becomes
+        // '_', HA's discovery topic matcher only accepts [a-zA-Z0-9_-]).
         Assert.Equal(
-            "homeassistant/sensor/testhost/cpu-0.package_power0/config",
+            "homeassistant/sensor/testhost/cpu-0_package_power0/config",
             HaDiscoveryConfigBuilder.DiscoveryTopic("homeassistant", "testhost", "cpu-0.package_power0"));
 
         // A configured prefix is honored verbatim (trimmed).
         Assert.Equal(
-            "ha/sensor/testhost/cpu-0.package_power0/config",
+            "ha/sensor/testhost/cpu-0_package_power0/config",
             HaDiscoveryConfigBuilder.DiscoveryTopic(" ha ", "testhost", "cpu-0.package_power0"));
+    }
+
+    [Fact]
+    public void DiscoveryTopic_SanitizesDotsToUnderscores_InBothHostAndKeyLevels()
+    {
+        // C1 review: HA core's discovery topic matcher (mqtt/discovery.py TOPIC_MATCHER)
+        // only accepts [a-zA-Z0-9_-] in the node_id/object_id levels — a dotted topic is
+        // logged as "illegal discovery topic" and SILENTLY dropped (zero entities created).
+        // Every sensor key carries one '.' separator and hostnames/device names may contain
+        // dots, so BOTH discovery topic levels are sanitized; state_topic and unique_id
+        // keep the raw dotted key (no character restriction there).
+        Assert.Equal(
+            "homeassistant/sensor/testhost/cpu-0_package_power0/config",
+            HaDiscoveryConfigBuilder.DiscoveryTopic("homeassistant", "testhost", "cpu-0.package_power0"));
+
+        // Dotted host/device_name (e.g. "FlorianMBP.local"): the node_id is sanitized
+        // the same way (the case is preserved here — the production host segment is
+        // already lowercased by MqttTopicLayout.SanitizeHostSegment, see the publisher
+        // test for the end-to-end form).
+        Assert.Equal(
+            "homeassistant/sensor/FlorianMBP_local/cpu-0_key/config",
+            HaDiscoveryConfigBuilder.DiscoveryTopic("homeassistant", "FlorianMBP.local", "cpu-0.key"));
     }
 
     [Fact]
@@ -193,5 +216,21 @@ public class HaDiscoveryConfigBuilderTests
         Assert.Throws<ArgumentNullException>(() => HaDiscoveryConfigBuilder.Build(null!, GoldenContext));
         Assert.Throws<ArgumentNullException>(() => HaDiscoveryConfigBuilder.Build(Sensor("k", "n", SensorType.Power), null!));
         Assert.Throws<ArgumentException>(() => HaDiscoveryConfigBuilder.DiscoveryTopic("homeassistant", "testhost", ""));
+        Assert.Throws<ArgumentException>(() => HaDiscoveryConfigBuilder.DiscoveryTopic("homeassistant", " ", "cpu-0.key"));
+    }
+
+    [Fact]
+    public void Build_RejectsBlankResolvedInputs()
+    {
+        // N1 review: fail fast instead of publishing a nameless entity / an empty topic
+        // level — HA's failure mode on a broken config is silent, so a broken config must
+        // never reach the broker.
+        Assert.Throws<ArgumentException>(() => HaDiscoveryConfigBuilder.Build(Sensor("cpu-0.x", "", SensorType.Power), GoldenContext));
+        Assert.Throws<ArgumentException>(() => HaDiscoveryConfigBuilder.Build(Sensor("cpu-0.x", "   ", SensorType.Power), GoldenContext));
+        Assert.Throws<ArgumentNullException>(() => HaDiscoveryConfigBuilder.Build(Sensor("cpu-0.x", null!, SensorType.Power), GoldenContext));
+
+        Assert.Throws<ArgumentException>(() => HaDiscoveryConfigBuilder.Build(Sensor("", "N", SensorType.Power), GoldenContext));
+        Assert.Throws<ArgumentException>(() => HaDiscoveryConfigBuilder.Build(Sensor("   ", "N", SensorType.Power), GoldenContext));
+        Assert.Throws<ArgumentNullException>(() => HaDiscoveryConfigBuilder.Build(Sensor(null!, "N", SensorType.Power), GoldenContext));
     }
 }

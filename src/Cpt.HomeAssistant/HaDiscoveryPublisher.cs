@@ -14,7 +14,9 @@ namespace Cpt.HomeAssistant;
 /// <summary>
 /// The Home Assistant MQTT discovery publisher (ticket #5): keeps a RETAINED discovery
 /// config for every published sensor
-/// (<c>&lt;discovery_prefix&gt;/sensor/&lt;host&gt;/&lt;sensor-key&gt;/config</c>, payload
+/// (<c>&lt;discovery_prefix&gt;/sensor/&lt;host&gt;/&lt;sensor-key&gt;/config</c> — the
+/// host/key levels are sanitized to HA's discovery-topic character class, dots are
+/// illegal there; see <see cref="HaDiscoveryConfigBuilder.DiscoveryTopic"/>), payload
 /// per <see cref="HaDiscoveryConfigBuilder"/>) and RE-PUBLISHES ALL of them on every
 /// successful (re)connect — the ticket's requirement, and the recovery path for configs
 /// whose publish failed during a connection loss.
@@ -107,7 +109,10 @@ public sealed class HaDiscoveryPublisher : BackgroundService
         ArgumentNullException.ThrowIfNull(mqttOptions);
         ArgumentNullException.ThrowIfNull(collectorOptions);
         ArgumentNullException.ThrowIfNull(logger);
-        ArgumentException.ThrowIfNullOrWhiteSpace(machineHostName);
+        // An empty/whitespace hostname is an environment condition, NOT an error (review
+        // M2): the identity seam degrades to the "unknown" host segment exactly like the
+        // pre-#5 behavior, so startup must not fail on it. null stays a programming error.
+        ArgumentNullException.ThrowIfNull(machineHostName);
 
         _logger = logger;
 
@@ -168,6 +173,14 @@ public sealed class HaDiscoveryPublisher : BackgroundService
     /// Phase 4 seam: today the resolved topic key + display name come straight from the
     /// sensor; the filter pipeline (ticket #6) will hand resolved overrides
     /// (<c>sensor_filters.overrides</c>: <c>topic_key</c>, <c>name</c>) through here.
+    /// </para>
+    /// <para>
+    /// <b>Known limitation (accepted for ticket #5):</b> tracking only ADDS/UPDATES — a
+    /// sensor that stops appearing (removed hardware, or a Phase 4 filter drop) keeps its
+    /// tracked entry, so its config is re-queued on every reconnect and the retained
+    /// config lives on as a ghost entity in HA. Removal (publishing an EMPTY payload on
+    /// the config topic — HA's documented removal mechanism) is a Phase 4 concern
+    /// (ticket #6), which owns the filter lifecycle.
     /// </para>
     /// </summary>
     public void TrackSensors(IReadOnlyList<HardwareSensor> sensors)

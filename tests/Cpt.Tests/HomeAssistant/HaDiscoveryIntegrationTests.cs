@@ -45,13 +45,22 @@ public class HaDiscoveryIntegrationTests
     private static HardwareSensor Voltage() =>
         SamplingTestDoubles.Sensor("voltages-0.v12", ComponentGroup.Voltages, SensorType.Voltage, 12.1, "+12V");
 
-    private static string DiscoveryTopic(string topicKey) => $"homeassistant/sensor/{HostSegment}/{topicKey}/config";
+    /// <summary>
+    /// The discovery topic for one SANITIZED object_id segment. C1 review: HA's
+    /// discovery topic matcher (mqtt/discovery.py <c>TOPIC_MATCHER</c>) only accepts
+    /// <c>[a-zA-Z0-9_-]</c> in the node_id/object_id levels — dots in sensor keys become
+    /// <c>_</c> in the discovery topic (the state topic and unique_id keep the raw dotted
+    /// key). Callers pass the sanitized form as a LITERAL so the expectation stays golden
+    /// (never derived from the builder under test).
+    /// </summary>
+    private static string DiscoveryTopic(string sanitizedObjectId) => $"homeassistant/sensor/{HostSegment}/{sanitizedObjectId}/config";
 
     /// <summary>
-    /// Full spec-conformance assertion for one captured discovery config: the designed
-    /// topic, retained + configured QoS, and every required payload field (name,
-    /// unique_id, state_topic, value_template, unit, device_class when mapped,
-    /// state_class, availability_topic, expire_after, device block).
+    /// Full spec-conformance assertion for one captured discovery config: retained +
+    /// configured QoS, the dot-free discovery-topic invariant, and every required
+    /// payload field (name, unique_id, state_topic, value_template, unit, device_class
+    /// when mapped, state_class, availability_topic, expire_after, device block). The
+    /// exact topic is matched by the caller (golden literal).
     /// </summary>
     private static void AssertDiscoveryConfig(
         CapturedMessage message,
@@ -60,7 +69,10 @@ public class HaDiscoveryIntegrationTests
         string expectedUnit,
         string? expectedDeviceClass)
     {
-        Assert.Equal(DiscoveryTopic(topicKey), message.Topic);
+        // C1 review: not a single dot in the discovery topic — HA's matcher would
+        // silently drop the config. (The caller matched the exact golden topic; this
+        // invariant guards every other call path.)
+        Assert.DoesNotContain('.', message.Topic);
         Assert.True(message.Retain, "discovery configs are retained — HA discovers the entity from the retained config");
         Assert.Equal(MqttQualityOfServiceLevel.AtLeastOnce, message.Qos); // discovery uses the configured mqtt.qos
 
@@ -114,6 +126,18 @@ public class HaDiscoveryIntegrationTests
                 () => broker.CapturedDiscovery.Count >= 4,
                 timeoutMilliseconds: 5000,
                 because: "all four discovery configs should reach the broker");
+
+            // M3 review: the aggregate count alone could theoretically be satisfied by
+            // duplicates of fewer topics — assert that EVERY one of the four topics has
+            // at least one config (golden sanitized topics: dots → '_').
+            await SamplingTestDoubles.WaitUntilAsync(
+                () => broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("cpu-0_package_power0")) >= 1
+                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("motherboard-0_tmp0")) >= 1
+                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("fans-0_fan1")) >= 1
+                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("voltages-0_v12")) >= 1,
+                timeoutMilliseconds: 5000,
+                because: "every one of the four sensor topics must have at least one discovery config");
+
             await SamplingTestDoubles.WaitUntilAsync(
                 () => broker.CapturedStates.Count >= 4,
                 timeoutMilliseconds: 5000,
@@ -126,16 +150,16 @@ public class HaDiscoveryIntegrationTests
             {
                 switch (message.Topic)
                 {
-                    case var t when t == DiscoveryTopic("cpu-0.package_power0"):
+                    case var t when t == DiscoveryTopic("cpu-0_package_power0"):
                         AssertDiscoveryConfig(message, "cpu-0.package_power0", "CPU Package Power", "W", "power");
                         break;
-                    case var t when t == DiscoveryTopic("motherboard-0.tmp0"):
+                    case var t when t == DiscoveryTopic("motherboard-0_tmp0"):
                         AssertDiscoveryConfig(message, "motherboard-0.tmp0", "MB Temp", "°C", "temperature");
                         break;
-                    case var t when t == DiscoveryTopic("fans-0.fan1"):
+                    case var t when t == DiscoveryTopic("fans-0_fan1"):
                         AssertDiscoveryConfig(message, "fans-0.fan1", "Fan 1", "RPM", null); // no HA device class for RPM
                         break;
-                    case var t when t == DiscoveryTopic("voltages-0.v12"):
+                    case var t when t == DiscoveryTopic("voltages-0_v12"):
                         AssertDiscoveryConfig(message, "voltages-0.v12", "+12V", "V", "voltage");
                         break;
                     default:
@@ -182,8 +206,8 @@ public class HaDiscoveryIntegrationTests
         {
             // First connect: both configs arrive (tracking path + connect re-queue).
             await SamplingTestDoubles.WaitUntilAsync(
-                () => broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("cpu-0.package_power0")) >= 2
-                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("motherboard-0.tmp0")) >= 2,
+                () => broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("cpu-0_package_power0")) >= 2
+                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("motherboard-0_tmp0")) >= 2,
                 timeoutMilliseconds: 5000,
                 because: "both discovery configs should reach the broker after the first connect");
 
@@ -200,8 +224,8 @@ public class HaDiscoveryIntegrationTests
                 timeoutMilliseconds: 8000,
                 because: "the publisher should reconnect after the forced disconnect");
             await SamplingTestDoubles.WaitUntilAsync(
-                () => broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("cpu-0.package_power0")) > 2
-                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("motherboard-0.tmp0")) > 2,
+                () => broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("cpu-0_package_power0")) > 2
+                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("motherboard-0_tmp0")) > 2,
                 timeoutMilliseconds: 8000,
                 because: "the reconnect should re-publish every discovery config");
 
@@ -209,7 +233,7 @@ public class HaDiscoveryIntegrationTests
             // at the next connect) — the tracking path publishes through the live delegate.
             publisher.Enqueue([Voltage()]);
             await SamplingTestDoubles.WaitUntilAsync(
-                () => broker.CapturedDiscovery.Any(m => m.Topic == DiscoveryTopic("voltages-0.v12")),
+                () => broker.CapturedDiscovery.Any(m => m.Topic == DiscoveryTopic("voltages-0_v12")),
                 timeoutMilliseconds: 5000,
                 because: "the new sensor's config should publish right away");
 

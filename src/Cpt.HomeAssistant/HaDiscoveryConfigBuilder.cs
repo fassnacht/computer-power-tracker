@@ -62,19 +62,58 @@ public static class HaDiscoveryConfigBuilder
     /// <summary>
     /// Builds the discovery config topic
     /// <c>&lt;discovery_prefix&gt;/sensor/&lt;host&gt;/&lt;sensor-key&gt;/config</c> (the
-    /// layout already designed in the README's MQTT topic table).
+    /// layout already designed in the README's MQTT topic table), with BOTH the host
+    /// (node_id) and the sensor-key (object_id) levels sanitized to HA's discovery-topic
+    /// character class — see <see cref="SanitizeDiscoverySegment"/>. The state topic and
+    /// unique_id keep the RAW key: HA subscribes to the exact state-topic string carried
+    /// in the payload, and unique ids accept any characters.
     /// </summary>
     public static string DiscoveryTopic(string discoveryPrefix, string hostSegment, string topicKey)
     {
+        ArgumentException.ThrowIfNullOrWhiteSpace(hostSegment);
         ArgumentException.ThrowIfNullOrWhiteSpace(topicKey);
 
         return string.Join(
             '/',
             NormalizeDiscoveryPrefix(discoveryPrefix),
             SensorPlatformSegment,
-            hostSegment,
-            topicKey,
+            SanitizeDiscoverySegment(hostSegment),
+            SanitizeDiscoverySegment(topicKey),
             ConfigSuffix);
+    }
+
+    /// <summary>
+    /// Sanitizes one discovery-topic level to the character class HA's discovery topic
+    /// matcher accepts — <c>[a-zA-Z0-9_-]</c> (HA core <c>mqtt/discovery.py</c>,
+    /// <c>TOPIC_MATCHER</c>): every character outside the class becomes <c>_</c>.
+    /// <para>
+    /// On the real grammar this is effectively a <c>.</c>→<c>_</c> replacement and
+    /// therefore COLLISION-FREE for sensor keys: a key carries exactly one <c>.</c>
+    /// separator (<see cref="SensorKeys"/> scheme <c>&lt;component&gt;-&lt;index&gt;.&lt;role&gt;</c>,
+    /// role slugs are <c>[a-z0-9_]</c>), so two distinct keys can never map to the same
+    /// sanitized form. For the host level the input is already MQTT-topic-sanitized
+    /// (<see cref="MqttTopicLayout.SanitizeHostSegment"/>: <c>[a-z0-9._-]</c>) — only a
+    /// pathological hostname pair differing SOLELY in <c>.</c> vs <c>_</c> would share a
+    /// node_id; that edge is accepted, because the alternative (dotted topics) breaks
+    /// discovery for EVERY dotted hostname — HA silently drops those configs.
+    /// </para>
+    /// <para>
+    /// The full-class normalization (not just <c>.</c>) is deliberate: HA SILENTLY drops
+    /// discovery configs whose topic fails the matcher (logged as "illegal discovery
+    /// topic", no entity created), so over-sanitizing can never cost entities while
+    /// under-sanitizing silently breaks discovery.
+    /// </para>
+    /// </summary>
+    private static string SanitizeDiscoverySegment(string segment)
+    {
+        var sanitized = new char[segment.Length];
+        for (var i = 0; i < segment.Length; i++)
+        {
+            var c = segment[i];
+            sanitized[i] = c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '_' or '-' ? c : '_';
+        }
+
+        return new string(sanitized);
     }
 
     /// <summary>
@@ -87,6 +126,13 @@ public static class HaDiscoveryConfigBuilder
     {
         ArgumentNullException.ThrowIfNull(sensor);
         ArgumentNullException.ThrowIfNull(context);
+
+        // Fail fast on blank resolved inputs: an empty display name would create a
+        // nameless HA entity; an empty topic key would build an empty state-topic level
+        // (and an empty discovery-topic level). HA's failure mode on a broken config is
+        // silent, so a broken config must never reach the broker.
+        ArgumentException.ThrowIfNullOrWhiteSpace(sensor.Name);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sensor.TopicKey);
 
         return JsonSerializer.Serialize(
             new PayloadModel(

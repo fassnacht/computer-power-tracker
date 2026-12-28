@@ -190,7 +190,10 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
     /// announcement (ticket #5 seam). Handlers receive a <see cref="ConnectionPublishDelegate"/>
     /// for the live broker connection (configured QoS) and the publisher's lifetime token.
     /// Used by the Home Assistant discovery layer to re-publish its retained configs on
-    /// every connection. Handler failures are absorbed (Debug-logged): a broken downstream
+    /// every connection. Handlers are awaited INLINE on the connect path — like the
+    /// batch observers they must stay fast and must not block the connect loop (the
+    /// discovery layer buffers its publishing on its own drain loop for exactly this
+    /// reason). Handler failures are absorbed (Debug-logged): a broken downstream
     /// layer must never break the publish loop — shutdown cancellation propagates to the
     /// connect loop as a normal exit.
     /// </summary>
