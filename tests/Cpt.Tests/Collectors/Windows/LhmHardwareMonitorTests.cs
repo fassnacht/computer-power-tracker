@@ -1,0 +1,110 @@
+using Cpt.Collectors.Windows;
+
+namespace Cpt.Tests.Collectors.Windows;
+
+/// <summary>
+/// Contract tests for the production <see cref="LhmHardwareMonitor"/> (ticket #11).
+/// They run on EVERY platform and assert only the seam contract — never throws,
+/// consistent unavailable reason, empty reads while unopened — plus the non-Windows
+/// behavior (skipped on Windows via <see cref="NonWindowsFactAttribute"/>, covered by
+/// the contract tests there). On the Windows CI leg the open/read/close cycle exercises
+/// real LibreHardwareMonitor on the runner VM: whatever the VM exposes (often very
+/// little — no admin/driver access), the invariants below must hold.
+/// </summary>
+public class LhmHardwareMonitorTests
+{
+    [Fact]
+    public void Open_AndClose_NeverThrow_AndReasonStaysConsistent()
+    {
+        var monitor = new LhmHardwareMonitor();
+
+        var opened = monitor.Open(); // contract: never throws on any OS
+        var openedAgain = monitor.Open(); // idempotent: same outcome, no re-open
+
+        Assert.Equal(opened, openedAgain);
+        if (opened)
+        {
+            Assert.Null(monitor.UnavailableReason);
+        }
+        else
+        {
+            Assert.False(string.IsNullOrWhiteSpace(monitor.UnavailableReason));
+        }
+
+        monitor.Close(); // never throws, idempotent
+        monitor.Close();
+    }
+
+    [Fact]
+    public void Read_BeforeOpen_ReturnsEmpty_AndCloseBeforeOpenIsSafe()
+    {
+        var monitor = new LhmHardwareMonitor();
+
+        Assert.Empty(monitor.Read());
+        monitor.Close(); // nothing to close — must not throw
+    }
+
+    [NonWindowsFact]
+    public void Open_OnNonWindows_ReportsUnsupported_AndReadsEmpty()
+    {
+        // Off-Windows the LHM assembly cannot even load; the monitor must report the
+        // OS limitation instead (the registration path is OS-gated, so this is the
+        // belt-and-braces layer — e.g. a misconfigured DI graph).
+        var monitor = new LhmHardwareMonitor();
+
+        Assert.False(monitor.Open());
+        Assert.Contains("Windows", monitor.UnavailableReason ?? string.Empty, StringComparison.Ordinal);
+        Assert.Empty(monitor.Read());
+
+        monitor.Close();
+    }
+
+    [NonWindowsFact]
+    public void Open_FailureIsNotRetried_AndReadsStayEmpty()
+    {
+        var monitor = new LhmHardwareMonitor();
+
+        Assert.False(monitor.Open());
+        Assert.False(monitor.Open()); // cached failure — no second hardware open attempt
+        Assert.Empty(monitor.Read()); // an unopened monitor reads nothing, ever
+
+        monitor.Close();
+    }
+
+    [Fact]
+    public void Read_AfterSuccessfulOpen_ReturnsContractShapedNodes()
+    {
+        // Runs the real open/read/close cycle on whatever OS this is. On the Windows
+        // leg this is real hardware (or a degraded VM); the assertions are the seam
+        // contract's invariants, not any specific machine's sensor set.
+        var monitor = new LhmHardwareMonitor();
+        try
+        {
+            if (!monitor.Open())
+            {
+                Assert.Empty(monitor.Read());
+                return;
+            }
+
+            foreach (var node in monitor.Read())
+            {
+                Assert.False(node.UpdateFailed); // a mapped node always refreshed this cycle
+                Assert.NotEmpty(node.Identifier);
+                Assert.NotNull(node.Name);
+
+                foreach (var sensor in node.Sensors)
+                {
+                    Assert.NotEmpty(sensor.Identifier);
+                    Assert.NotNull(sensor.Name);
+                    // sensor.Value is null (hardware reported nothing) or a number —
+                    // non-finite pass-through is filtered (with a logged reason) by the
+                    // collector, not here; see LhmCollectorTests.
+                }
+            }
+        }
+        finally
+        {
+            monitor.Close();
+        }
+    }
+}

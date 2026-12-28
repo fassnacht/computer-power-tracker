@@ -1,4 +1,5 @@
 using Cpt.Collectors.Linux;
+using Cpt.Collectors.Windows;
 using Cpt.Core.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -19,20 +20,31 @@ public static class ServiceCollectionExtensions
     /// <para>
     /// Selection: <c>collector.fake_hardware: true</c> registers the
     /// <see cref="FakeHardwareCollector"/>; on Linux the real hardware collectors from
-    /// ticket #3 (RAPL, hwmon, GPU) are registered alongside. On macOS/Windows the platform
-    /// registration is a no-op (Windows LHM lands with ticket #11), so a non-fake run there
-    /// simply has no collectors registered.
+    /// ticket #3 (RAPL, hwmon, GPU) are registered alongside, and on Windows the
+    /// LibreHardwareMonitor collector from ticket #11. On other platforms the platform
+    /// registration is a no-op, so a non-fake run there simply has no collectors
+    /// registered.
     /// </para>
     /// </summary>
     public static IServiceCollection AddSensorCollectors(this IServiceCollection services, CollectorOptions collectorOptions) =>
-        AddSensorCollectors(services, collectorOptions, linux: OperatingSystem.IsLinux());
+        AddSensorCollectors(
+            services,
+            collectorOptions,
+            linux: OperatingSystem.IsLinux(),
+            windows: OperatingSystem.IsWindows());
 
     /// <summary>
-    /// Test seam: explicit platform flag instead of <see cref="OperatingSystem.IsLinux"/>, so
-    /// the Linux registration path can be verified on any OS (the public overload delegates
-    /// here with the real platform check).
+    /// Test seam: explicit platform flags instead of <see cref="OperatingSystem"/>
+    /// checks, so each platform registration path can be verified on any OS (the public
+    /// overload delegates here with the real platform checks). <paramref name="windows"/>
+    /// defaults to <c>false</c> so existing Linux-only seam calls stay unchanged; the
+    /// Windows path is exercised by passing <c>windows: true</c> explicitly.
     /// </summary>
-    internal static IServiceCollection AddSensorCollectors(this IServiceCollection services, CollectorOptions collectorOptions, bool linux)
+    internal static IServiceCollection AddSensorCollectors(
+        this IServiceCollection services,
+        CollectorOptions collectorOptions,
+        bool linux,
+        bool windows = false)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(collectorOptions);
@@ -41,7 +53,7 @@ public static class ServiceCollectionExtensions
         {
             // TryAddEnumerable (not TryAddSingleton): dedupes per implementation type, so
             // repeated calls stay idempotent while distinct collectors (fake + RAPL + hwmon
-            // from ticket #3 on) can all register as ISensorCollector.
+            // from ticket #3 + LHM from ticket #11) can all register as ISensorCollector.
             services.TryAddEnumerable(ServiceDescriptor.Singleton<ISensorCollector, FakeHardwareCollector>());
         }
 
@@ -70,7 +82,22 @@ public static class ServiceCollectionExtensions
             // the fake collector's key space is deliberately not renamed (see GpuCollector).
         }
 
-        // TODO(ticket #11): register Windows collectors (LibreHardwareMonitor).
+        if (windows)
+        {
+            // Ticket #11: the LibreHardwareMonitor collector for Windows hardware sensors.
+            // Registered Windows-only (the public overload gates on OperatingSystem.IsWindows;
+            // the release matrix ships win-x64, which is also the only RID family the LHM
+            // package carries implementations for). The collector degrades gracefully on
+            // VMs/non-admin accounts: unavailable sensor groups are logged once at Debug.
+            //
+            // LhmHardwareMonitor's constructor is LHM-free (all LibreHardwareMonitorLib type
+            // access lives behind its OperatingSystem.IsWindows gate — the assembly cannot
+            // even load off-Windows), so resolving this registration is safe on every OS;
+            // only opening/reading the monitor touches real hardware.
+            services.TryAddSingleton(collectorOptions);
+            services.TryAddSingleton<IHardwareMonitor>(_ => new LhmHardwareMonitor());
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<ISensorCollector, LhmCollector>());
+        }
 
         return services;
     }

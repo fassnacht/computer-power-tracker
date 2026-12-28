@@ -8,6 +8,14 @@
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.16" />
     <!-- Version aligned with DependencyInjection.Abstractions above. -->
     <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
+    <!-- Ticket #11: Windows hardware sensors via LibreHardwareMonitorLib.
+         License: MPL-2.0 (file-level copyleft — the ticket said MIT; NuGet metadata
+         verified 2026-12). The package ships reference assemblies for all TFMs plus
+         implementations ONLY under runtimes/win-* — it compiles everywhere but its
+         assembly cannot load off-Windows, so all LHM type access lives behind the
+         OperatingSystem.IsWindows() gate in LhmHardwareMonitor (never on a code path
+         that a non-Windows process JITs). -->
+    <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
   </ItemGroup>
 
   <PropertyGroup>

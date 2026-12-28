@@ -5,10 +5,11 @@ using Microsoft.Extensions.Logging;
 namespace Cpt.Collectors.Linux;
 
 /// <summary>
-/// Level-1 filtering helper shared by the Linux collectors (ticket #3): whether a component
-/// group is enabled in <c>collector.components</c>. Mirrors the loader's default semantics —
-/// groups missing from the parsed config are filled in with the defaults (enabled), so a
-/// missing key here also means enabled.
+/// Level-1 filtering helper shared by the platform collectors (ticket #3, reused by the
+/// Windows LHM collector in ticket #11): whether a component group is enabled in
+/// <c>collector.components</c>. Mirrors the loader's default semantics — groups missing
+/// from the parsed config are filled in with the defaults (enabled), so a missing key
+/// here also means enabled.
 /// </summary>
 internal static class ComponentToggles
 {
@@ -28,11 +29,12 @@ internal static class ComponentToggles
 
 /// <summary>
 /// Debug logger that emits each distinct <paramref name="conditionKey"/> at most once per
-/// collector instance (ticket #3 requirement: persistent conditions — missing sysfs trees,
-/// unreadable counters, unavailable tools — must not spam the log every sampling cycle;
-/// collectors are DI singletons, so "per instance" is "per process"). Read failures that
-/// callers want reported but deduplicated go through here; per-sensor skips stay silent or
-/// use a path-scoped condition key.
+/// collector instance (ticket #3 requirement, reused by the Windows LHM collector in
+/// ticket #11: persistent conditions — missing sysfs trees, unreadable counters,
+/// unavailable tools/monitors — must not spam the log every sampling cycle; collectors are
+/// DI singletons, so "per instance" is "per process"). Read failures that callers want
+/// reported but deduplicated go through here; per-sensor skips stay silent or use a
+/// path-scoped condition key.
 /// </summary>
 internal sealed class DebugOnceLogger
 {

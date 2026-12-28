@@ -1,0 +1,101 @@
+using Cpt.Collectors.Windows;
+
+namespace Cpt.Tests.Collectors.Windows;
+
+/// <summary>
+/// Shared test doubles for the Windows collector tests (ticket #11): a programmable
+/// <see cref="IHardwareMonitor"/> plus shorthand builders for fake hardware snapshots.
+/// The fake implements the seam contract (never throws) — no mocking frameworks, same
+/// approach as the Linux/sampling doubles. The capturing logger is reused from the
+/// Linux test doubles (same assembly). Unit tests never touch real hardware: the
+/// production <see cref="LhmHardwareMonitor"/> is exercised only by its own contract
+/// tests (see <see cref="LhmHardwareMonitorTests"/>).
+/// </summary>
+
+/// <summary>
+/// Programmable <see cref="IHardwareMonitor"/>: the open outcome, the unavailable
+/// reason and the hardware snapshot are injected; the call counts let tests assert the
+/// degradation policy (no reads while unopened, one close per dispose, …). Repeated
+/// <see cref="Open"/> calls behave like the real seam: the outcome is stable, the
+/// hardware open itself is not retried.
+/// </summary>
+internal sealed class FakeHardwareMonitor : IHardwareMonitor
+{
+    private readonly bool _openSucceeds;
+    private readonly string? _unavailableReason;
+    private bool _open;
+
+    /// <param name="openSucceeds">Whether <see cref="Open"/> succeeds (false = the VM/non-admin case).</param>
+    /// <param name="unavailableReason">Reason reported when the open fails.</param>
+    /// <param name="hardware">The snapshot <see cref="Read"/> returns while open.</param>
+    public FakeHardwareMonitor(
+        bool openSucceeds = true,
+        string? unavailableReason = null,
+        IReadOnlyList<MonitorHardware>? hardware = null)
+    {
+        _openSucceeds = openSucceeds;
+        _unavailableReason = unavailableReason;
+        Hardware = hardware ?? [];
+    }
+
+    /// <summary>The snapshot <see cref="Read"/> returns while open — tests swap it between cycles.</summary>
+    public IReadOnlyList<MonitorHardware> Hardware { get; set; }
+
+    /// <summary>Number of <see cref="Open"/> calls (the collector may call it every cycle; the outcome is stable).</summary>
+    public int OpenCalls { get; private set; }
+
+    /// <summary>Number of <see cref="Read"/> calls.</summary>
+    public int ReadCalls { get; private set; }
+
+    /// <summary>Number of <see cref="Close"/> calls.</summary>
+    public int CloseCalls { get; private set; }
+
+    /// <inheritdoc />
+    public bool Open()
+    {
+        OpenCalls++;
+        _open = _openSucceeds;
+        return _open;
+    }
+
+    /// <inheritdoc />
+    public string? UnavailableReason => _openSucceeds ? null : _unavailableReason ?? "fake: hardware API unavailable";
+
+    /// <inheritdoc />
+    public IReadOnlyList<MonitorHardware> Read()
+    {
+        ReadCalls++;
+        return _open ? Hardware : [];
+    }
+
+    /// <inheritdoc />
+    public void Close()
+    {
+        CloseCalls++;
+        _open = false;
+    }
+}
+
+/// <summary>Shorthand builders for fake hardware snapshots (keeps the collector tests readable).</summary>
+internal static class HardwareFixture
+{
+    /// <summary>A healthy hardware node exposing <paramref name="sensors"/>.</summary>
+    public static MonitorHardware Hardware(MonitorHardwareKind kind, string identifier, string name, params MonitorSensor[] sensors) =>
+        new(kind, identifier, name, sensors);
+
+    /// <summary>A hardware node that failed to refresh this cycle (no sensors, <c>UpdateFailed</c>).</summary>
+    public static MonitorHardware FailedUpdate(MonitorHardwareKind kind, string identifier, string name) =>
+        new(kind, identifier, name, [], UpdateFailed: true);
+
+    public static MonitorSensor Temperature(string identifier, string name, double? value) =>
+        new(MonitorSensorKind.Temperature, identifier, name, value);
+
+    public static MonitorSensor Power(string identifier, string name, double? value) =>
+        new(MonitorSensorKind.Power, identifier, name, value);
+
+    public static MonitorSensor Fan(string identifier, string name, double? value) =>
+        new(MonitorSensorKind.Fan, identifier, name, value);
+
+    public static MonitorSensor Voltage(string identifier, string name, double? value) =>
+        new(MonitorSensorKind.Voltage, identifier, name, value);
+}
