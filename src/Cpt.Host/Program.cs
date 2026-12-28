@@ -3,6 +3,7 @@ using Cpt.Core.Configuration;
 using Cpt.Core.Sensors;
 using Cpt.HomeAssistant;
 using Cpt.Host;
+using Cpt.Host.Diagnose;
 using Cpt.Mqtt;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -18,7 +19,8 @@ using Serilog;
 // is true (default) and mqtt.host is set; disabled configs get a no-op publisher (no broker
 // contact). Ticket #5: the Home Assistant discovery layer (AddHomeAssistantDiscovery) keeps
 // retained discovery configs for every published sensor and re-publishes them on every
-// (re)connect — always-on when publishing is enabled, no separate flag.
+// (re)connect — always-on when publishing is enabled, no separate flag. Ticket #46: the
+// --diagnose one-shot capability report (config-free, read-only — see the branch below).
 
 var cli = CliParser.Parse(args);
 
@@ -37,6 +39,20 @@ if (!cli.Success)
 foreach (var warning in cli.Warnings)
 {
     Console.Error.WriteLine($"computer-power-tracker: warning: {warning}");
+}
+
+// Ticket #46: --diagnose is a one-shot, read-only capability report ("what CAN this machine
+// monitor, and why not?"). It deliberately runs BEFORE the config is loaded: the diagnosis
+// must never read or write configuration, contact a broker or start the sampling loop — and
+// it has to work precisely when the config is missing or broken (the "the tool did nothing"
+// audience of the ticket). Precedence: --help (above) > --diagnose > --list-sensors (below).
+// Exit code: 0 = at least one readable power source found, 1 = none — the report itself is
+// always written to stdout; the code is the script-friendly signal (documented in --help).
+if (cli.DiagnoseRequested)
+{
+    var diagnoseReport = await new DiagnoseRunner().RunAsync();
+    Console.WriteLine(DiagnoseFormatter.Format(diagnoseReport));
+    return diagnoseReport.HasReadablePowerSource ? 0 : 1;
 }
 
 // Resolve the config file (--config > CPT_CONFIG_PATH > default home-folder path),
