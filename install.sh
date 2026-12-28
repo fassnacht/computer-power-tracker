@@ -425,3 +425,5 @@ esac
 
 info "installed $tag to $install_dir"
 info "binary: $final"
+info "next: run '${bin_name}' once — a starter config is created at:"
+info "  ${HOME}/.config/computer-power-tracker/config.yaml"
