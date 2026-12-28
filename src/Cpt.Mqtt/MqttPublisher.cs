@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Security;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Cpt.Core.Configuration;
@@ -43,7 +44,10 @@ namespace Cpt.Mqtt;
 /// <c>mqtt.ca_certificate</c> (ticket #33) sets an explicit CA trust anchor (PEM file) for
 /// self-signed / private-CA brokers — it REPLACES OS validation for the connection (the
 /// file's certificate becomes the sole trust anchor) — and startup fails fast when the file
-/// is missing, unreadable or invalid.
+/// is missing, unreadable or invalid. Trust is re-decided in managed code against that anchor
+/// (see <see cref="ValidateTlsAgainstCaAnchor"/>): the TLS stack's own handshake validation
+/// may not consult custom trust stores (Windows/Schannel), so a certificate the anchor trusts
+/// must not rest on the platform's chain verdict alone.
 /// </para>
 /// <para>
 /// <b>Client id (ticket #33):</b> an empty <c>mqtt.client_id</c> derives a per-device
@@ -144,7 +148,7 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
 
         _backoff = tuning.Backoff;
         _queue = new BoundedSensorStateQueue(tuning.QueueCapacity);
-        _clientOptions = BuildClientOptions(options, _clientId, _availabilityTopic, _qos, tuning);
+        _clientOptions = BuildClientOptions(options, _clientId, _availabilityTopic, _qos, tuning, _logger);
         _gracefulDisconnectOptions = new MqttClientFactory()
             .CreateClientDisconnectOptionsBuilder()
             .WithReason(MqttClientDisconnectOptionsReason.NormalDisconnection)
@@ -540,14 +544,16 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
     /// Builds the MQTT client options from the <c>mqtt</c> config: endpoint, client id,
     /// clean session, LWT (availability topic + <c>offline</c>, retained), credentials
     /// (only when a user is configured — never logged) and TLS (OS-default certificate
-    /// validation, or the <c>mqtt.ca_certificate</c> trust chain from ticket #33).
+    /// validation, or the <c>mqtt.ca_certificate</c> trust chain + managed anchor
+    /// re-validation from ticket #33 (see <see cref="ValidateTlsAgainstCaAnchor"/>).
     /// </summary>
     private static MqttClientOptions BuildClientOptions(
         MqttOptions options,
         string clientId,
         string availabilityTopic,
         MqttQualityOfServiceLevel qos,
-        MqttPublisherTuning tuning)
+        MqttPublisherTuning tuning,
+        ILogger logger)
     {
         var builder = new MqttClientOptionsBuilder()
             .WithTcpServer(options.Host, options.Port)
@@ -584,17 +590,27 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
             // MQTTnet 5 consumes WithTrustChain as a CustomRootTrust chain policy — it
             // REPLACES OS trust validation (the file's certificate becomes the connection's
             // sole trust anchor; a leaf-only file breaks chain building except for
-            // self-signed certs). Verified end-to-end against MQTTnet 5.2.0.1603: a
-            // self-signed broker certificate is accepted when present in the trust chain,
-            // rejected by OS-default validation otherwise. The trust chain lives with the
-            // client options for the publisher's whole lifetime (every reconnect
-            // re-handshakes with it), so the certificate is deliberately not disposed here.
+            // self-signed certs). That policy drives the TLS stack's own validation on
+            // Unix — but NOT reliably on Windows: Schannel's handshake-time chain engine
+            // does not consult custom trust stores (a standalone X509Chain.Build with the
+            // same policy succeeds where the handshake reports PartialChain /
+            // CERT_E_CHAINING — observed deterministically on .NET 10/windows CI, ticket
+            // #33; see also learn.microsoft.com Q&A 6104834). So when an anchor IS
+            // configured, a custom validation handler re-decides trust in managed code
+            // against that anchor (ValidateTlsAgainstCaAnchor) — platform-uniform
+            // semantics: "the peer certificate must chain to the configured CA". Without
+            // an anchor, no handler is installed and MQTTnet's strict default validation
+            // applies unchanged. The trust chain lives with the client options for the
+            // publisher's whole lifetime (every reconnect re-handshakes with it), so the
+            // certificate is deliberately not disposed here.
             builder = builder.WithTlsOptions(tls =>
             {
                 tls.UseTls(true);
                 if (trustChain is not null)
                 {
                     tls.WithTrustChain(trustChain);
+                    tls.WithCertificateValidationHandler(
+                        args => ValidateTlsAgainstCaAnchor(args, trustChain, logger));
                 }
             });
         }
@@ -655,6 +671,131 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
 
         return new X509Certificate2Collection(certificate);
     }
+
+    /// <summary>
+    /// TLS certificate validation handler for connections with a configured
+    /// <c>mqtt.ca_certificate</c> anchor (ticket #33, Windows fix). MQTTnet's strict
+    /// default handler (<see cref="MqttClientDefaultCertificateValidationHandler.Handle"/>)
+    /// accepts error-free handshakes only — but on Windows the handshake's own chain
+    /// validation may reject a certificate the configured anchor would trust (Schannel's
+    /// handshake-time engine does not consult custom trust stores; see
+    /// <see cref="BuildClientOptions"/>). This handler keeps the anchor semantics
+    /// platform-uniform:
+    /// <list type="bullet">
+    /// <item><description>no peer certificate / hostname mismatch → absolute reject —
+    /// the chain policy cannot express name binding, so an anchor must never override it.</description></item>
+    /// <item><description>error-free handshake → accept (nothing to re-decide).</description></item>
+    /// <item><description>any other rejection → re-decide trust in managed code against the
+    /// configured anchor (<see cref="ChainsToCaAnchor"/>): the anchor IS the operator's
+    /// configured trust boundary.</description></item>
+    /// </list>
+    /// Without a configured anchor this handler is not installed — MQTTnet's default
+    /// validation applies unchanged.
+    /// </summary>
+    private static bool ValidateTlsAgainstCaAnchor(
+        MqttClientCertificateValidationEventArgs args,
+        X509Certificate2Collection trustChain,
+        ILogger logger)
+    {
+        if (args.Certificate is null || args.SslPolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNotAvailable))
+        {
+            return false; // no peer certificate presented — nothing to anchor
+        }
+
+        if (args.SslPolicyErrors.HasFlag(SslPolicyErrors.RemoteCertificateNameMismatch))
+        {
+            return false;
+        }
+
+        if (args.SslPolicyErrors == SslPolicyErrors.None)
+        {
+            return true;
+        }
+
+        // SslStream materializes peer certificates as X509Certificate2 in practice; the
+        // base type carries no DER for the identity comparison — defensive reject.
+        if (args.Certificate is not X509Certificate2 leafCertificate)
+        {
+            return false;
+        }
+
+        // Log the override decision in both directions: a pinned anchor that rejects the
+        // peer certificate is an actionable misconfiguration (wrong CA file), and the
+        // reason is otherwise invisible (MQTTnet's default handler does not log; the
+        // connect exception only says "rejected by the validation callback"). The rate is
+        // bounded by the reconnect backoff (capped at ReconnectBackoff.MaxDelay).
+        var trusted = ChainsToCaAnchor(leafCertificate, args.Chain, trustChain);
+        if (trusted)
+        {
+            logger.LogDebug(
+                "TLS handshake validation reported {Errors}, but the peer certificate chains to the configured mqtt.ca_certificate anchor — accepting (managed re-validation, ticket #33).",
+                args.SslPolicyErrors);
+        }
+        else
+        {
+            logger.LogWarning(
+                "TLS certificate rejected: the handshake validation reported {Errors} and the peer certificate does not chain to the configured mqtt.ca_certificate anchor — verify the file contains the CA certificate the broker's certificate chains to.",
+                args.SslPolicyErrors);
+        }
+
+        return trusted;
+    }
+
+    /// <summary>
+    /// Pure-crypto core of the managed re-validation (ticket #33): does <paramref name="leaf"/>
+    /// chain to one of <paramref name="anchors"/> under a CustomRootTrust policy? Certificates
+    /// the peer presented along the way (<paramref name="peerChain"/>, every element except
+    /// the leaf itself — intermediates) populate the ExtraStore so a chain through them can
+    /// complete. Revocation is deliberately NOT checked here: with a pinned anchor the CA file
+    /// IS the trust decision (private/self-signed CAs typically expose no CRL/OCSP endpoints;
+    /// MQTTnet's default path — no anchor — keeps its stricter revocation handling).
+    /// Hostname binding is the caller's job (see <see cref="ValidateTlsAgainstCaAnchor"/>).
+    /// </summary>
+    internal static bool ChainsToCaAnchor(
+        X509Certificate2 leaf,
+        X509Chain? peerChain,
+        X509Certificate2Collection anchors)
+    {
+        using var chain = new X509Chain();
+        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        foreach (var anchor in anchors)
+        {
+            chain.ChainPolicy.CustomTrustStore.Add(anchor);
+        }
+
+        if (peerChain is not null)
+        {
+            foreach (var element in peerChain.ChainElements)
+            {
+                // ExtraStore needs X509Certificate2 — chain elements are X509Certificate2
+                // instances in practice (the TLS stacks produce them); anything else cannot
+                // serve as an issuer candidate anyway.
+                if (element.Certificate is not X509Certificate2 elementCertificate)
+                {
+                    continue;
+                }
+
+                // Skip the leaf itself (it is the chain build target); every other element
+                // the peer presented (intermediates) may complete the chain to an anchor.
+                if (IsSameCertificate(elementCertificate, leaf))
+                {
+                    continue;
+                }
+
+                chain.ChainPolicy.ExtraStore.Add(elementCertificate);
+            }
+        }
+
+        return chain.Build(leaf);
+    }
+
+    /// <summary>
+    /// Certificate identity comparison for the ExtraStore skip: DER equality (covers
+    /// re-materialized instances as well as identical ones).
+    /// </summary>
+    private static bool IsSameCertificate(X509Certificate2 a, X509Certificate2 b) =>
+        a.RawData.AsSpan().SequenceEqual(b.RawData);
 
     private static MqttQualityOfServiceLevel MapQos(int qos) => qos switch
     {

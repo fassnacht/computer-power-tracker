@@ -84,6 +84,97 @@ internal static class MqttTestInfrastructure
         File.WriteAllText(path, certificate.ExportCertificatePem());
         return path;
     }
+
+    /// <summary>
+    /// A minimal private CA for the anchor re-validation tests (ticket #33): a self-signed
+    /// ECDSA root plus a <c>localhost</c>/<c>127.0.0.1</c> leaf certificate signed by it.
+    /// The leaf's SANs mirror <see cref="CreateSelfSignedLoopbackCertificate"/>. The keys are
+    /// disposed with their request scopes — the returned certificates are used for
+    /// public-key-only operations (chain validation) in the tests.
+    /// </summary>
+    public static (X509Certificate2 Root, X509Certificate2 Leaf) CreatePrivateCaAndLeaf()
+    {
+        // ONE validity window for the whole PKI: the BCL rejects a certificate whose
+        // notAfter outlives its issuer's — computing UtcNow per certificate races the
+        // clock (observed: leaf notAfter 1s past the root's → ArgumentException).
+        var notBefore = DateTimeOffset.UtcNow.AddDays(-1);
+        var notAfter = DateTimeOffset.UtcNow.AddDays(30);
+
+        using var rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var rootRequest = new CertificateRequest("CN=cpt-test-ca", rootKey, HashAlgorithmName.SHA256);
+        AddCaExtensions(rootRequest);
+        var root = rootRequest.CreateSelfSigned(notBefore, notAfter);
+
+        using var leafKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var leafRequest = new CertificateRequest("CN=localhost", leafKey, HashAlgorithmName.SHA256);
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddDnsName("localhost");
+        san.AddIpAddress(IPAddress.Loopback);
+        leafRequest.CertificateExtensions.Add(san.Build());
+        var leaf = leafRequest.Create(
+            root,
+            notBefore,
+            notAfter,
+            Guid.NewGuid().ToByteArray()); // serial number: any unique value for test certs
+
+        return (root, leaf);
+    }
+
+    /// <summary>
+    /// A three-level PKI for the intermediate-chain tests: root CA (self-signed) →
+    /// intermediate CA (signed by the root) → leaf (signed by the intermediate, with
+    /// localhost/127.0.0.1 SANs). Same disposal note as <see cref="CreatePrivateCaAndLeaf"/>.
+    /// </summary>
+    public static (X509Certificate2 Root, X509Certificate2 Intermediate, X509Certificate2 Leaf) CreateCaChain()
+    {
+        var notBefore = DateTimeOffset.UtcNow.AddDays(-1);
+        var notAfter = DateTimeOffset.UtcNow.AddDays(30);
+
+        using var rootKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var rootRequest = new CertificateRequest("CN=cpt-test-ca-root", rootKey, HashAlgorithmName.SHA256);
+        AddCaExtensions(rootRequest);
+        var root = rootRequest.CreateSelfSigned(notBefore, notAfter);
+
+        using var intermediateKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var intermediateRequest = new CertificateRequest("CN=cpt-test-ca-intermediate", intermediateKey, HashAlgorithmName.SHA256);
+        AddCaExtensions(intermediateRequest);
+        // CertificateRequest.Create returns a certificate WITHOUT the request's private
+        // key (unlike CreateSelfSigned) — re-attach it: the leaf below must be signed
+        // with the intermediate's key.
+        var intermediate = intermediateRequest.Create(
+            root,
+            notBefore,
+            notAfter,
+            Guid.NewGuid().ToByteArray())
+            .CopyWithPrivateKey(intermediateKey);
+
+        using var leafKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var leafRequest = new CertificateRequest("CN=localhost", leafKey, HashAlgorithmName.SHA256);
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddDnsName("localhost");
+        san.AddIpAddress(IPAddress.Loopback);
+        leafRequest.CertificateExtensions.Add(san.Build());
+        var leaf = leafRequest.Create(
+            intermediate,
+            notBefore,
+            notAfter,
+            Guid.NewGuid().ToByteArray());
+
+        return (root, intermediate, leaf);
+    }
+
+    /// <summary>
+    /// CA extensions for a test root/intermediate: basic constraints (cA=TRUE), the
+    /// keyCertSign/cRLSign key usage and the subject key identifier. .NET 10's
+    /// CreateSelfSigned adds NONE of these — and CertificateRequest.Create requires the
+    /// basic constraints on any issuer certificate (observed: ArgumentException without).
+    /// </summary>
+    private static void AddCaExtensions(CertificateRequest request)
+    {
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(certificateAuthority: true, false, 0, critical: true));
+        request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign, critical: true));
+        request.CertificateExtensions.Add(new X509SubjectKeyIdentifierExtension(request.PublicKey, critical: false));
+    }
 }
 
 /// <summary>One message as the broker received it (broker-side capture).</summary>

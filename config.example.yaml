@@ -20,6 +20,8 @@ mqtt:
   # CA certificate for TLS broker validation: path to a PEM file with the CA certificate
   # (for self-signed / private-CA brokers). Only used with tls: true; a missing,
   # unreadable or invalid file aborts startup (fail fast). Empty = OS trust store.
+  # The broker certificate must chain to this CA — trust is decided against this anchor
+  # (see the README's MQTT section).
   ca_certificate: ""
   # Empty (default) = derived from the device identity:
   #   computer-power-tracker-<device_name or hostname>

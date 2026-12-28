@@ -335,17 +335,39 @@ public class MqttPublisherIntegrationTests
         var options = CreateOptions(port, "cpt-tls-ca-test");
         options.Tls = true;
         options.CaCertificate = caPath;
-        var publisher = new MqttPublisher(options, new CapturingPublisherLogger(), MqttTestInfrastructure.CreateTestTuning());
+        var logger = new CapturingPublisherLogger();
+        var publisher = new MqttPublisher(options, logger, MqttTestInfrastructure.CreateTestTuning());
 
         await publisher.StartAsync(CancellationToken.None);
         try
         {
             publisher.Enqueue([Sensor("cpu-0.package_power0", 42.0)]);
 
-            await SamplingTestDoubles.WaitUntilAsync(
-                () => broker.CapturedStates.Count >= 1,
-                timeoutMilliseconds: 5000,
-                because: "the TLS connection (self-signed broker cert trusted via mqtt.ca_certificate) should publish");
+            try
+            {
+                // Generous timeout: the FIRST TLS handshake in the test process pays the
+                // platform's cold-start cost (Schannel/OpenSSL initialization, trust-store
+                // enumeration) — on a loaded CI VM that can dwarf the handshake itself.
+                await SamplingTestDoubles.WaitUntilAsync(
+                    () => broker.CapturedStates.Count >= 1,
+                    timeoutMilliseconds: 15000,
+                    because: "the TLS connection (self-signed broker cert trusted via mqtt.ca_certificate) should publish");
+            }
+            catch (TimeoutException)
+            {
+                // Surface WHY the connection never published: the captured publisher log
+                // (connect failures, TLS validation overrides/rejections) is the difference
+                // between "flaky CI" and "the anchor re-validation rejected the cert".
+                throw new TimeoutException(
+                    "TLS positive-control timeout — captured publisher log:\n" +
+                    (logger.Entries.Count == 0
+                        ? "  (no log entries)"
+                        : string.Join(
+                            "\n",
+                            logger.Entries.Select(e => e.Exception is null
+                                ? $"  [{e.Level}] {e.Message}"
+                                : $"  [{e.Level}] {e.Message} ({e.Exception})"))));
+            }
 
             var state = Assert.Single(broker.CapturedStates);
             Assert.Equal("cpt/testhost/cpu-0.package_power0/state", state.Topic);
