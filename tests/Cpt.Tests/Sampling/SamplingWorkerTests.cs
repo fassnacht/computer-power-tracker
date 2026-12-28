@@ -136,6 +136,53 @@ public class SamplingWorkerTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_NegativeZeroEdgeValue_RendersIdenticallyInTableAndDebug()
+    {
+        // Review N2: the debug lines share SensorTableFormatter.FormatValue with the table,
+        // so the negative-zero edge (-0.004) renders as "0" in BOTH output paths.
+        var collector = new StubSensorCollector("stub",
+            SamplingTestDoubles.Sensor("cpu-0.tmp0", ComponentGroup.Cpu, SensorType.Temperature, -0.004, "Cold Region"));
+        var logger = new CapturingLogger();
+        var worker = new SamplingWorker([collector], TimeSpan.FromSeconds(30), logger);
+
+        await worker.StartAsync(CancellationToken.None);
+        await SamplingTestDoubles.WaitUntilAsync(
+            () => logger.Entries.Any(e => e.Level == LogLevel.Debug),
+            because: "per-sensor debug detail expected");
+        await worker.StopAsync(CancellationToken.None);
+
+        var debug = Assert.Single(logger.Entries, e => e.Level == LogLevel.Debug);
+        Assert.Contains("= 0 °C", debug.Message, StringComparison.Ordinal); // not "-0"
+        var information = Assert.Single(logger.Entries, e => e.Level == LogLevel.Information);
+        Assert.Contains(" 0 ", information.Message, StringComparison.Ordinal); // table cell renders 0
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_CycleFailureThatIsNotCancellation_IsLogged_AndLoopContinues()
+    {
+        // Review M2: ComponentGroup.None is a valid enum value but has no key mapping, so
+        // table formatting throws KeyNotFoundException inside the cycle. Without the
+        // per-cycle guard, BackgroundServiceExceptionBehavior.StopHost would stop the host
+        // and exit non-zero — one bad cycle must not kill the daemon.
+        var broken = new StubSensorCollector("broken",
+            SamplingTestDoubles.Sensor("x-0.y", ComponentGroup.None, SensorType.Power, 1.0, "Broken Sensor"));
+        var logger = new CapturingLogger();
+        var worker = new SamplingWorker([broken], TimeSpan.FromMilliseconds(50), logger);
+
+        await worker.StartAsync(CancellationToken.None);
+        await SamplingTestDoubles.WaitUntilAsync(
+            () => broken.ReadCount >= 2,
+            because: "the loop must survive a failed cycle and keep sampling");
+        await worker.StopAsync(CancellationToken.None);
+
+        Assert.Contains(logger.Entries, e =>
+            e.Level == LogLevel.Error &&
+            e.Message.Contains("Sampling cycle 1 failed", StringComparison.Ordinal));
+        // The broken cycle produced no output (formatting threw before the table event).
+        Assert.DoesNotContain(logger.Entries, e => e.Level == LogLevel.Information);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_NoSensorsReported_LogsCycleWithoutTable()
     {
         var collector = new StubSensorCollector("empty", []);

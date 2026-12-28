@@ -140,4 +140,17 @@ public class SensorTableFormatterTests
     {
         Assert.Throws<ArgumentNullException>(() => SensorTableFormatter.Format(null!));
     }
+
+    [Fact]
+    public void FormatValue_EdgeValues_RoundAwayFromZeroAndNormalizeNegativeZero()
+    {
+        // The sampling worker's debug lines share this helper (ticket #14 review N2): both
+        // output paths must render edge values identically — e.g. -0.004 rounds to negative
+        // zero and normalizes to "0", never "-0".
+        Assert.Equal("0", SensorTableFormatter.FormatValue(-0.004));
+        Assert.Equal("0", SensorTableFormatter.FormatValue(0.0));
+        Assert.Equal("-0.01", SensorTableFormatter.FormatValue(-0.006)); // genuinely negative
+        Assert.Equal("12.12", SensorTableFormatter.FormatValue(12.124));
+        Assert.Equal("1200", SensorTableFormatter.FormatValue(1200.0)); // trailing zeros trimmed
+    }
 }

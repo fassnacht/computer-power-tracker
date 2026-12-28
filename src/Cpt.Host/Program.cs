@@ -68,9 +68,10 @@ builder.Services.AddOptions<AppOptions>()
     .Configure(options => options.CopyFrom(config.Options));
 
 // Ticket #14: route all Microsoft.Extensions.Logging output through Serilog (single console
-// sink on stdout; minimum level from logging.level, already validated above). AddSerilog
-// disposes the logger with the host, so the sink is flushed on shutdown.
-builder.Services.AddSerilog(LoggingSetup.CreateLogger(config.Options.Logging));
+// sink on stdout; minimum level from logging.level, already validated above). dispose: true
+// makes the host dispose the Serilog logger AFTER all hosted services have stopped, so every
+// log event is flushed before the process exits (relevant once buffered sinks arrive, #4).
+builder.Services.AddSerilog(LoggingSetup.CreateLogger(config.Options.Logging), dispose: true);
 
 // Ticket #2: pick collectors from the config (fake-hardware mode for now; platform
 // collectors land with tickets #3/#11). Collectors register as ISensorCollector.

@@ -79,7 +79,13 @@ public static class SensorTableFormatter
         return builder.ToString();
     }
 
-    private static string FormatValue(double value)
+    /// <summary>
+    /// Renders a sensor value for both the table and the worker's per-sensor debug lines:
+    /// invariant culture, rounded to 2 decimals with trailing zeros trimmed (e.g. <c>1200</c>,
+    /// <c>12.12</c>); negative zero renders as <c>0</c>. Shared so the two output paths can
+    /// never diverge (internal — see <c>SamplingWorker</c>).
+    /// </summary>
+    internal static string FormatValue(double value)
     {
         var rounded = Math.Round(value, 2, MidpointRounding.AwayFromZero);
         if (rounded == 0.0)

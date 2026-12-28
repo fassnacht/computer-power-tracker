@@ -1,4 +1,3 @@
-using System.Globalization;
 using Cpt.Collectors;
 using Cpt.Core.Configuration;
 using Cpt.Core.Sensors;
@@ -28,9 +27,10 @@ namespace Cpt.Host;
 /// </para>
 /// <para>
 /// <b>Shutdown:</b> Ctrl+C / SIGTERM cancels the host lifetime token; the periodic wait and
-/// any in-flight collector read observe it promptly, the loop exits and the host flushes
-/// Serilog on dispose (exit code 0). An in-progress cycle is abandoned rather than finished
-/// when shutdown lands mid-read — reads receive the stopping token so nothing hangs.
+/// any in-flight collector read observe it promptly, the loop exits and the host disposes the
+/// Serilog logger after all hosted services have stopped (AddSerilog <c>dispose: true</c>),
+/// flushing the sink before exit (exit code 0). An in-progress cycle is abandoned rather than
+/// finished when shutdown lands mid-read — reads receive the stopping token so nothing hangs.
 /// </para>
 /// </summary>
 public sealed class SamplingWorker : BackgroundService
@@ -101,7 +101,19 @@ public sealed class SamplingWorker : BackgroundService
         {
             do
             {
-                await RunCycleAsync(stoppingToken).ConfigureAwait(false);
+                try
+                {
+                    await RunCycleAsync(stoppingToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // One bad cycle must not kill the daemon: the default
+                    // BackgroundServiceExceptionBehavior.StopHost would stop the host and
+                    // exit non-zero, so absorb unexpected cycle failures (e.g. a collector
+                    // emitting a sensor the formatter cannot render), log them at Error and
+                    // continue with the next cycle. Cancellation still propagates (shutdown).
+                    _logger.LogError(ex, "Sampling cycle {Cycle} failed; continuing with the next cycle.", _cycles);
+                }
             }
             while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
         }
@@ -158,12 +170,13 @@ public sealed class SamplingWorker : BackgroundService
 
         foreach (var sensor in outcome.Sensors)
         {
-            // Per-sensor detail, only visible when logging.level allows debug. Values are
-            // pre-formatted like the table (2 decimals, invariant culture) for readability.
+            // Per-sensor detail, only visible when logging.level allows debug. Values go
+            // through the shared SensorTableFormatter.FormatValue so the debug lines can
+            // never diverge from the table (rounding + negative-zero normalization).
             _logger.LogDebug(
                 "{Key} = {Value} {Unit} ({Component}) — {Name}",
                 sensor.Key,
-                sensor.Value.ToString("0.##", CultureInfo.InvariantCulture),
+                SensorTableFormatter.FormatValue(sensor.Value),
                 sensor.Unit,
                 sensor.Component.ToKey(),
                 sensor.Name);
