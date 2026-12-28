@@ -7,6 +7,30 @@ on:
 permissions:
   contents: write
 
+# Ticket #44 — release pipeline hardening (lessons from the v0.2.0/v0.3.0
+# manual assemblies):
+#
+# 1. BEST-EFFORT OSX LEG. The osx-arm64 publish is a separate job with
+#    continue-on-error + a hard timeout: a missing/evicted macos-latest
+#    runner (actions/runner#4833) can never block, redden, or indefinitely
+#    delay a release again. The release is assembled from whatever platforms
+#    succeeded, with a notes line when an asset is missing — the same
+#    property the smoke workflow already has (#41).
+#
+# 2. EXPLICIT ASSET SET. Per-leg artifacts carry ONLY the renamed binary;
+#    the release job assembles a curated file list (binaries + config +
+#    install.sh + SHA256SUMS.txt) — never a wildcard over a flat merge.
+#    This kills the per-RID native sidecar collision trap: e.g.
+#    libMonoPosixHelper.so exists for linux-x64 AND linux-arm64 with
+#    identical names but different architectures — a flat merge would
+#    collide or silently pick one arch, and GitHub release assets cannot
+#    hold two same-named files regardless. The sidecars are provably dead
+#    weight at runtime today (zero Mono.Unix references in the whole
+#    dependency graph; LHM is Windows-gated; Windows SerialPort uses Win32
+#    directly), but the invariant must not depend on that staying true: if
+#    a dependency ever genuinely needs a Linux native, ship it
+#    arch-qualified or as a per-platform archive instead.
+
 jobs:
   publish:
     name: Publish (${{ matrix.rid }})
@@ -21,8 +45,6 @@ jobs:
             os: ubuntu-latest
           - rid: linux-arm64
             os: ubuntu-latest
-          - rid: osx-arm64
-            os: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -49,22 +71,70 @@ jobs:
           else
             mv publish/Cpt.Host publish/computer-power-tracker-${{ matrix.rid }}
           fi
-          cp config.example.yaml publish/
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: cpt-${{ matrix.rid }}
-          path: publish/
+          # Ticket #44: the binary ONLY — no sidecars, no config copies (the
+          # release job takes config.example.yaml from its own checkout of
+          # the tag commit). See the header comment.
+          path: publish/computer-power-tracker-*
+
+  # Ticket #44: the osx leg, best-effort. Structurally separate from the
+  # mandatory matrix so its outcome can never influence the release gating —
+  # the checksums/release jobs gate on `needs.publish` (mandatory) only, and
+  # simply pick up the osx artifact WHEN it exists. timeout-minutes bounds
+  # the queue wait (the #4833 eviction cycle is ~15 min); a timeout cancels
+  # the job, which the gating ignores.
+  publish-osx:
+    name: Publish (osx-arm64, best-effort)
+    runs-on: macos-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Publish single-file
+        run: >
+          dotnet publish src/Cpt.Host -c Release -r osx-arm64
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:EnableCompressionInSingleFile=true
+          -p:DebugType=none
+          -o publish
+
+      - name: Rename binary
+        shell: bash
+        run: mv publish/Cpt.Host publish/computer-power-tracker-osx-arm64
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cpt-osx-arm64
+          path: publish/computer-power-tracker-*
 
   checksums:
     name: Generate SHA256SUMS.txt
-    needs: publish
+    needs: [publish, publish-osx]
+    # Ticket #44 gating: waits for BOTH publish jobs (so an AVAILABLE osx
+    # binary gets hashed and shipped), but the condition checks the MANDATORY
+    # side only — publish-osx's outcome (continue-on-error failure, timeout
+    # cancellation) never blocks this job or the release below.
+    if: always() && needs.publish.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
+          # Matches every cpt-<rid> leg that uploaded (osx included when it
+          # succeeded); the curated per-leg uploads carry binaries only.
           pattern: cpt-*
           path: binaries
           merge-multiple: true
@@ -72,7 +142,8 @@ jobs:
       - name: Generate SHA256SUMS.txt
         run: |
           cd binaries
-          # Hash the binaries only (config.example.yaml is not part of the sums).
+          # Ticket #44: exactly the shipped binaries — the sums match the
+          # release assets one-to-one (no sidecars/config can be present).
           sha256sum computer-power-tracker-* > ../SHA256SUMS.txt
           cd ..
           cat SHA256SUMS.txt
@@ -85,7 +156,10 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: [publish, checksums]
+    needs: [publish, checksums, publish-osx]
+    # Same gating rule as checksums: mandatory legs must be green; the
+    # osx outcome is irrelevant here (its asset is included when present).
+    if: always() && needs.publish.result == 'success' && needs.checksums.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -100,20 +174,76 @@ jobs:
           path: assets
           merge-multiple: true
 
-      - name: Add installer script
-        run: cp install.sh assets/install.sh
+      - name: Add config + installer script
+        run: |
+          cp config.example.yaml assets/
+          cp install.sh assets/
+
+      - name: Verify the explicit asset set
+        id: assets
+        run: |
+          set -euo pipefail
+          # Ticket #44: curated asset list. Mandatory files missing = a real
+          # bug (red run, investigate); the osx binary missing = expected
+          # best-effort behaviour (notice + release-notes line).
+          mandatory="config.example.yaml install.sh SHA256SUMS.txt computer-power-tracker-win-x64.exe computer-power-tracker-linux-x64 computer-power-tracker-linux-arm64"
+          fatal=0
+          for f in $mandatory; do
+            if [ ! -f "assets/$f" ]; then
+              echo "::error::Mandatory release asset '$f' is missing from the artifacts."
+              fatal=1
+            fi
+          done
+          if [ "$fatal" -eq 1 ]; then
+            exit 1
+          fi
+          osx_missing=""
+          if [ ! -f "assets/computer-power-tracker-osx-arm64" ]; then
+            osx_missing="computer-power-tracker-osx-arm64"
+            echo "::notice::Release asset 'computer-power-tracker-osx-arm64' is not published — osx best-effort (hosted macOS runner capacity, actions/runner#4833; ticket #44)."
+          fi
+          echo "osx_missing=$osx_missing" >> "$GITHUB_OUTPUT"
+          echo "Assets present:"
+          ls -la assets/
 
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          OSX_MISSING: ${{ steps.assets.outputs.osx_missing }}
         run: |
+          set -euo pipefail
           PRERELEASE=""
           case "$TAG" in
             *-*) PRERELEASE="--prerelease" ;;
           esac
-          gh release create "$TAG" assets/* \
+          # Ticket #44: the explicit curated list — never a wildcard over
+          # the flat merge directory.
+          ASSETS="assets/config.example.yaml assets/install.sh assets/SHA256SUMS.txt"
+          for f in computer-power-tracker-win-x64.exe computer-power-tracker-linux-x64 computer-power-tracker-linux-arm64; do
+            ASSETS="$ASSETS assets/$f"
+          done
+          if [ -f "assets/computer-power-tracker-osx-arm64" ]; then
+            ASSETS="$ASSETS assets/computer-power-tracker-osx-arm64"
+          fi
+          gh release create "$TAG" $ASSETS \
             --generate-notes \
             --title "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             $PRERELEASE
+          if [ -n "$OSX_MISSING" ]; then
+            # The v0.3.0 promise: a missing osx asset is surfaced in the
+            # notes, never silent. gh rejects --generate-notes combined
+            # with --notes-file, so append to the generated notes after.
+            body=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body)
+            {
+              printf '%s\n\n' "$body"
+              echo "## ⚠️ Missing release asset: $OSX_MISSING"
+              echo
+              echo "The osx-arm64 binary is not part of this release — best-effort by design"
+              echo "(ticket #44): the hosted macOS runner capacity incident"
+              echo "([actions/runner#4833](https://github.com/actions/runner/issues/4833))"
+              echo "evicts queued macos-latest jobs. macOS support is officially Phase 7."
+            } > release-notes.md
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file release-notes.md
+          fi
