@@ -33,6 +33,47 @@ A lightweight, portable telemetry collector that reads hardware **power** data (
 3. **Estimate** — an overall power estimation combines the deduplicated sum of measured sensors with a configurable loss model (VRM efficiency + fixed watts for components without sensors, e.g. RAM, storage, fans, USB).
 4. **Publish** — all values are published to MQTT; Home Assistant discovers them automatically via the MQTT discovery convention.
 
+## Diagnose: what can this machine monitor?
+
+If the tool "does nothing" on your machine, run the one-shot diagnosis:
+
+```sh
+computer-power-tracker --diagnose
+```
+
+It reports — per platform and per power source — whether the source **exists**, whether it is
+**readable**, and **why not** when it isn't (missing kernel module/driver, permissions,
+VM/container, unsupported hardware), which sensor keys the collectors **would publish** from
+the readable sources (power sensors only, as a dry run — e.g. `cpu-0.package_power`,
+`gpu-0.core_power`), and a **coverage note**: what is measured directly from hardware versus
+what a future loss model would estimate (planned, roadmap Phase 5). Known collection gaps
+are reported as *present, not collected* (e.g. GPU power via the nouveau/radeon drivers)
+instead of silently disappearing.
+
+The diagnosis is **read-only and config-free**: it never reads or writes the YAML config,
+contacts no broker and starts no sampling loop — so it also works when the config is missing
+or broken. It checks readability; it reports no sample values. Because it reads no
+configuration at all, `collector.fake_hardware` (demo mode) has no effect on it — the
+diagnosis always probes **real** hardware capability.
+
+**Exit code:** `0` when at least one readable power source is found, `1` when none is — a
+script-friendly signal (the report itself is always written to stdout, so `1` is a verdict
+about the machine, not a failure of the diagnosis).
+
+Sources checked:
+
+- **Linux:** RAPL/powercap zones (package domains → `cpu-N.package_power`; sub-domains are
+  deliberately not collected — they would double-count), hwmon power inputs (direct
+  `powerN_input` and computed `V × I` power), AMD GPUs via sysfs and NVIDIA GPUs via
+  `nvidia-smi` (presence and readability are reported separately), battery/power-supply
+  presence (informational).
+- **Windows:** LibreHardwareMonitor availability (with the reported reason when it cannot
+  load — VMs and non-admin accounts are the common cases), per-node power sensors, and
+  battery presence (informational; a WMI-based system-info fallback is planned, #36).
+
+When several one-shot modes are combined, `--help` wins over `--diagnose`, which wins over
+`--list-sensors`.
+
 ## Configuration
 
 The config file lives at:

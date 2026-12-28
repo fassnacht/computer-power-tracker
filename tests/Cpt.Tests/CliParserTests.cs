@@ -4,7 +4,7 @@ namespace Cpt.Tests;
 
 /// <summary>
 /// Command-line parsing (ticket #1 scope: --config plus -h/--help;
-/// ticket #2 adds --list-sensors).
+/// ticket #2 adds --list-sensors; ticket #46 adds --diagnose).
 /// </summary>
 public class CliParserTests
 {
@@ -165,5 +165,60 @@ public class CliParserTests
     public void UsageText_MentionsListSensors()
     {
         Assert.Contains("--list-sensors", CliParser.UsageText);
+    }
+
+    [Fact]
+    public void Parse_DiagnoseFlag_IsRecognized()
+    {
+        var result = CliParser.Parse([CliParser.DiagnoseOption]);
+
+        Assert.True(result.Success);
+        Assert.True(result.DiagnoseRequested);
+        Assert.False(result.HelpRequested);
+        Assert.False(result.ListSensorsRequested);
+        Assert.Null(result.ConfigPath);
+        Assert.Empty(result.Warnings);
+    }
+
+    [Fact]
+    public void Parse_DiagnoseWithConfig_BothAreParsed()
+    {
+        var result = CliParser.Parse([CliParser.DiagnoseOption, "--config", "/x.yaml"]);
+
+        Assert.True(result.Success);
+        Assert.True(result.DiagnoseRequested);
+        Assert.Equal("/x.yaml", result.ConfigPath);
+    }
+
+    [Fact]
+    public void Parse_DiagnoseWithHelp_BothFlagsAreParsedIndependently()
+    {
+        // The parser reports both flags; which one takes precedence (--help wins) is a
+        // Program.cs decision and not covered by these parser tests.
+        var result = CliParser.Parse(["--help", CliParser.DiagnoseOption]);
+
+        Assert.True(result.Success);
+        Assert.True(result.HelpRequested);
+        Assert.True(result.DiagnoseRequested);
+    }
+
+    [Theory]
+    [InlineData("--diagnos")]
+    [InlineData("--diagnose=true")]
+    public void Parse_NearMissOfDiagnose_WarnsButDoesNotEnable(string unknown)
+    {
+        var result = CliParser.Parse([unknown]);
+
+        Assert.True(result.Success);
+        Assert.False(result.DiagnoseRequested);
+        Assert.Contains(result.Warnings, warning => warning.Contains(unknown));
+    }
+
+    [Fact]
+    public void UsageText_MentionsDiagnoseWithExitCodeAndPrecedence()
+    {
+        Assert.Contains("--diagnose", CliParser.UsageText);
+        Assert.Contains("Exit code", CliParser.UsageText);
+        Assert.Contains("--help wins over --diagnose", CliParser.UsageText);
     }
 }

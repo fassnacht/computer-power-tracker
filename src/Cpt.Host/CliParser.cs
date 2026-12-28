@@ -12,6 +12,9 @@ public sealed record CliParseResult
     /// <summary>True when <c>--list-sensors</c> was requested (dump sensors and exit).</summary>
     public bool ListSensorsRequested { get; init; }
 
+    /// <summary>True when <c>--diagnose</c> was requested (one-shot power-source capability report and exit).</summary>
+    public bool DiagnoseRequested { get; init; }
+
     /// <summary>Non-fatal parsing notices (e.g. unrecognized arguments).</summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];
 
@@ -24,8 +27,8 @@ public sealed record CliParseResult
 
 /// <summary>
 /// Minimal command-line parsing for the host. Ticket #1 added <c>--config</c>
-/// (plus <c>-h</c>/<c>--help</c>); ticket #2 added <c>--list-sensors</c>. Further options
-/// land with their own tickets.
+/// (plus <c>-h</c>/<c>--help</c>); ticket #2 added <c>--list-sensors</c>; ticket #46 added
+/// <c>--diagnose</c>. Further options land with their own tickets.
 /// </summary>
 public static class CliParser
 {
@@ -34,6 +37,9 @@ public static class CliParser
 
     /// <summary>The option that dumps all discovered sensors and exits.</summary>
     public const string ListSensorsOption = "--list-sensors";
+
+    /// <summary>The option that prints the one-shot power-source capability report and exits (ticket #46).</summary>
+    public const string DiagnoseOption = "--diagnose";
 
     private const string HelpOptionShort = "-h";
     private const string HelpOptionLong = "--help";
@@ -53,7 +59,19 @@ public static class CliParser
                             type, value, unit, name) as a table and exit. Works with
                             collector.fake_hardware enabled; without any registered hardware
                             collector a hint is printed instead.
+          --diagnose        One-shot report of the power sources this machine can actually
+                            monitor: per source — exists? readable? why not? — plus the sensor
+                            keys the collectors would publish (power only, dry run) and a
+                            coverage note. Reads no configuration, contacts no broker and
+                            starts no sampling loop, so it also works with a missing or
+                            broken config. Exit code: 0 when at least one readable power
+                            source is found, 1 when none is (the report is always written to
+                            stdout — the code is a script-friendly signal, not a failure of
+                            the diagnosis).
           -h, --help        Show this help and exit.
+
+        When several one-shot modes are combined, --help wins over --diagnose, which wins
+        over --list-sensors.
         """;
 
     public static CliParseResult Parse(string[] args)
@@ -63,6 +81,7 @@ public static class CliParser
         string? configPath = null;
         var helpRequested = false;
         var listSensorsRequested = false;
+        var diagnoseRequested = false;
         var warnings = new List<string>();
 
         for (var i = 0; i < args.Length; i++)
@@ -76,6 +95,10 @@ public static class CliParser
             else if (arg == ListSensorsOption)
             {
                 listSensorsRequested = true;
+            }
+            else if (arg == DiagnoseOption)
+            {
+                diagnoseRequested = true;
             }
             else if (arg == ConfigOption)
             {
@@ -113,6 +136,7 @@ public static class CliParser
             ConfigPath = configPath,
             HelpRequested = helpRequested,
             ListSensorsRequested = listSensorsRequested,
+            DiagnoseRequested = diagnoseRequested,
             Warnings = warnings,
         };
     }
