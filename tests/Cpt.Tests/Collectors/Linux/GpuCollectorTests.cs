@@ -8,8 +8,9 @@ namespace Cpt.Tests.Collectors.Linux;
 /// <summary>
 /// GPU collector (ticket #3) against fixture sysfs trees and a fake process runner (never a
 /// real nvidia-smi): amdgpu power/temperature/fan discovery via drm + hwmon, the
-/// power1_average → power1_input → ticket-literal fallback chain, nvidia-smi querying and
-/// parsing, instance-index continuation across vendors, graceful degradation and the gpu toggle.
+/// power1_average → power1_input → ticket-literal fallback chain, multi-hwmon preference,
+/// nvidia-smi querying and parsing, instance-index continuation across vendors, graceful
+/// degradation and the gpu toggle.
 /// </summary>
 public class GpuCollectorTests
 {
@@ -222,6 +223,22 @@ public class GpuCollectorTests
 
         Assert.Empty(await collector.ReadAsync());
         Assert.Empty(runner.Calls); // disabled groups are skipped without any process work
+    }
+
+    [Fact]
+    public async Task ReadAsync_AmdCard_WithMultipleHwmonDevices_UsesFirstSortedOne()
+    {
+        using var fixture = new SysFsFixture();
+        WriteAmdCard(fixture, "card0");
+        // Two hwmon devices under one card: only the first (sorted) is used — extras would
+        // risk duplicate roles (hwmon1 would otherwise win nothing; hwmon0 sorts first).
+        fixture.WriteFile("class/drm/card0/device/hwmon/hwmon1/power1_average", "99000000");
+        fixture.WriteFile("class/drm/card0/device/hwmon/hwmon0/power1_average", "12000000");
+        var (collector, logger) = Create(fixture, new FakeProcessRunner(stdout: null));
+
+        var power = Assert.Single(await collector.ReadAsync(), sensor => sensor.Key == "gpu-0.core_power");
+        Assert.Equal(12.0, power.Value, precision: 9); // hwmon0 wins over hwmon1
+        Assert.Contains(DebugEntries(logger), entry => entry.Message.Contains("hwmon devices", StringComparison.Ordinal));
     }
 
     [Fact]

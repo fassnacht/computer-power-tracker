@@ -48,6 +48,8 @@ public sealed class ProcessRunner : IProcessRunner
             // pipe buffer would otherwise block forever while we wait for its exit.
             var stdoutTask = process.StandardOutput.ReadToEndAsync();
             var stderrTask = process.StandardError.ReadToEndAsync();
+            ObserveFaults(stdoutTask);
+            ObserveFaults(stderrTask);
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(timeout);
@@ -63,7 +65,9 @@ public sealed class ProcessRunner : IProcessRunner
             }
 
             var stdout = await stdoutTask.ConfigureAwait(false);
-            _ = stderrTask; // completed with the exit; observed only to keep the task graph tidy
+            // stderrTask needs no await here: it completes with the process exit, and the
+            // ObserveFaults continuations (attached at creation) cover any fault the
+            // process disposal in finally could raise on a still-pending read (review m4).
 
             return process.ExitCode == 0 ? stdout : null;
         }
@@ -104,4 +108,20 @@ public sealed class ProcessRunner : IProcessRunner
             // Best effort: the process may have exited between the check and the kill.
         }
     }
+
+    /// <summary>
+    /// Routes a drain task's exceptions to observation (review m4): a pipe read that faults
+    /// after the process is disposed (e.g. the timeout kill closing the pipes mid-read) would
+    /// otherwise surface as an unobserved <see cref="ObjectDisposedException"/> on the
+    /// finalizer thread. The <see cref="TaskContinuationOptions.OnlyOnFaulted"/> continuation
+    /// touches <see cref="Task.Exception"/>, which marks it observed; healthy tasks never
+    /// schedule it. Attached right after task creation, so every exit path (success, timeout,
+    /// cancellation, failure) is covered without awaiting the tasks on the failure paths.
+    /// </summary>
+    private static void ObserveFaults(Task task) =>
+        task.ContinueWith(
+            static faulted => _ = faulted.Exception,
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted,
+            TaskScheduler.Default);
 }

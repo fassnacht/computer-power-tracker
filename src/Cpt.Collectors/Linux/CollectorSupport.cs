@@ -65,3 +65,23 @@ internal sealed class DebugOnceLogger
         _logger.LogDebug(message, args);
     }
 }
+
+/// <summary>Shared sysfs device-name checks (deduplicated between the hwmon and gpu collectors, review n2).</summary>
+internal static class SysFsDeviceNames
+{
+    /// <summary><c>hwmon0</c>, <c>hwmon12</c>, … — nothing else lives in the hwmon class (and only such devices hang under a GPU card).</summary>
+    public static bool IsHwmonDeviceName(string name) =>
+        name.Length > "hwmon".Length
+        && name.StartsWith("hwmon", StringComparison.Ordinal)
+        && name["hwmon".Length..].All(char.IsAsciiDigit);
+}
+
+/// <summary>Multiplicative scaling from sysfs units to <see cref="SensorType"/> units (shared between the collectors, review n6).</summary>
+internal static class SysFsScales
+{
+    /// <summary>Milli-units → base units: millidegrees C → °C, millivolts → V, milliamperes → A.</summary>
+    public const double Milli = 1.0 / 1_000.0;
+
+    /// <summary>Micro-units → base units: microwatts → W.</summary>
+    public const double Micro = 1.0 / 1_000_000.0;
+}

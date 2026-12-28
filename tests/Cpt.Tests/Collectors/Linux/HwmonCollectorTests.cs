@@ -9,7 +9,9 @@ namespace Cpt.Tests.Collectors.Linux;
 /// hwmon collector (ticket #3) against fixture sysfs trees: chip → component group mapping
 /// (coretemp/k10temp → cpu, nvme → storage, Super I/O → motherboard/fans/voltages), unit
 /// scaling (millidegrees/millivolts/microwatts), computed power (current × voltage), labels,
-/// per-group instance indices, GPU-chip ownership skip, graceful degradation and toggles.
+/// per-group instance indices (including stability under transient glitches), the negative-value
+/// glitch policy (sensors AND computed power), GPU-chip ownership skip, graceful degradation
+/// and toggles.
 /// </summary>
 public class HwmonCollectorTests
 {
@@ -293,6 +295,63 @@ public class HwmonCollectorTests
         Assert.DoesNotContain(sensors, sensor => sensor.Component == ComponentGroup.Motherboard);
         Assert.Single(sensors, sensor => sensor.Key == "fans-0.fan1");
         Assert.Single(sensors, sensor => sensor.Key == "voltages-0.in0");
+    }
+
+    [Fact]
+    public async Task ReadAsync_NegativeRailWithPositiveCurrent_NoComputedPower()
+    {
+        using var fixture = new SysFsFixture();
+        fixture.WriteFile("class/hwmon/hwmon0/name", "nct6775");
+        fixture.WriteFile("class/hwmon/hwmon0/in0_input", "-1250"); // glitch: negative rail
+        fixture.WriteFile("class/hwmon/hwmon0/curr0_input", "8000"); // 8 A — must NOT pair with the glitch
+        var (collector, logger) = Create(fixture);
+
+        var sensors = await collector.ReadAsync();
+
+        // Review M1: the negative rail is skipped as a voltage sensor AND excluded from the
+        // computed-power pairing — a motherboard-0.power0 of −10 W would leak the glitch.
+        Assert.Empty(sensors);
+        Assert.DoesNotContain(sensors, sensor => sensor.Key == "motherboard-0.power0");
+        Assert.Contains(DebugEntries(logger), entry => entry.Message.Contains("negative", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReadAsync_NegativeCurrent_SkippedWithDebugLine()
+    {
+        using var fixture = new SysFsFixture();
+        fixture.WriteFile("class/hwmon/hwmon0/name", "nct6775");
+        fixture.WriteFile("class/hwmon/hwmon0/curr0_input", "-8000"); // glitch: current cannot be negative
+        fixture.WriteFile("class/hwmon/hwmon0/in0_input", "1250");
+        var (collector, logger) = Create(fixture);
+
+        var sensor = Assert.Single(await collector.ReadAsync()); // only the voltage survives
+        Assert.Equal("voltages-0.in0", sensor.Key);
+        Assert.DoesNotContain(sensor.Key, "power"); // no computed power from a negative current
+        Assert.Contains(DebugEntries(logger), entry => entry.Message.Contains("negative current", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReadAsync_TransientFanGlitch_DoesNotShiftOtherDevicesIndices()
+    {
+        using var fixture = new SysFsFixture();
+        // Two Super I/O chips, each with a fan: hwmon0's fan glitches negative this cycle.
+        fixture.WriteFile("class/hwmon/hwmon0/name", "nct6775");
+        fixture.WriteFile("class/hwmon/hwmon0/fan1_input", "-5"); // glitch
+        fixture.WriteFile("class/hwmon/hwmon1/name", "nct6775");
+        fixture.WriteFile("class/hwmon/hwmon1/fan1_input", "1200");
+        var (collector, _) = Create(fixture);
+
+        // Cycle 1: hwmon0's fan sensor is skipped, but the device still counts toward the Fans
+        // group (stable identity — review m1): hwmon1's fan stays fans-1, NOT fans-0.
+        var first = Assert.Single(await collector.ReadAsync());
+        Assert.Equal("fans-1.fan1", first.Key);
+
+        // Cycle 2: the glitch clears — hwmon0 recovers as fans-0, hwmon1 stays fans-1.
+        fixture.WriteFile("class/hwmon/hwmon0/fan1_input", "1100");
+        var second = await collector.ReadAsync();
+        Assert.Equal(2, second.Count);
+        Assert.Equal(1100.0, Assert.Single(second, sensor => sensor.Key == "fans-0.fan1").Value, precision: 9);
+        Assert.Equal(1200.0, Assert.Single(second, sensor => sensor.Key == "fans-1.fan1").Value, precision: 9);
     }
 
     [Fact]

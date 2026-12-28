@@ -41,6 +41,11 @@ namespace Cpt.Collectors.Linux;
 /// The <c>collector.components.*</c> toggles are respected per sensor group (config is read
 /// once at startup — no hot reload).
 /// </para>
+/// <para>
+/// <b>Thread safety:</b> <see cref="ReadAsync"/> assumes sequential callers — the host's single
+/// sampling loop drives all collectors (review n5). All per-cycle state is method-local; only
+/// the debug-once logger's dedup set carries a lock.
+/// </para>
 /// </summary>
 public sealed class HwmonCollector : ISensorCollector
 {
@@ -50,9 +55,9 @@ public sealed class HwmonCollector : ISensorCollector
     private const string HwmonClassPath = "class/hwmon";
     private const string InputSuffix = "_input";
 
-    /// <summary>Multiplicative scaling from sysfs units to <see cref="SensorType"/> units.</summary>
-    private const double MilliScale = 1.0 / 1_000.0;   // millidegrees C → °C, millivolts → V, milliamperes → A
-    private const double MicroScale = 1.0 / 1_000_000.0; // microwatts → W
+    /// <summary>Multiplicative scaling from sysfs units to <see cref="SensorType"/> units (shared constants, review n6).</summary>
+    private const double MilliScale = SysFsScales.Milli; // millidegrees C → °C, millivolts → V, milliamperes → A
+    private const double MicroScale = SysFsScales.Micro; // microwatts → W
 
     /// <summary>Chips whose sensors belong to the gpu collector's key space (see class remarks).</summary>
     private static readonly string[] GpuOwnedChipNames = ["amdgpu", "nouveau", "radeon"];
@@ -99,7 +104,7 @@ public sealed class HwmonCollector : ISensorCollector
         var plans = new List<HwmonDevicePlan>();
         foreach (var deviceName in devices) // already sorted ordinally
         {
-            if (!IsHwmonDeviceName(deviceName))
+            if (!SysFsDeviceNames.IsHwmonDeviceName(deviceName))
             {
                 continue;
             }
@@ -113,10 +118,14 @@ public sealed class HwmonCollector : ISensorCollector
 
         // Pass 2: instance index per (component group, device) — devices are counted per group
         // in sorted order, so only devices actually contributing to a group occupy an index.
+        // Membership comes from plan.Groups (stable: chip mapping + the input-file kinds the
+        // device exposes), NOT from sensor survival — a transient per-sensor glitch must not
+        // drop the device from a group for one cycle and shift the OTHER devices' indices
+        // (review m1; SensorKeys: indices derive only from stable hardware identities).
         var groupIndices = new Dictionary<ComponentGroup, Dictionary<string, int>>();
         foreach (var plan in plans)
         {
-            foreach (var group in plan.Sensors.Select(sensor => sensor.Component).Distinct())
+            foreach (var group in plan.Groups)
             {
                 if (!groupIndices.TryGetValue(group, out var indices))
                 {
@@ -179,6 +188,7 @@ public sealed class HwmonCollector : ISensorCollector
         }
 
         var descriptors = new List<HwmonSensorDescriptor>();
+        var groups = new HashSet<ComponentGroup>();          // stable group membership (see below)
         var voltsByChannel = new Dictionary<int, double>();  // in<N> rail volts, for current×voltage pairing
         var ampsByChannel = new Dictionary<int, double>();   // curr<N> currents, ditto
         var directPowerChannels = new HashSet<int>();       // channels with a power<N>_input
@@ -191,6 +201,14 @@ public sealed class HwmonCollector : ISensorCollector
             }
 
             var group = ResolveGroup(kind, chip);
+
+            // Stable group membership: decided by the chip mapping + the input-file kinds the
+            // device exposes — NOT by sensor survival. A transient per-sensor glitch (negative
+            // fan, unparseable value) must not drop the device from a group for one cycle and
+            // thereby shift the OTHER devices' instance indices (SensorKeys: indices derive
+            // only from stable hardware identities).
+            groups.Add(group);
+
             if (!ComponentToggles.IsEnabled(_options, group))
             {
                 continue; // level-1 toggle: skip without reading
@@ -229,7 +247,13 @@ public sealed class HwmonCollector : ISensorCollector
 
                 case HwmonFileKind.Voltage:
                     AddNonTemperature(descriptors, deviceName, devicePath, role, chip, group, SensorType.Voltage, rawValue, MilliScale);
-                    voltsByChannel[channel] = rawValue * MilliScale;
+                    if (rawValue >= 0)
+                    {
+                        // Only non-negative values feed the computed-power pairing (M1: a
+                        // negative rail is a glitch — AddNonTemperature already skipped and
+                        // logged the voltage sensor itself).
+                        voltsByChannel[channel] = rawValue * MilliScale;
+                    }
                     break;
 
                 case HwmonFileKind.Power:
@@ -238,7 +262,14 @@ public sealed class HwmonCollector : ISensorCollector
                     break;
 
                 case HwmonFileKind.Current:
-                    ampsByChannel[channel] = rawValue * MilliScale;
+                    if (rawValue >= 0)
+                    {
+                        ampsByChannel[channel] = rawValue * MilliScale;
+                    }
+                    else
+                    {
+                        LogNegativeGlitch(deviceName, file, "current", rawValue);
+                    }
                     break;
             }
         }
@@ -267,7 +298,10 @@ public sealed class HwmonCollector : ISensorCollector
                 Name: $"{DisplayChip(chip)} power (in{channel.ToString(CultureInfo.InvariantCulture)} × curr{channel.ToString(CultureInfo.InvariantCulture)}, computed)"));
         }
 
-        return descriptors.Count > 0 ? new HwmonDevicePlan(deviceName, descriptors) : null;
+        // Keep the device when it exposes any collectible input kind (stable group membership)
+        // even if every sensor glitched out this cycle — dropping it would shift the other
+        // devices' indices between cycles (review m1).
+        return groups.Count > 0 ? new HwmonDevicePlan(deviceName, descriptors, groups) : null;
     }
 
     private void AddNonTemperature(
@@ -285,13 +319,7 @@ public sealed class HwmonCollector : ISensorCollector
         {
             // Power draw, fan speed and voltage cannot be negative (temperatures can — e.g.
             // cold-region sensors); a negative reading is a glitch, skip just that sensor.
-            _debugOnce.Log(
-                $"hwmon:negative:{deviceName}/{role}{InputSuffix}",
-                "hwmon: skipping '{Device}/{File}' — negative {Type} value ({Value}).",
-                deviceName,
-                role + InputSuffix,
-                type.ToString().ToLowerInvariant(),
-                rawValue);
+            LogNegativeGlitch(deviceName, role + InputSuffix, type.ToString().ToLowerInvariant(), rawValue);
             return;
         }
 
@@ -302,6 +330,20 @@ public sealed class HwmonCollector : ISensorCollector
             Value: rawValue * scale,
             Name: ResolveName(devicePath, role, chip)));
     }
+
+    /// <summary>
+    /// Debug-once log for a negative non-temperature reading (glitch). Shared by the skipped
+    /// sensor paths and the current-channel exclusion from computed power (review M1: negative
+    /// rails/currents must not leak into the V × I computation either).
+    /// </summary>
+    private void LogNegativeGlitch(string deviceName, string file, string type, long rawValue) =>
+        _debugOnce.Log(
+            $"hwmon:negative:{deviceName}/{file}",
+            "hwmon: skipping '{Device}/{File}' — negative {Type} value ({Value}).",
+            deviceName,
+            file,
+            type,
+            rawValue);
 
     /// <summary>Display name: the chip's <c>&lt;role&gt;_label</c> when present, else "Chip role".</summary>
     private string ResolveName(string devicePath, string role, string chip)
@@ -341,12 +383,6 @@ public sealed class HwmonCollector : ISensorCollector
     /// <summary>"coretemp" → "Coretemp" (first letter only; the rest is kept as-is).</summary>
     private static string DisplayChip(string chip) =>
         chip.Length == 0 ? chip : string.Concat(char.ToUpperInvariant(chip[0]), chip[1..]);
-
-    /// <summary><c>hwmon0</c>, <c>hwmon12</c>, … — nothing else lives in the hwmon class.</summary>
-    private static bool IsHwmonDeviceName(string name) =>
-        name.Length > "hwmon".Length
-        && name.StartsWith("hwmon", StringComparison.Ordinal)
-        && name["hwmon".Length..].All(char.IsAsciiDigit);
 
     /// <summary>
     /// Classifies <c>temp1_input</c>/<c>fan2_input</c>/<c>in0_input</c>/<c>power1_input</c>/
@@ -393,5 +429,5 @@ public sealed class HwmonCollector : ISensorCollector
 
     private sealed record HwmonSensorDescriptor(string Role, ComponentGroup Component, SensorType Type, double Value, string Name);
 
-    private sealed record HwmonDevicePlan(string DeviceName, IReadOnlyList<HwmonSensorDescriptor> Sensors);
+    private sealed record HwmonDevicePlan(string DeviceName, IReadOnlyList<HwmonSensorDescriptor> Sensors, IReadOnlySet<ComponentGroup> Groups);
 }

@@ -35,6 +35,12 @@ namespace Cpt.Collectors.Linux;
 /// the collector simply returns zero sensors). The <c>collector.components.cpu</c> toggle is
 /// respected (config is read once at startup — no hot reload).
 /// </para>
+/// <para>
+/// <b>Thread safety:</b> <see cref="ReadAsync"/> assumes sequential callers — the host's single
+/// sampling loop drives all collectors (review n5). Per-cycle state lives in locals; the
+/// baseline dictionary is replaced wholesale each cycle and not locked (the fake collector
+/// locks only because its seeded RNG state is shared across reads).
+/// </para>
 /// </summary>
 public sealed class RaplCollector : ISensorCollector
 {

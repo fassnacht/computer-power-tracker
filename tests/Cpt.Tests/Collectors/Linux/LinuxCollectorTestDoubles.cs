@@ -46,17 +46,26 @@ internal sealed class CapturingLogger<TCategoryName> : ILogger<TCategoryName>
 
 /// <summary>
 /// Advanceable <see cref="TimeProvider"/> for the RAPL delta math: ticks are TimeSpan ticks
-/// (10^7 per second), so <see cref="Advance"/> maps directly onto the timestamp scale.
+/// (10^7 per second), so <see cref="Advance"/> maps directly onto the timestamp scale. The
+/// frequency is injectable so tests can simulate a broken provider (non-positive frequency —
+/// the rapl:bad-clock branch).
 /// </summary>
 internal sealed class FakeTimeProvider : TimeProvider
 {
+    private readonly long _frequency;
     private long _ticks;
+
+    /// <param name="frequency">
+    /// Ticks per second (default: real TimeSpan scale). Pass 0 or a negative value to exercise
+    /// the collector's bad-clock defense.
+    /// </param>
+    public FakeTimeProvider(long frequency = TimeSpan.TicksPerSecond) => _frequency = frequency;
 
     /// <inheritdoc />
     public override long GetTimestamp() => Volatile.Read(ref _ticks);
 
     /// <inheritdoc />
-    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+    public override long TimestampFrequency => _frequency;
 
     /// <inheritdoc />
     public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddTicks(Volatile.Read(ref _ticks));

@@ -30,13 +30,22 @@ namespace Cpt.Collectors.Linux;
 /// GPUs in <c>nvidia-smi</c> row order (which is stable PCI order) — hybrid AMD-iGPU +
 /// NVIDIA-dGPU machines therefore get <c>gpu-0.*</c>/<c>gpu-1.*</c> without collisions.
 /// The gpu collector owns the GPU key space exclusively: the hwmon collector skips
-/// amdgpu/nvidia-family chips for exactly this reason.
+/// amdgpu/nvidia-family chips for exactly this reason. Known overlap (accepted, review m2):
+/// with <c>fake_hardware: true</c> on a machine with real GPUs, the fake collector emits the
+/// same <c>gpu-0.core_power</c>/<c>gpu-0.memory_temperature</c> roles — the host then warns
+/// about duplicate keys. Demo mode + real hardware is an edge case; the roles deliberately
+/// mirror the fake collector's key space (renaming would break its tests for no real-world gain).
 /// </para>
 /// <para>
 /// <b>Resilience:</b> every read goes through <see cref="SysFsReader"/>/<see cref="IProcessRunner"/>
 /// (never throws); machines without any GPU source yield zero sensors with at most one Debug
 /// line per persistent condition per process — no warning spam. The
 /// <c>collector.components.gpu</c> toggle is respected (config is read once at startup).
+/// </para>
+/// <para>
+/// <b>Thread safety:</b> <see cref="ReadAsync"/> assumes sequential callers — the host's single
+/// sampling loop drives all collectors (review n5). All per-cycle state is method-local; only
+/// the debug-once logger's dedup set carries a lock.
 /// </para>
 /// </summary>
 public sealed class GpuCollector : ISensorCollector
@@ -182,7 +191,7 @@ public sealed class GpuCollector : ISensorCollector
         var devicePath = Path.Combine(cardPath, "device");
 
         var hwmonDirs = (_sysfs.ListDirectory(Path.Combine(devicePath, "hwmon")) ?? [])
-            .Where(IsHwmonDeviceName)
+            .Where(SysFsDeviceNames.IsHwmonDeviceName)
             .ToArray();
         if (hwmonDirs.Length > 1)
         {
@@ -202,8 +211,11 @@ public sealed class GpuCollector : ISensorCollector
             var hwmonPath = Path.Combine(devicePath, "hwmon", hwmonDirs[0]);
 
             // Power: averaged value preferred (power1_average), instantaneous as fallback.
-            powerWatts = ReadScaledValue(hwmonPath, "power1_average", 1.0 / 1_000_000.0)
-                          ?? ReadScaledValue(hwmonPath, "power1_input", 1.0 / 1_000_000.0);
+            // The average attempt stays silent on failure (logProblems: false) so a successful
+            // power1_input fallback does not produce a misleading "unreadable" line (review n4);
+            // if both fail, the instantaneous read logs the skip.
+            powerWatts = ReadScaledValue(hwmonPath, "power1_average", SysFsScales.Micro, logProblems: false)
+                          ?? ReadScaledValue(hwmonPath, "power1_input", SysFsScales.Micro);
 
             // Temperatures (semantic roles per amdgpu's documented channel numbering; unknown
             // channels fall back to temperature<N>) and fans (stem-based roles, RPM as-is).
@@ -211,7 +223,7 @@ public sealed class GpuCollector : ISensorCollector
             {
                 if (TryParseChannelFile(file, "temp", out var channel))
                 {
-                    var temperatureC = ReadScaledValue(hwmonPath, file, 1.0 / 1_000.0);
+                    var temperatureC = ReadScaledValue(hwmonPath, file, SysFsScales.Milli);
                     if (temperatureC is double value)
                     {
                         var (role, defaultName) = AmdTemperatureChannels.TryGetValue(channel, out var mapped)
@@ -234,7 +246,7 @@ public sealed class GpuCollector : ISensorCollector
         }
 
         // Ticket-literal fallback: some setups expose power1_average directly on the device.
-        powerWatts ??= ReadScaledValue(devicePath, "power1_average", 1.0 / 1_000_000.0);
+        powerWatts ??= ReadScaledValue(devicePath, "power1_average", SysFsScales.Micro);
         if (powerWatts is double power)
         {
             readings.Add(new GpuSensorReading("core_power", SensorType.Power, power, "GPU Core Power"));
@@ -298,29 +310,39 @@ public sealed class GpuCollector : ISensorCollector
 
     /// <summary>
     /// Reads a sysfs value and scales it; <c>null</c> (with a debug-once log) when missing,
-    /// unparseable or negative (GPU power/temperature/fan are never negative).
+    /// unparseable or negative (GPU power/temperature/fan are never negative). Set
+    /// <paramref name="logProblems"/> to <c>false</c> for fallback attempts whose failure is
+    /// not yet a problem (review n4 — e.g. power1_average when power1_input can still save it).
     /// </summary>
-    private double? ReadScaledValue(string directoryPath, string file, double scale)
+    private double? ReadScaledValue(string directoryPath, string file, double scale, bool logProblems = true)
     {
         var text = _sysfs.ReadFileText(Path.Combine(directoryPath, file));
         if (text is null
             || !long.TryParse(text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var raw))
         {
-            _debugOnce.Log(
-                $"gpu:unreadable:{directoryPath}/{file}",
-                "GPU: skipping '{File}' in '{Directory}' — value missing or not a number.",
-                file,
-                directoryPath);
+            if (logProblems)
+            {
+                _debugOnce.Log(
+                    $"gpu:unreadable:{directoryPath}/{file}",
+                    "GPU: skipping '{File}' in '{Directory}' — value missing or not a number.",
+                    file,
+                    directoryPath);
+            }
+
             return null;
         }
 
         if (raw < 0)
         {
-            _debugOnce.Log(
-                $"gpu:negative:{directoryPath}/{file}",
-                "GPU: skipping '{File}' in '{Directory}' — negative value.",
-                file,
-                directoryPath);
+            if (logProblems)
+            {
+                _debugOnce.Log(
+                    $"gpu:negative:{directoryPath}/{file}",
+                    "GPU: skipping '{File}' in '{Directory}' — negative value.",
+                    file,
+                    directoryPath);
+            }
+
             return null;
         }
 
@@ -337,12 +359,6 @@ public sealed class GpuCollector : ISensorCollector
         name.Length > "card".Length
         && name.StartsWith("card", StringComparison.Ordinal)
         && name["card".Length..].All(char.IsAsciiDigit);
-
-    /// <summary><c>hwmon0</c>, <c>hwmon12</c>, … — the amdgpu hwmon device under a card.</summary>
-    private static bool IsHwmonDeviceName(string name) =>
-        name.Length > "hwmon".Length
-        && name.StartsWith("hwmon", StringComparison.Ordinal)
-        && name["hwmon".Length..].All(char.IsAsciiDigit);
 
     /// <summary>Parses <c>temp1_input</c>/<c>fan2_input</c>-style names into prefix + channel number.</summary>
     private static bool TryParseChannelFile(string fileName, string prefix, out int channel)

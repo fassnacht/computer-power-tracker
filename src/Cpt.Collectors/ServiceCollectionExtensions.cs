@@ -63,6 +63,11 @@ public static class ServiceCollectionExtensions
             services.TryAddEnumerable(ServiceDescriptor.Singleton<ISensorCollector, RaplCollector>());
             services.TryAddEnumerable(ServiceDescriptor.Singleton<ISensorCollector, HwmonCollector>());
             services.TryAddEnumerable(ServiceDescriptor.Singleton<ISensorCollector, GpuCollector>());
+
+            // Known overlap (accepted, review m2): with fake_hardware: true on a machine with
+            // real GPUs, the fake collector and GpuCollector emit the same gpu-0.* roles — the
+            // host then warns about duplicate keys. Demo mode + real hardware is an edge case;
+            // the fake collector's key space is deliberately not renamed (see GpuCollector).
         }
 
         // TODO(ticket #11): register Windows collectors (LibreHardwareMonitor).

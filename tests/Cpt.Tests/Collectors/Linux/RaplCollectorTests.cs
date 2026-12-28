@@ -198,6 +198,59 @@ public class RaplCollectorTests
     }
 
     [Fact]
+    public async Task ReadAsync_NonPositiveClockFrequency_SkipsDeltas()
+    {
+        using var fixture = new SysFsFixture();
+        fixture.WriteFile("class/powercap/intel-rapl:0/energy_uj", "0");
+        var time = new FakeTimeProvider(frequency: 0); // broken provider: ticks/second must be > 0
+        var (collector, logger) = Create(fixture, time);
+
+        Assert.Empty(await collector.ReadAsync()); // baseline
+        time.Advance(TimeSpan.FromSeconds(10));
+        fixture.WriteFile("class/powercap/intel-rapl:0/energy_uj", "50000000");
+
+        // No valid delta interval computable: the cycle is skipped with a dedicated log line.
+        Assert.Empty(await collector.ReadAsync());
+        Assert.Contains(DebugEntries(logger), entry => entry.Message.Contains("non-positive tick frequency", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReadAsync_CounterAtOrAboveMaxRange_InvalidReading_SkipsCycle()
+    {
+        using var fixture = new SysFsFixture();
+        fixture.WriteFile("class/powercap/intel-rapl:0/energy_uj", "900"); // stale baseline above the range
+        fixture.WriteFile("class/powercap/intel-rapl:0/max_energy_range_uj", "500");
+        var time = new FakeTimeProvider();
+        var (collector, logger) = Create(fixture, time);
+
+        Assert.Empty(await collector.ReadAsync()); // baseline
+        time.Advance(TimeSpan.FromSeconds(10));
+        fixture.WriteFile("class/powercap/intel-rapl:0/energy_uj", "600"); // decreased, but still >= max range
+
+        // A decrease whose current value is at/above max_energy_range_uj cannot be a valid
+        // wrap → the reading is invalid, the cycle skipped (rapl:out-of-range branch).
+        Assert.Empty(await collector.ReadAsync());
+        Assert.Contains(DebugEntries(logger), entry => entry.Message.Contains("max_energy_range_uj", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReadAsync_ClockNotAdvancing_SkipsCycle_Silently()
+    {
+        using var fixture = new SysFsFixture();
+        fixture.WriteFile("class/powercap/intel-rapl:0/energy_uj", "0");
+        var time = new FakeTimeProvider(); // never advanced
+        var (collector, logger) = Create(fixture, time);
+
+        Assert.Empty(await collector.ReadAsync()); // baseline at t0
+        fixture.WriteFile("class/powercap/intel-rapl:0/energy_uj", "50000000");
+        var entriesAfterFirstCycle = DebugEntries(logger).Count;
+
+        // Same timestamp (clock did not advance): defensive skip — no sensor, no extra log.
+        Assert.Empty(await collector.ReadAsync());
+        Assert.Equal(entriesAfterFirstCycle, DebugEntries(logger).Count);
+    }
+
+    [Fact]
     public async Task ReadAsync_CanceledToken_Throws()
     {
         using var fixture = new SysFsFixture();
