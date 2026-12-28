@@ -69,7 +69,7 @@ See [config.example.yaml](config.example.yaml) for the full schema — MQTT auth
 curl -fsSL https://github.com/fassnacht/computer-power-tracker/releases/latest/download/install.sh | bash
 ```
 
-Downloads the latest release, verifies it against the release's `SHA256SUMS.txt`, and installs it into `/usr/local/bin` (or `~/.local/bin` if that is not writable).
+Downloads the latest release, verifies it against the release's `SHA256SUMS.txt`, and installs it into `/usr/local/bin`. If `/usr/local/bin` is not directly writable, the installer may ask for your sudo password to place the binary there; otherwise it falls back to `~/.local/bin`.
 
 - **Upgrade:** run the same command again — it replaces the existing binary in place.
 - **Pin a version:** append `-- --version v0.2.0` (or set `CPT_VERSION`):
@@ -85,11 +85,11 @@ curl -fsSL https://github.com/fassnacht/computer-power-tracker/releases/latest/d
 
 ### Manual download
 
-Every release also ships prebuilt binaries plus a `SHA256SUMS.txt`. Verify a download before running it:
+Every release also ships prebuilt binaries plus a `SHA256SUMS.txt` covering all of them. Verify just the asset you downloaded before running it (adjust the asset name to your platform):
 
 ```sh
-sha256sum -c SHA256SUMS.txt        # Linux
-shasum -a 256 -c SHA256SUMS.txt   # macOS/BSD
+grep computer-power-tracker-linux-x64 SHA256SUMS.txt | sha256sum -c -        # Linux
+grep computer-power-tracker-linux-x64 SHA256SUMS.txt | shasum -a 256 -c -   # macOS/BSD
 ```
 
 ## Building from source

@@ -13,8 +13,10 @@
 # Options:
 #   --version <tag>   Install a specific release tag, e.g. v0.2.0 (default: latest)
 #   --prefix <dir>    Install directory (default: /usr/local/bin if writable,
-#                     else ~/.local/bin; sudo is used for the move into
-#                     /usr/local/bin only when needed)
+#                     else ~/.local/bin; when /usr/local/bin is not directly
+#                     writable, sudo may be used — and prompted for — to
+#                     create the directory, move the binary into place, and
+#                     remove it on uninstall)
 #   --uninstall       Remove the installed binary (your config is never touched)
 #   -h, --help        Show this help and exit
 #
@@ -41,6 +43,10 @@ BIN_BASE="computer-power-tracker"
 work_dir=""
 staged_file=""
 sudo_cmd=""
+# Mode-600 file holding the bearer-token header (see the eager block below
+# and http_get). Created at startup when a token is set, removed by the
+# EXIT trap — the token never appears in argv.
+token_header_file=""
 
 err()  { printf 'install.sh: error: %s\n' "$*" >&2; }
 info() { printf 'install.sh: %s\n' "$*"; }
@@ -57,8 +63,25 @@ cleanup() {
       rm -f "$staged_file" >/dev/null 2>&1 || true
     fi
   fi
+  if [ -n "$token_header_file" ]; then
+    rm -f "$token_header_file" >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
+
+# Bearer-token handling (M1: keep the token out of argv — it would be
+# world-readable via ps / /proc/<pid>/cmdline). If a token is set, create the
+# mode-600 header file NOW, in the main shell: http_get calls that run inside
+# command substitutions would otherwise create it in a subshell, where the
+# variable (and thus the trap cleanup) would not reach the parent.
+active_token="${GITHUB_TOKEN:-}"
+[ -n "$active_token" ] || active_token="${GH_TOKEN:-}"
+if [ -n "$active_token" ]; then
+  token_header_file="$(mktemp "${TMPDIR:-/tmp}/cpt-auth-header.XXXXXX")" \
+    || die "could not create a temp file for the auth header"
+  chmod 600 "$token_header_file" || die "could not set mode 600 on the auth header temp file"
+  printf 'Authorization: Bearer %s' "$active_token" > "$token_header_file"
+fi
 
 usage() {
   cat <<'EOF'
@@ -108,11 +131,13 @@ while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
       [ "$#" -ge 2 ] || die "--version requires a tag argument, e.g. --version v0.2.0"
+      [ -n "$2" ] || die "--version requires a non-empty tag, e.g. --version v0.2.0"
       version_opt="$2"
       shift 2
       ;;
     --prefix)
       [ "$#" -ge 2 ] || die "--prefix requires a directory argument"
+      [ -n "$2" ] || die "--prefix requires a non-empty directory"
       prefix_opt="$2"
       shift 2
       ;;
@@ -134,25 +159,31 @@ done
 # ---------------------------------------------------------------------------
 # HTTP fetch: curl preferred, wget as fallback. Optional bearer token via
 # GITHUB_TOKEN / GH_TOKEN (only needed for private repos / API rate limits).
+#
+# Token handling: the token is NEVER passed as a command-line argument (it
+# would be world-readable via ps / /proc/<pid>/cmdline). It goes into a
+# mode-600 temp file that curl reads via `-H @file` (needs curl >= 7.55);
+# the file is removed by the EXIT trap. wget is NOT used for authenticated
+# requests: it resends custom headers across redirects (which could leak the
+# token to the CDN host) and has no netrc support — so with a token set and
+# no curl available, we fail with a clear error instead.
 # Usage: http_get <url> <destination> [accept_header]   ("-" = stdout)
 # ---------------------------------------------------------------------------
 http_get() {
   url="$1"
   dest="$2"
   accept="${3:-}"
-  token="${GITHUB_TOKEN:-}"
-  [ -n "$token" ] || token="${GH_TOKEN:-}"
 
   # Build header options (bash 3.2-safe: empty arrays expand to nothing).
+  # The auth header (if any) lives in the mode-600 file created at startup —
+  # never as a command-line argument.
   curl_hdr=()
-  wget_hdr=()
-  if [ -n "$token" ]; then
-    curl_hdr+=(-H "Authorization: Bearer $token")
-    wget_hdr+=("--header=Authorization: Bearer $token")
+  if [ -n "$active_token" ]; then
+    curl_hdr+=(-H "@$token_header_file")
   fi
   if [ -n "$accept" ]; then
+    # Not sensitive — safe as a plain argument.
     curl_hdr+=(-H "Accept: $accept")
-    wget_hdr+=("--header=Accept: $accept")
   fi
 
   if command -v curl >/dev/null 2>&1; then
@@ -162,10 +193,13 @@ http_get() {
       curl -fsSL ${curl_hdr[@]+"${curl_hdr[@]}"} -o "$dest" "$url"
     fi
   elif command -v wget >/dev/null 2>&1; then
+    if [ -n "$active_token" ]; then
+      die "GITHUB_TOKEN/GH_TOKEN is set but only wget is available — wget cannot send the token safely (it resends custom headers across redirects, which could leak it to the CDN host, and it has no netrc support). Install curl, or unset the token to download anonymously."
+    fi
     if [ "$dest" = "-" ]; then
-      wget -q -O - ${wget_hdr[@]+"${wget_hdr[@]}"} "$url"
+      wget -q -O - "$url"
     else
-      wget -q -O "$dest" ${wget_hdr[@]+"${wget_hdr[@]}"} "$url"
+      wget -q -O "$dest" "$url"
     fi
   else
     die "neither curl nor wget is available — install one of them and re-run"
@@ -184,10 +218,8 @@ tag_json_cache=""
 download_asset() {
   asset="$1"
   dest="$2"
-  token="${GITHUB_TOKEN:-}"
-  [ -n "$token" ] || token="${GH_TOKEN:-}"
 
-  if [ -z "$token" ]; then
+  if [ -z "$active_token" ]; then
     url="${DOWNLOAD_BASE}/${tag}/${asset}"
     info "downloading $url"
     http_get "$url" "$dest" || die "failed to download $url
@@ -201,15 +233,19 @@ download_asset() {
       || die "could not fetch release info for '$tag' from the GitHub API — does release '$tag' exist? (see ${RELEASES_PAGE})"
   fi
 
-  # Resolve the numeric asset id for $asset ("id" precedes "name" per asset
-  # object in the API's pretty-printed JSON; no jq dependency).
-  asset_id="$(printf '%s\n' "$tag_json_cache" | awk -v name="$asset" '
-    match($0, /"id"[[:space:]]*:[[:space:]]*[0-9]+/) {
-      s = substr($0, RSTART, RLENGTH)
-      gsub(/[^0-9]/, "", s)
-      last = s
+  # Resolve the numeric asset id for $asset. GitHub's API pretty-prints the
+  # JSON (one field per line, "id" before "name" within each asset object),
+  # but commas/braces are normalized to newlines first so the parser also
+  # copes with compact JSON. No jq dependency.
+  asset_id="$(printf '%s\n' "$tag_json_cache" | tr ',{' '\n\n' | awk -v name="$asset" '
+    /"id"[[:space:]]*:[[:space:]]*[0-9]+/ {
+      match($0, /[0-9]+/)
+      last = substr($0, RSTART, RLENGTH)
+      next
     }
-    index($0, "\"name\": \"" name "\"") { print last; exit }
+    index($0, "\"name\": \"" name "\"") || index($0, "\"name\":\"" name "\"") {
+      if (last != "") { print last; exit }
+    }
   ')"
   [ -n "$asset_id" ] || die "asset '$asset' not found in release '$tag' (see ${RELEASES_PAGE})"
 
@@ -279,7 +315,9 @@ run_uninstall() {
   fi
 
   target=""
-  for d in "${dirs[@]}"; do
+  # The + idiom keeps the loop safe under bash 3.2 + set -u even if dirs
+  # were ever empty.
+  for d in ${dirs[@]+"${dirs[@]}"}; do
     if [ -e "$d/$bin_name" ] || [ -L "$d/$bin_name" ]; then
       target="$d/$bin_name"
       break
@@ -317,16 +355,18 @@ if [ -z "$tag" ]; then
 fi
 if [ -z "$tag" ]; then
   info "resolving latest release from ${LATEST_API} ..."
-  json="$(http_get "$LATEST_API" -)" || die "could not query the latest release from ${LATEST_API} — check your network / GitHub status"
+  json="$(http_get "$LATEST_API" -)" || die "could not query the latest release from ${LATEST_API} — check your network / GitHub status
+  → for private repositories set GITHUB_TOKEN (or GH_TOKEN)"
   # Parse "tag_name": "vX.Y.Z" without jq.
   tag="$(printf '%s\n' "$json" | awk -F'"' '/"tag_name"[[:space:]]*:/ { print $4; exit }')"
   [ -n "$tag" ] || die "could not parse tag_name from the latest-release API response"
   info "latest release: $tag"
 fi
 
-# Basic sanity: the tag ends up inside a URL path.
+# Basic sanity: the tag ends up inside a URL path. (Empty tags are rejected
+# at parse time or by the resolution steps above.)
 case "$tag" in
-  ""|-*|*/*|*" "*|*$'\t'*)
+  -*|*/*|*" "*|*$'\t'*)
     die "invalid version tag: '$tag' (expected e.g. v0.2.0)"
     ;;
 esac
@@ -350,6 +390,9 @@ verify_checksum() {
     *[!0-9a-fA-F]*) die "malformed checksum entry for '$base' in ${SUMS_ASSET}" ;;
   esac
   [ "${#expected}" -eq 64 ] || die "malformed checksum entry for '$base' in ${SUMS_ASSET} (expected 64 hex chars)"
+  # sha256sum prints lowercase — normalize so an uppercase-hex sums file
+  # still compares correctly.
+  expected="$(printf '%s' "$expected" | tr 'A-F' 'a-f')"
 
   if command -v sha256sum >/dev/null 2>&1; then
     actual="$(sha256sum "$bin_path" | awk '{print $1}')" || die "sha256sum failed on $bin_path"
@@ -370,8 +413,8 @@ verify_checksum() {
 
 # ---------------------------------------------------------------------------
 # Install directory resolution:
-#   --prefix > CPT_INSTALL_DIR > /usr/local/bin (writable, else sudo for the
-#   move only) > ~/.local/bin (with a PATH hint).
+#   --prefix > CPT_INSTALL_DIR > /usr/local/bin (writable, else sudo for
+#   mkdir/move) > ~/.local/bin (with a PATH hint).
 # ---------------------------------------------------------------------------
 install_dir=""
 resolve_install_dir() {
@@ -436,15 +479,20 @@ verify_checksum "$work_bin" "$work_sums"
 resolve_install_dir
 
 final="$install_dir/$bin_name"
-staged_file="$install_dir/.${bin_name}.tmp.$$"
 
 # Stage next to the final location, then mv into place: the rename is atomic
 # on the same filesystem, and re-running simply replaces the old binary.
+# mktemp creates the staged file exclusively with an unpredictable name —
+# a pre-planted symlink in the directory cannot be written through.
 if [ -n "$sudo_cmd" ]; then
+  staged_file="$($sudo_cmd mktemp "$install_dir/.${bin_name}.tmp.XXXXXX")" \
+    || die "could not create a staging file in $install_dir via sudo"
   $sudo_cmd cp "$work_bin" "$staged_file" || die "could not stage $staged_file via sudo"
   $sudo_cmd chmod 755 "$staged_file" || die "could not chmod $staged_file"
   $sudo_cmd mv -f "$staged_file" "$final" || die "could not move the binary into $final"
 else
+  staged_file="$(mktemp "$install_dir/.${bin_name}.tmp.XXXXXX")" \
+    || die "could not create a staging file in $install_dir"
   cp "$work_bin" "$staged_file" || die "could not stage $staged_file"
   chmod 755 "$staged_file" || die "could not chmod $staged_file"
   mv -f "$staged_file" "$final" || die "could not move the binary into $final"

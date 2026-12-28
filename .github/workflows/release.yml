@@ -94,6 +94,8 @@ jobs:
       - name: Download all artifacts
         uses: actions/download-artifact@v4
         with:
+          # The cpt-* pattern intentionally also matches the cpt-checksums
+          # artifact — that is how SHA256SUMS.txt reaches assets/.
           pattern: cpt-*
           path: assets
           merge-multiple: true
