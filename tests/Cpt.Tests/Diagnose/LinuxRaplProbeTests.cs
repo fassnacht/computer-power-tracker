@@ -148,6 +148,7 @@ public class LinuxRaplProbeTests
         Assert.Single(section.Sources);
         Assert.Equal(DiagnoseSourceStatus.PresentNotReadable, section.Sources[0].Status);
         Assert.Contains("energy_uj", section.Sources[0].Detail);
+        Assert.Contains("not a permissions issue", section.Sources[0].Detail); // N1: the detail carries the full truth (no read attempted)
     }
 
     [Fact]

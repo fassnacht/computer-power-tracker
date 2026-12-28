@@ -170,7 +170,7 @@ public sealed class LinuxRaplProbe : IDiagnoseProbe
             sources.Add(new DiagnoseSource(
                 entryName,
                 DiagnoseSourceStatus.PresentNotReadable,
-                $"no '{EnergyCounterFile}' counter file — the zone exposes no energy counter and is not collectible.",
+                $"no '{EnergyCounterFile}' counter file exposed — nothing to read (no read attempted; not a permissions issue — real powercap zones always expose the counter).",
                 []));
         }
 

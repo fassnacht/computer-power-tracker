@@ -47,6 +47,15 @@ internal sealed class FakeBatteryStatusProbe(BatteryStatus status) : IBatterySta
     }
 }
 
+/// <summary>Canned <see cref="IDiagnoseProbe"/> result (runner assembly tests).</summary>
+internal sealed class StubProbe(string title, DiagnoseSection section) : IDiagnoseProbe
+{
+    public string SectionTitle => title;
+
+    public Task<DiagnoseSection> ProbeAsync(CancellationToken cancellationToken = default) =>
+        Task.FromResult(section);
+}
+
 /// <summary>
 /// A probe that throws — the runner must degrade it into a report section instead of
 /// crashing the one-shot diagnosis (belt-and-braces guard; probes are defensive by contract).
