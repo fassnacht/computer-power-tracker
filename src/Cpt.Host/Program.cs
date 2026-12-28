@@ -12,9 +12,10 @@ using Serilog;
 // Ticket #1: the configuration system (YAML config from the home folder with overrides and
 // validation). Ticket #2: sensor collector registration (fake-hardware mode) and the
 // --list-sensors CLI flag. Ticket #14: the sampling loop (SamplingWorker) writes merged
-// sensor readings to stdout via Serilog every collector.interval_seconds. Ticket #4: the
-// MQTT publishing layer (AddMqttPublishing) receives each cycle's readings when mqtt.host
-// is configured; disabled configs get a no-op publisher (no broker contact).
+// sensor readings to stdout via Serilog every collector.interval_seconds. Ticket #4/#33: the
+// MQTT publishing layer (AddMqttPublishing) receives each cycle's readings when mqtt.enabled
+// is true (default) and mqtt.host is set; disabled configs get a no-op publisher (no broker
+// contact).
 
 var cli = CliParser.Parse(args);
 
@@ -79,10 +80,10 @@ builder.Services.AddSerilog(LoggingSetup.CreateLogger(config.Options.Logging), d
 // collectors land with tickets #3/#11). Collectors register as ISensorCollector.
 builder.Services.AddSensorCollectors(config.Options.Collector);
 
-// Ticket #4: MQTT publishing layer. Publishing activates when mqtt.host is set (see
-// AddMqttPublishing); disabled configs register a no-op publisher, so stdout-only/
-// fake-hardware runs never contact a broker. The SamplingWorker below enqueues each
-// cycle's readings to the registered ISensorPublisher.
+// Ticket #4/#33: MQTT publishing layer. Publishing activates when mqtt.enabled is true
+// (default) and mqtt.host is set (see AddMqttPublishing); disabled configs register a
+// no-op publisher, so stdout-only/fake-hardware runs never contact a broker. The
+// SamplingWorker below enqueues each cycle's readings to the registered ISensorPublisher.
 builder.Services.AddMqttPublishing(config.Options.Mqtt);
 
 // Ticket #14: the sampling loop runs for normal invocations. --list-sensors is a one-shot
@@ -150,7 +151,7 @@ if (cli.ListSensorsRequested)
 }
 
 // Ticket #14: normal run — keep the process alive and let the SamplingWorker log sensor
-// readings to stdout (and, when mqtt.host is configured, publish them via the MQTT
+// readings to stdout (and, when publishing is enabled, publish them via the MQTT
 // publisher registered above). Ctrl+C / SIGTERM triggers the generic host's graceful
 // shutdown (Serilog flushed on dispose, exit code 0; the MQTT publisher announces
 // 'offline' and disconnects cleanly before the host exits).

@@ -40,9 +40,10 @@ namespace Cpt.Mqtt;
 /// <b>Security:</b> credentials (<c>mqtt.user</c>/<c>mqtt.password</c>) are only handed to
 /// the MQTT client options — they are never logged, and no log template renders the options
 /// object or a connection string. TLS broker validation uses the OS trust store by default;
-/// <c>mqtt.ca_certificate</c> (ticket #33) pins an additional CA certificate (PEM file) for
-/// self-signed / private-CA brokers — fail fast at startup when the file is missing,
-/// unreadable or invalid.
+/// <c>mqtt.ca_certificate</c> (ticket #33) sets an explicit CA trust anchor (PEM file) for
+/// self-signed / private-CA brokers — it REPLACES OS validation for the connection (the
+/// file's certificate becomes the sole trust anchor) — and startup fails fast when the file
+/// is missing, unreadable or invalid.
 /// </para>
 /// <para>
 /// <b>Client id (ticket #33):</b> an empty <c>mqtt.client_id</c> derives a per-device
@@ -580,12 +581,14 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
 
         if (options.Tls)
         {
-            // MQTTnet 5's WithTrustChain feeds the default certificate-validation
-            // handler — verified end-to-end against MQTTnet 5.2.0.1603: a self-signed
-            // broker certificate is accepted when present in the trust chain, rejected
-            // by OS-default validation otherwise. The trust chain lives with the client
-            // options for the publisher's whole lifetime (every reconnect re-handshakes
-            // with it), so the certificate is deliberately not disposed here.
+            // MQTTnet 5 consumes WithTrustChain as a CustomRootTrust chain policy — it
+            // REPLACES OS trust validation (the file's certificate becomes the connection's
+            // sole trust anchor; a leaf-only file breaks chain building except for
+            // self-signed certs). Verified end-to-end against MQTTnet 5.2.0.1603: a
+            // self-signed broker certificate is accepted when present in the trust chain,
+            // rejected by OS-default validation otherwise. The trust chain lives with the
+            // client options for the publisher's whole lifetime (every reconnect
+            // re-handshakes with it), so the certificate is deliberately not disposed here.
             builder = builder.WithTlsOptions(tls =>
             {
                 tls.UseTls(true);

@@ -4,7 +4,8 @@ namespace Cpt.Mqtt;
 
 /// <summary>
 /// No-op <see cref="ISensorPublisher"/> registered when MQTT publishing is disabled
-/// (<c>mqtt.host</c> unset — see <see cref="ServiceCollectionExtensions.AddMqttPublishing"/>).
+/// (<c>mqtt.enabled: false</c> — or, direct-API only, an empty host; see
+/// <see cref="ServiceCollectionExtensions.AddMqttPublishing"/>).
 /// Stdout-only/fake-hardware runs then keep working with NO broker: no connection attempts,
 /// no error logs, and <see cref="Enqueue"/> simply discards the readings.
 /// </summary>
