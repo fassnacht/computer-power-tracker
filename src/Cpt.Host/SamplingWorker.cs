@@ -1,0 +1,178 @@
+using System.Globalization;
+using Cpt.Collectors;
+using Cpt.Core.Configuration;
+using Cpt.Core.Sensors;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace Cpt.Host;
+
+/// <summary>
+/// The sampling loop (ticket #14): every <c>collector.interval_seconds</c> it reads all
+/// registered <see cref="ISensorCollector"/>s (via <see cref="SensorSampler"/>) and writes the
+/// merged sensor set to stdout through the Serilog console sink.
+/// <para>
+/// <b>Output design:</b> each cycle logs exactly one <b>Information</b> event — a short cycle
+/// summary followed by the aligned sensor table (reusing <see cref="SensorTableFormatter"/>,
+/// the same shape as <c>--list-sensors</c>). When the configured minimum level allows
+/// <c>debug</c>, every sensor is additionally logged as an individual <b>Debug</b> event
+/// (key, value, unit, component, name) for detailed inspection. Warnings — failed collectors
+/// and duplicate sensor keys — are emitted independently of the cycle level. The minimum
+/// level itself comes from <c>logging.level</c> (see <see cref="LoggingSetup"/>).
+/// </para>
+/// <para>
+/// <b>Interval:</b> the first cycle runs immediately at startup, then every
+/// <c>collector.interval_seconds</c> (config-validated ≥ 1 s). The interval is read once when
+/// the worker is constructed; changing it takes effect on restart (no hot reload).
+/// </para>
+/// <para>
+/// <b>Shutdown:</b> Ctrl+C / SIGTERM cancels the host lifetime token; the periodic wait and
+/// any in-flight collector read observe it promptly, the loop exits and the host flushes
+/// Serilog on dispose (exit code 0). An in-progress cycle is abandoned rather than finished
+/// when shutdown lands mid-read — reads receive the stopping token so nothing hangs.
+/// </para>
+/// </summary>
+public sealed class SamplingWorker : BackgroundService
+{
+    private readonly IReadOnlyList<ISensorCollector> _collectors;
+    private readonly TimeSpan _samplingPeriod;
+    private readonly ILogger<SamplingWorker> _logger;
+    private int _cycles;
+
+    /// <summary>
+    /// DI constructor: the sampling period comes from <c>collector.interval_seconds</c>
+    /// (read once — no hot reload; a restart applies changes).
+    /// </summary>
+    public SamplingWorker(
+        IEnumerable<ISensorCollector> collectors,
+        IOptions<AppOptions> options,
+        ILogger<SamplingWorker> logger)
+        : this(collectors, GetSamplingPeriod(options), logger)
+    {
+    }
+
+    /// <summary>
+    /// Test seam: explicit sampling period instead of the configured one (tests run with
+    /// sub-second periods; config validation keeps production intervals ≥ 1 s).
+    /// </summary>
+    internal SamplingWorker(
+        IEnumerable<ISensorCollector> collectors,
+        TimeSpan samplingPeriod,
+        ILogger<SamplingWorker> logger)
+    {
+        ArgumentNullException.ThrowIfNull(collectors);
+        ArgumentNullException.ThrowIfNull(logger);
+        if (samplingPeriod <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(samplingPeriod), samplingPeriod, "The sampling period must be positive.");
+        }
+
+        _collectors = collectors.ToList();
+        _samplingPeriod = samplingPeriod;
+        _logger = logger;
+    }
+
+    /// <inheritdoc />
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        if (_collectors.Count == 0)
+        {
+            // No platform collectors exist yet (tickets #3/#11) and fake hardware is off:
+            // warn once at startup, then idle gracefully instead of spamming every cycle.
+            _logger.LogWarning(
+                "No hardware collectors are registered for this platform — nothing will be collected. " +
+                "Enable 'collector.fake_hardware: true' to run with simulated sensors.");
+
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected on shutdown.
+            }
+
+            return;
+        }
+
+        using var timer = new PeriodicTimer(_samplingPeriod);
+        try
+        {
+            do
+            {
+                await RunCycleAsync(stoppingToken).ConfigureAwait(false);
+            }
+            while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
+        }
+        catch (OperationCanceledException)
+        {
+            // Ctrl+C / SIGTERM: the host lifetime handles the signal, we just stop looping.
+            // Serilog is flushed when the host disposes the logger (exit code 0).
+        }
+    }
+
+    /// <summary>
+    /// Runs one sampling cycle: read + merge (failures and duplicate keys warned), then log
+    /// the cycle table at Information and per-sensor detail at Debug.
+    /// </summary>
+    private async Task RunCycleAsync(CancellationToken cancellationToken)
+    {
+        var cycle = ++_cycles;
+        var outcome = await SensorSampler.SampleOnceAsync(_collectors, cancellationToken).ConfigureAwait(false);
+
+        foreach (var failure in outcome.FailedCollectors)
+        {
+            // Same wording as the --list-sensors failure warning; repeated every cycle while
+            // the collector keeps failing (no dedup/backoff in ticket #14 scope).
+            _logger.LogWarning(
+                "Collector '{Name}' failed to read sensors: {Message}",
+                failure.Name,
+                failure.Message);
+        }
+
+        if (outcome.DuplicateKeys.Count > 0)
+        {
+            // Same guard as --list-sensors: duplicate keys would later produce duplicate MQTT
+            // topics and Home Assistant entities.
+            // TODO(ticket #4): the MQTT publishing path must apply this same duplicate-key
+            // check before publishing (carried over from the --list-sensors TODO, ticket #2).
+            _logger.LogWarning(
+                "Duplicate sensor keys across collectors: {Keys}",
+                string.Join(", ", outcome.DuplicateKeys));
+        }
+
+        if (outcome.Sensors.Count == 0)
+        {
+            _logger.LogInformation("Cycle {Cycle}: no sensors reported.", cycle);
+            return;
+        }
+
+        // One event per cycle: summary line + the aligned table (the sink renders the
+        // embedded newlines literally, so continuation lines follow without a prefix).
+        _logger.LogInformation(
+            "Cycle {Cycle}: {Count} sensor(s):\n{Table}",
+            cycle,
+            outcome.Sensors.Count,
+            SensorTableFormatter.Format(outcome.Sensors));
+
+        foreach (var sensor in outcome.Sensors)
+        {
+            // Per-sensor detail, only visible when logging.level allows debug. Values are
+            // pre-formatted like the table (2 decimals, invariant culture) for readability.
+            _logger.LogDebug(
+                "{Key} = {Value} {Unit} ({Component}) — {Name}",
+                sensor.Key,
+                sensor.Value.ToString("0.##", CultureInfo.InvariantCulture),
+                sensor.Unit,
+                sensor.Component.ToKey(),
+                sensor.Name);
+        }
+    }
+
+    private static TimeSpan GetSamplingPeriod(IOptions<AppOptions> options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return TimeSpan.FromSeconds(options.Value.Collector.IntervalSeconds);
+    }
+}

@@ -4,13 +4,15 @@ using Cpt.Core.Sensors;
 using Cpt.Host;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Serilog;
 
 // Computer Power Tracker - console host.
 //
 // Ticket #1: the configuration system (YAML config from the home folder with overrides and
 // validation). Ticket #2: sensor collector registration (fake-hardware mode) and the
-// --list-sensors CLI flag. MQTT publishing and the sampling loop are separate tickets;
-// nothing consumes the options beyond collector registration yet.
+// --list-sensors CLI flag. Ticket #14: the sampling loop (SamplingWorker) writes merged
+// sensor readings to stdout via Serilog every collector.interval_seconds; MQTT publishing
+// lands with ticket #4.
 
 var cli = CliParser.Parse(args);
 
@@ -65,9 +67,22 @@ builder.Services.AddSingleton(config);
 builder.Services.AddOptions<AppOptions>()
     .Configure(options => options.CopyFrom(config.Options));
 
+// Ticket #14: route all Microsoft.Extensions.Logging output through Serilog (single console
+// sink on stdout; minimum level from logging.level, already validated above). AddSerilog
+// disposes the logger with the host, so the sink is flushed on shutdown.
+builder.Services.AddSerilog(LoggingSetup.CreateLogger(config.Options.Logging));
+
 // Ticket #2: pick collectors from the config (fake-hardware mode for now; platform
 // collectors land with tickets #3/#11). Collectors register as ISensorCollector.
 builder.Services.AddSensorCollectors(config.Options.Collector);
+
+// Ticket #14: the sampling loop runs for normal invocations. --list-sensors is a one-shot
+// dump and must not start the worker (the host is still built below so the listing can
+// resolve the registered collectors from DI).
+if (!cli.ListSensorsRequested)
+{
+    builder.Services.AddHostedService<SamplingWorker>();
+}
 
 using var host = builder.Build();
 
@@ -107,20 +122,14 @@ if (cli.ListSensorsRequested)
 
     // Collectors own disjoint key spaces (see ISensorCollector docs); duplicates mean two
     // collectors claim the same sensor, which would later produce duplicate MQTT topics
-    // and Home Assistant entities. Warn loudly but keep listing.
-    var duplicateKeys = sensors
-        .GroupBy(sensor => sensor.Key, StringComparer.Ordinal)
-        .Where(group => group.Count() > 1)
-        .Select(group => group.Key)
-        .OrderBy(key => key, StringComparer.Ordinal)
-        .ToList();
+    // and Home Assistant entities. Warn loudly but keep listing. The sampling loop applies
+    // the identical guard (SensorSampler.FindDuplicateKeys); ticket #4 must carry it over
+    // to the MQTT publishing path.
+    var duplicateKeys = SensorSampler.FindDuplicateKeys(sensors);
     if (duplicateKeys.Count > 0)
     {
         Console.Error.WriteLine($"computer-power-tracker: warning: duplicate sensor keys across collectors: {string.Join(", ", duplicateKeys)}");
     }
-
-    // TODO(ticket #14): the sampling loop must apply the same duplicate-key check before
-    // publishing to MQTT.
 
     // Stable output order regardless of collector registration order.
     sensors.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
@@ -128,8 +137,8 @@ if (cli.ListSensorsRequested)
     return 0;
 }
 
-// TODO(ticket #3+): register the MQTT publisher and the sampling loop as IHostedService
-// instances and switch to `await host.RunAsync();` to keep the process alive. For now the
-// config system and --list-sensors are the only wired features, so the host is built
-// (proving the DI + Options wiring) and the app exits cleanly.
+// Ticket #14: normal run — keep the process alive and let the SamplingWorker log sensor
+// readings to stdout. Ctrl+C / SIGTERM triggers the generic host's graceful shutdown
+// (Serilog flushed on dispose, exit code 0). MQTT publishing arrives with ticket #4.
+await host.RunAsync();
 return 0;
