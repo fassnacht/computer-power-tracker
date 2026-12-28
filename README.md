@@ -69,7 +69,7 @@ See [config.example.yaml](config.example.yaml) for the full schema — MQTT auth
 curl -fsSL https://github.com/fassnacht/computer-power-tracker/releases/latest/download/install.sh | bash
 ```
 
-Downloads the latest release, verifies it against the release's `SHA256SUMS.txt`, and installs it into `/usr/local/bin`. If `/usr/local/bin` is not directly writable, the installer may ask for your sudo password to place the binary there; otherwise it falls back to `~/.local/bin`.
+Downloads the latest release — no GitHub account or token required — verifies it against the release's `SHA256SUMS.txt`, and installs it into `/usr/local/bin`. If `/usr/local/bin` is not directly writable, the installer may ask for your sudo password to place the binary there; otherwise it falls back to `~/.local/bin`.
 
 - **Upgrade:** run the same command again — it replaces the existing binary in place.
 - **Pin a version:** append `-- --version v0.2.0` (or set `CPT_VERSION`):
@@ -82,6 +82,8 @@ curl -fsSL https://github.com/fassnacht/computer-power-tracker/releases/latest/d
 ```
 
 **Supported platforms:** `linux-x64` and `linux-arm64` (the installer above). Windows x64 works via manual download from the [Releases](https://github.com/fassnacht/computer-power-tracker/releases) page; macOS support is planned.
+
+Installing from a private fork or mirror? Set `GITHUB_TOKEN` (or `GH_TOKEN`) in the environment and the installer authenticates through the GitHub API (curl-based downloads only).
 
 ### Manual download
 
