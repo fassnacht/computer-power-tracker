@@ -35,9 +35,62 @@ A lightweight, portable telemetry collector that reads hardware sensor data from
 
 ## Configuration
 
-Config lives in `~/.config/computer-power-tracker/config.yaml` (identical on all OSes; on Windows: `%USERPROFILE%\.config\...`). A default file is written on first run. Override the location with `--config <path>` or the `CPT_CONFIG_PATH` environment variable.
+The config file lives at:
 
-See [config.example.yaml](config.example.yaml) for all options.
+- **Linux / macOS:** `~/.config/computer-power-tracker/config.yaml`
+- **Windows:** `%USERPROFILE%\.config\computer-power-tracker\config.yaml`
+
+A default config file is written on first run if none exists. To use a different file, pass `--config <path>` or set the `CPT_CONFIG_PATH` environment variable — precedence: `--config` > `CPT_CONFIG_PATH` > default location.
+
+Minimal working example:
+
+```yaml
+mqtt:
+  host: localhost
+  port: 1883
+
+collector:
+  interval_seconds: 10      # how often to sample the sensors
+  fake_hardware: true       # demo mode: deterministic fake sensors, no hardware access
+  components:
+    gpu: { enabled: false } # coarse on/off per component group (cpu, memory, storage, …)
+
+logging:
+  level: information
+```
+
+See [config.example.yaml](config.example.yaml) for the full schema — MQTT auth/TLS, Home Assistant discovery, per-sensor filtering & calibration, and the power-estimation loss model.
+
+## Install
+
+### Linux — one-liner installer
+
+```sh
+curl -fsSL https://github.com/fassnacht/computer-power-tracker/releases/latest/download/install.sh | bash
+```
+
+Downloads the latest release, verifies it against the release's `SHA256SUMS.txt`, and installs it into `/usr/local/bin` (or `~/.local/bin` if that is not writable).
+
+- **Upgrade:** run the same command again — it replaces the existing binary in place.
+- **Pin a version:** append `-- --version v0.2.0` (or set `CPT_VERSION`):
+  `curl -fsSL https://github.com/fassnacht/computer-power-tracker/releases/latest/download/install.sh | bash -s -- --version v0.2.0`
+- **Custom install directory:** `--prefix <dir>` (or set `CPT_INSTALL_DIR`).
+- **Uninstall** (removes the binary only — your configuration is never touched):
+
+```sh
+curl -fsSL https://github.com/fassnacht/computer-power-tracker/releases/latest/download/install.sh | bash -s -- --uninstall
+```
+
+**Supported platforms:** `linux-x64` and `linux-arm64` (the installer above). Windows x64 works via manual download from the [Releases](https://github.com/fassnacht/computer-power-tracker/releases) page; macOS support is planned.
+
+### Manual download
+
+Every release also ships prebuilt binaries plus a `SHA256SUMS.txt`. Verify a download before running it:
+
+```sh
+sha256sum -c SHA256SUMS.txt        # Linux
+shasum -a 256 -c SHA256SUMS.txt   # macOS/BSD
+```
 
 ## Building from source
 
