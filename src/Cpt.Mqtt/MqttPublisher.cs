@@ -591,11 +591,11 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
             // REPLACES OS trust validation (the file's certificate becomes the connection's
             // sole trust anchor; a leaf-only file breaks chain building except for
             // self-signed certs). That policy drives the TLS stack's own validation on
-            // Unix — but NOT reliably on Windows: Schannel's handshake-time chain engine
-            // does not consult custom trust stores (a standalone X509Chain.Build with the
-            // same policy succeeds where the handshake reports PartialChain /
-            // CERT_E_CHAINING — observed deterministically on .NET 10/windows CI, ticket
-            // #33; see also learn.microsoft.com Q&A 6104834). So when an anchor IS
+            // Unix — but NOT on affected Windows builds: there is a tracked runtime
+            // defect where the handshake-time chain engine ignores custom trust stores
+            // (a standalone X509Chain.Build with the same policy succeeds where the
+            // handshake reports PartialChain / CERT_E_CHAINING — dotnet/runtime#139479,
+            // open, with a minimal repro attached; ticket #33). So when an anchor IS
             // configured, a custom validation handler re-decides trust in managed code
             // against that anchor (ValidateTlsAgainstCaAnchor) — platform-uniform
             // semantics: "the peer certificate must chain to the configured CA". Without

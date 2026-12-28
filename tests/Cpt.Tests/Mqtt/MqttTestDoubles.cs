@@ -57,6 +57,8 @@ internal static class MqttTestInfrastructure
     /// (SAN) — ticket #33 TLS tests: the embedded broker presents it, the client trusts it
     /// via <c>mqtt.ca_certificate</c>. ECDSA keeps key generation in the millisecond range
     /// so the suite stays fast; the certificate is only used for loopback handshakes.
+    /// The key is PFX-materialized (see below) so the certificate also works as a
+    /// Schannel SERVER certificate on Windows.
     /// </summary>
     public static X509Certificate2 CreateSelfSignedLoopbackCertificate()
     {
@@ -67,9 +69,23 @@ internal static class MqttTestInfrastructure
         san.AddDnsName("localhost");
         san.AddIpAddress(IPAddress.Loopback);
         request.CertificateExtensions.Add(san.Build());
-        return request.CreateSelfSigned(
+        var certificate = request.CreateSelfSigned(
             DateTimeOffset.UtcNow.AddDays(-1),
             DateTimeOffset.UtcNow.AddDays(30));
+
+        // Schannel (Windows) cannot use the EPHEMERAL private key CertificateRequest
+        // produces: a server-side handshake fails credential acquisition with
+        // 0x8009030E ("No credentials are available in the security package") and drops
+        // the connection mid-handshake — observed on windows CI as the client seeing an
+        // EOF before any certificate validation ran (dotnet/runtime#23749, open;
+        // documented under "Handshake failed with ephemeral keys" in the SslStream
+        // troubleshooting guide; the same stack as MQTTnet issue #1140). The PFX
+        // round-trip materializes the key in a form Schannel accepts. It preserves the
+        // certificate bytes exactly (RawData and PEM verified identical), so the
+        // chain-validation consumers of this certificate are unaffected.
+        var pfx = certificate.Export(X509ContentType.Pfx);
+        certificate.Dispose();
+        return X509CertificateLoader.LoadPkcs12(pfx, null);
     }
 
     /// <summary>
