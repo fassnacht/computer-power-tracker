@@ -14,61 +14,75 @@ permissions:
   contents: read
 
 jobs:
-  smoke:
-    name: Smoke (${{ matrix.rid }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - rid: win-x64
-            os: windows-latest
-            asset: computer-power-tracker-win-x64.exe
-          - rid: linux-x64
-            os: ubuntu-latest
-            asset: computer-power-tracker-linux-x64
-          - rid: osx-arm64
-            os: macos-latest
-            asset: computer-power-tracker-osx-arm64
+  resolve-matrix:
+    name: Resolve smoke matrix from release assets
+    runs-on: ubuntu-latest
+    outputs:
+      legs: ${{ steps.legs.outputs.legs }}
     steps:
       # A release may legitimately lack a platform asset (e.g. the hosted macOS runner
       # capacity incident — actions/runner#4833 — evicts queued macos-latest jobs, so a
-      # release can ship without the osx binary; see the release notes). Skip such legs
-      # instead of failing the whole smoke run; the notice annotation records the skip.
-      - name: Check asset presence
-        id: asset
-        shell: bash
+      # release can ship without the osx binary; see the v0.2.0 release notes). Queue a
+      # smoke leg ONLY for platforms whose asset is actually published: an absent asset
+      # must not turn the run red, and — crucially — must not queue a runner that would
+      # then be evicted while waiting (the in-job check of #39 could never run in that
+      # case, because the job itself is cancelled before any step executes).
+      - name: Build leg list
+        id: legs
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx "${{ matrix.asset }}"; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::Asset '${{ matrix.asset }}' is not published for $TAG — skipping this platform's smoke test (see the release notes; e.g. the hosted macOS runner capacity incident, actions/runner#4833)."
+          set -euo pipefail
+          assets=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          legs="[]"
+          add_leg() {
+            local rid="$1" os="$2" asset="$3"
+            if printf '%s\n' "$assets" | grep -qxF "$asset"; then
+              legs=$(printf '%s' "$legs" | jq -c --arg rid "$rid" --arg os "$os" --arg asset "$asset" \
+                '. + [{rid: $rid, os: $os, asset: $asset}]')
+            else
+              echo "::notice::Asset '$asset' ($rid) is not published for $TAG — no smoke leg for this platform (see the release notes; e.g. the hosted macOS runner capacity incident, actions/runner#4833)."
+            fi
+          }
+          add_leg win-x64 windows-latest computer-power-tracker-win-x64.exe
+          add_leg linux-x64 ubuntu-latest computer-power-tracker-linux-x64
+          add_leg osx-arm64 macos-latest computer-power-tracker-osx-arm64
+          if [ "$legs" = "[]" ]; then
+            echo "::notice::No published release assets found for $TAG — the smoke run has no legs to execute."
           fi
+          echo "legs=$legs" >> "$GITHUB_OUTPUT"
+          echo "Matrix legs: $legs"
 
+  smoke:
+    name: Smoke (${{ matrix.rid }})
+    needs: resolve-matrix
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.resolve-matrix.outputs.legs) }}
+    steps:
       - name: Download release asset (unix)
-        if: runner.os != 'Windows' && steps.asset.outputs.present == 'true'
+        if: runner.os != 'Windows'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "${{ matrix.asset }}" --dir .
 
       - name: Download release asset (windows)
-        if: runner.os == 'Windows' && steps.asset.outputs.present == 'true'
+        if: runner.os == 'Windows'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: gh release download "$env:TAG" --repo "$env:GITHUB_REPOSITORY" --pattern "${{ matrix.asset }}" --dir .
 
       - name: Make executable (unix)
-        if: runner.os != 'Windows' && steps.asset.outputs.present == 'true'
+        if: runner.os != 'Windows'
         run: chmod +x "${{ matrix.asset }}"
 
       - name: Write fake-hardware config (unix)
-        if: runner.os != 'Windows' && steps.asset.outputs.present == 'true'
+        if: runner.os != 'Windows'
         run: |
           mkdir -p cfg
           cat > cfg/config.yaml <<'YAML'
@@ -80,7 +94,7 @@ jobs:
           YAML
 
       - name: Write fake-hardware config (windows)
-        if: runner.os == 'Windows' && steps.asset.outputs.present == 'true'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path cfg | Out-Null
@@ -93,7 +107,7 @@ jobs:
           '@ | Set-Content -Path cfg/config.yaml -Encoding utf8
 
       - name: Run binary, assert output & graceful shutdown (unix)
-        if: runner.os != 'Windows' && steps.asset.outputs.present == 'true'
+        if: runner.os != 'Windows'
         run: |
           set -euo pipefail
           RID='${{ matrix.rid }}'
@@ -115,7 +129,7 @@ jobs:
           echo "SMOKE OK ($RID): cycles logged, sensor keys present, graceful shutdown (exit 0)"
 
       - name: Run binary, assert output (windows)
-        if: runner.os == 'Windows' && steps.asset.outputs.present == 'true'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
