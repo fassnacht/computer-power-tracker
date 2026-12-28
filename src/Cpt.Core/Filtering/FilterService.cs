@@ -16,13 +16,6 @@ namespace Cpt.Core.Filtering;
 /// ABSOLUTE: a disabled group's sensors never reach the later stages, and no override
 /// can resurrect them. Mirrors the collectors' level-1 semantics (groups missing from
 /// the config are enabled).</description></item>
-/// <item><description><b>Sensor-type allow-list</b> (<c>sensor_filters.types</c>) —
-/// maintainer decision (ticket #6 follow-up): the product is power telemetry, so the
-/// DEFAULT is Power-only (temperature/fan/voltage are opt-in). An explicit empty list
-/// means NO type filtering (consistent with the empty include/exclude lists); invalid
-/// names warn + are ignored, and an all-invalid list falls back to the default.
-/// PROVISIONAL like the pattern stage: an explicit <c>enabled: true</c> override
-/// re-admits a type-excluded sensor (but never resurrects a toggle drop).</description></item>
 /// <item><description><b>Include/exclude glob patterns</b> (<c>sensor_filters.
 /// include/exclude</c>) — matched against the sensor KEY (<see cref="SensorGlob"/> for
 /// the dialect). INCLUDE BEATS EXCLUDE on a dual match; a non-empty include list acts
@@ -30,7 +23,7 @@ namespace Cpt.Core.Filtering;
 /// exclude match).</description></item>
 /// <item><description><b>Per-sensor overrides</b> (<c>sensor_filters.overrides</c>,
 /// keyed by the full normalized sensor key): <c>enabled: false</c> drops the sensor,
-/// <c>enabled: true</c> forces it on — overriding the type/pattern result (but never
+/// <c>enabled: true</c> forces it on — overriding the pattern result (but never
 /// a toggle drop) and exempting it from dedup suppression (explicit user intent
 /// beats a default rule); <c>name</c>/<c>topic_key</c>/<c>multiplier</c> transform
 /// the output sensor.</description></item>
@@ -39,6 +32,14 @@ namespace Cpt.Core.Filtering;
 /// preferred over a motherboard sensor measuring CPU power). The published set is the
 /// deduped set — Phase 5's estimation consumes exactly this.</description></item>
 /// </list>
+/// <para>
+/// <b>Stage history (ticket #45, power-only cut):</b> a second stage — a sensor-type
+/// allow-list (<c>sensor_filters.types</c>, ticket #6) — sat between the toggles and
+/// the patterns. With <see cref="SensorType"/> reduced to a single value (Power) it can
+/// no longer exclude anything, so the stage is removed; a stale <c>types:</c> config
+/// key gets the loader's "unknown configuration key ... (ignored)" warning and is
+/// dropped (inert, never fatal).
+/// </para>
 /// After the stages: resolved topic-key collision detection (two survivors resolving
 /// to the same MQTT topic key via overrides would duplicate states/entities — the whole
 /// collision group is dropped with a warning; duplicates of the same RAW key are a
@@ -85,10 +86,9 @@ public static class FilterService
         var diagnostics = new List<FilterDiagnostic>();
         SensorFilterOptions? filters = options.SensorFilters;
 
-        // Allow-list + pattern normalization (once per call): the type allow-list
-        // (stage 2) and the trimmed glob patterns (stage 3); empty/whitespace-only
-        // patterns are malformed config — warn + ignore, never fatal.
-        var allowedTypes = NormalizeTypeAllowList(filters?.Types, diagnostics);
+        // Pattern normalization (once per call): the trimmed glob patterns (stage 2);
+        // empty/whitespace-only patterns are malformed config — warn + ignore, never
+        // fatal.
         var includePatterns = NormalizePatterns(filters?.Include, "include", diagnostics);
         var excludePatterns = NormalizePatterns(filters?.Exclude, "exclude", diagnostics);
 
@@ -101,7 +101,7 @@ public static class FilterService
             ReportUnknownOverrideKeys(overrides, rawSensors, diagnostics);
         }
 
-        // Stages 1-4: toggles → types → patterns → overrides. The survivors keep their
+        // Stages 1-3: toggles → globs → overrides. The survivors keep their
         // RAW keys (dedup rules and the collision check key off raw identity / resolved
         // topic keys respectively); resolved name/topic_key/value travel as a separate
         // resolution folded into the output by the final projection.
@@ -116,34 +116,29 @@ public static class FilterService
                 continue;
             }
 
-            // Stage 2 — sensor-type allow-list (maintainer decision: power-only
-            // default). The verdict is PROVISIONAL: an explicit `enabled: true`
-            // override re-admits a type-excluded sensor in stage 4 — the same
-            // provisional-verdict mechanism as the pattern stage (toggles stay
-            // absolute).
-            var passesTypes = PassesTypeFilter(sensor.Type, allowedTypes);
-
-            // Stage 3 — include/exclude globs (include beats exclude; non-empty include
+            // Stage 2 — include/exclude globs (include beats exclude; non-empty include
             // is a whitelist). The verdict is provisional: an explicit `enabled: true`
-            // override flips it in stage 4.
+            // override flips it in stage 3 (toggles stay absolute). Ticket #45: the
+            // pre-cut sensor-type allow-list stage (old stage 2) is gone — every sensor
+            // is power, an allow-list can no longer exclude anything.
             var passesPatterns = PassesPatterns(sensor.Key, includePatterns, excludePatterns);
 
-            // Stage 4 — per-sensor overrides.
+            // Stage 3 — per-sensor overrides.
             var sensorOverride = overrides?.GetValueOrDefault(sensor.Key);
             if (sensorOverride?.Enabled == false)
             {
                 continue; // `enabled: false` drops the sensor
             }
 
-            if ((!passesTypes || !passesPatterns) && sensorOverride?.Enabled != true)
+            if (!passesPatterns && sensorOverride?.Enabled != true)
             {
-                continue; // a stage-2/3 drop stands (no explicit force-on)
+                continue; // a stage-2 drop stands (no explicit force-on)
             }
 
             if (sensorOverride?.Enabled == true)
             {
-                // Force-on: re-admits from the type/pattern stages AND exempts the
-                // sensor from dedup suppression (stage 5) — explicit user intent.
+                // Force-on: re-admits from the pattern stage AND exempts the
+                // sensor from dedup suppression (stage 4) — explicit user intent.
                 explicitlyEnabledKeys.Add(sensor.Key);
             }
 
@@ -151,7 +146,7 @@ public static class FilterService
             survivors.Add(new Survivor(sensor, resolution));
         }
 
-        // Stage 5 — default dedup rules (suppress lower-priority duplicates from the
+        // Stage 4 — default dedup rules (suppress lower-priority duplicates from the
         // output set; explicit `enabled: true` exempts).
         var survivorSensors = survivors.Select(survivor => survivor.Sensor).ToArray();
         var dedupedKeys = SensorDedupRules.Apply(survivorSensors, explicitlyEnabledKeys, diagnostics)
@@ -236,96 +231,6 @@ public static class FilterService
     }
 
     /// <summary>
-    /// The default type allow-list (maintainer decision, ticket #6 follow-up): the
-    /// product is power telemetry (the Phase 5 estimation consumes the power set), so
-    /// a config that does not set <c>types</c> publishes Power-type sensors only.
-    /// </summary>
-    private static readonly SensorType[] DefaultAllowedTypes = [SensorType.Power];
-
-    /// <summary>The valid <c>types</c> names for the warning messages (enum names, in enum order).</summary>
-    private static readonly string ValidTypeNames =
-        string.Join(", ", Enum.GetValues<SensorType>().Select(type => type.ToString()));
-
-    /// <summary>
-    /// Resolves the stage-2 type allow-list from the config (see
-    /// <see cref="SensorFilterOptions.Types"/> for the semantics): absent/null → the
-    /// default posture (Power only); an explicit empty list → unrestricted (all types
-    /// pass — consistent with the empty include/exclude lists); names are matched
-    /// case-insensitively against <see cref="SensorType"/>; invalid names warn + are
-    /// ignored — and a list that configures names but validates to NONE falls back to
-    /// the default posture (a typo'd list must never silently become unrestricted —
-    /// the dangerous direction for a power-only product).
-    /// </summary>
-    private static IReadOnlyList<SensorType> NormalizeTypeAllowList(List<string>? configured, List<FilterDiagnostic> diagnostics)
-    {
-        if (configured is null)
-        {
-            return DefaultAllowedTypes; // key absent/null: the default posture
-        }
-
-        if (configured.Count == 0)
-        {
-            return []; // explicit empty list: no type filtering (all types pass)
-        }
-
-        var allowed = new List<SensorType>(configured.Count);
-        foreach (var name in configured)
-        {
-            if (TryParseSensorType(name, out var type))
-            {
-                allowed.Add(type);
-            }
-            else
-            {
-                diagnostics.Add(new FilterDiagnostic(
-                    FilterDiagnosticLevel.Warning,
-                    "filter:types-invalid-name:" + name?.Trim(),
-                    $"collector.sensor_filters.types contains an unrecognized type name '{name}' — ignored " +
-                    $"(valid names: {ValidTypeNames}; case-insensitive)."));
-            }
-        }
-
-        // Every configured name invalid: fall back to the default posture — the
-        // warnings above already surfaced the typos, and an allow-list that
-        // configured something must not turn into "publish everything".
-        return allowed.Count == 0 ? DefaultAllowedTypes : allowed;
-    }
-
-    /// <summary>
-    /// Parses one <c>types</c> entry: trimmed, matched case-insensitively against the
-    /// <see cref="SensorType"/> enum names. Numeric strings are NOT accepted — a name
-    /// list is the documented contract (and "1" would be a YAML ambiguity).
-    /// </summary>
-    private static bool TryParseSensorType(string? name, out SensorType type)
-    {
-        type = default;
-        if (name is null)
-        {
-            return false;
-        }
-
-        var trimmed = name.Trim();
-        foreach (var candidate in Enum.GetValues<SensorType>())
-        {
-            if (string.Equals(candidate.ToString(), trimmed, StringComparison.OrdinalIgnoreCase))
-            {
-                type = candidate;
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// Stage 2: the type verdict for one sensor — an empty allow-list is unrestricted
-    /// (all types pass; the explicit-empty-list semantics), any non-empty allow-list is
-    /// a membership test.
-    /// </summary>
-    private static bool PassesTypeFilter(SensorType type, IReadOnlyList<SensorType> allowedTypes) =>
-        allowedTypes.Count == 0 || allowedTypes.Contains(type);
-
-    /// <summary>
     /// Trims the configured patterns; empty/whitespace-only entries are reported
     /// (warn + ignore — never fatal) and skipped.
     /// </summary>
@@ -357,7 +262,7 @@ public static class FilterService
     }
 
     /// <summary>
-    /// Stage 3: the include/exclude verdict for one key — include beats exclude on a
+    /// Stage 2: the include/exclude verdict for one key — include beats exclude on a
     /// dual match (checked first); a non-empty include list is a whitelist (no include
     /// match → dropped even without an exclude match); an empty include list means
     /// "no whitelist" (exclude-only filtering).
@@ -485,7 +390,7 @@ public static class FilterService
         c is >= 'a' and <= 'z' or >= '0' and <= '9' or '_';
 
     /// <summary>
-    /// Stage 4 value resolution: name/topic_key/multiplier overrides, each validated
+    /// Stage 3 value resolution: name/topic_key/multiplier overrides, each validated
     /// against its grammar — an invalid value is a Warning diagnostic + fallback to the
     /// raw value (R1's first isolation layer: a blank resolved name/topic_key can never
     /// reach the discovery publisher from here). The multiplier must be finite and
@@ -638,7 +543,8 @@ public static class FilterService
     /// <summary>Whether <paramref name="value"/> contains any control character (see <see cref="IsControlCharacter"/>).</summary>
     private static bool ContainsControlCharacter(string value) => value.Any(IsControlCharacter);
 
-    /// <summary>One stage-3 survivor: the raw sensor + its resolved overrides.</summary>
+    /// <summary>One survivor of the per-sensor stages (toggles → globs → overrides):
+    /// the raw sensor + its resolved overrides.</summary>
     /// <param name="Sensor">The raw input sensor (raw key intact — dedup keys off it).</param>
     /// <param name="Resolution">The resolved overrides (folded in by the projection).</param>
     private sealed record Survivor(HardwareSensor Sensor, OverrideResolution Resolution);

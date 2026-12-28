@@ -41,18 +41,16 @@ namespace Cpt.Core.Filtering;
 /// <item><description><b>GPU power</b>: the gpu collector owns the GPU key space; the
 /// hwmon collector skips GPU-owned chips (amdgpu/nvidia/nouveau/radeon — the ticket #3
 /// split), so no second source exists on Linux; LHM (Windows) reports GPU power once.</description></item>
-/// <item><description><b>Storage power/temperature</b>: nvme chips map exclusively to
+/// <item><description><b>Storage power</b>: nvme chips map exclusively to
 /// the <c>storage</c> group, and the hwmon collector already prefers a direct
 /// <c>powerN_input</c> over a computed V×I for the same channel internally — no
 /// cross-source duplicate reaches the filter.</description></item>
-/// <item><description><b>Temperatures</b>: the chip→group mapping (coretemp/k10temp →
-/// <c>cpu</c>, nvme → <c>storage</c>, Super I/O/ACPI → <c>motherboard</c>) plus the
-/// platform split (Linux hwmon vs Windows LHM) keep sources disjoint; distinct chips
-/// measure distinct physical locations — duplicates would be false positives.</description></item>
-/// <item><description><b>Fans and voltages</b>: the cross-component <c>fans</c>/<c>voltages</c>
-/// groups aggregate DIFFERENT physical fans/rails from different chips (the same fan
-/// never appears under two chips) — no duplicates.</description></item>
 /// </list>
+/// <b>Domains removed by ticket #45 (power-only cut):</b> the pre-cut table also
+/// examined temperatures (chip→group mapping keeps sources disjoint) and fans/voltages
+/// (the cross-component groups aggregate DIFFERENT physical fans/rails from different
+/// chips) — both quantities are no longer collected, so their analyses are gone with
+/// them.
 /// New domains join this table as new collectors land (Phase 7/macOS): a rule is added
 /// only when two sources demonstrably measure the same quantity.
 /// </para>
@@ -68,13 +66,14 @@ internal static class SensorDedupRules
     private static readonly string[] CpuPowerNameMarkers = ["cpu", "core", "package"];
 
     /// <summary>
-    /// Applies the default rules to the stage-3 survivor set and returns the output set
-    /// (input order preserved). Pure: the inputs are not mutated, suppressions are
-    /// reported as <see cref="FilterDiagnosticLevel.Debug"/> diagnostics (expected
-    /// behavior, not a problem — the host logs them at Debug, once per run).
+    /// Applies the default rules to the survivor set (toggles/globs/overrides already
+    /// applied) and returns the output set (input order preserved). Pure: the inputs
+    /// are not mutated, suppressions are reported as <see cref="FilterDiagnosticLevel.Debug"/>
+    /// diagnostics (expected behavior, not a problem — the host logs them at Debug, once
+    /// per run).
     /// </summary>
     /// <param name="sensors">The sensors surviving toggles/patterns/overrides (raw keys
-    /// intact — the rules key off component/type/name, never off resolved topic keys).</param>
+    /// intact — the rules key off component/name, never off resolved topic keys).</param>
     /// <param name="explicitlyEnabledKeys">Keys carrying an explicit
     /// <c>enabled: true</c> override — exempt from suppression (user intent wins).</param>
     /// <param name="diagnostics">The pipeline diagnostic list (appended to).</param>
@@ -88,10 +87,12 @@ internal static class SensorDedupRules
         ArgumentNullException.ThrowIfNull(diagnostics);
 
         // Rule D1 — CPU power: the preferred source set (RAPL/LHM/fake package power).
+        // Ticket #45: the pre-cut `sensor.Type == SensorType.Power` guard is gone —
+        // every collected sensor is power, the check was vacuous.
         HardwareSensor? preferredCpuPower = null;
         foreach (var sensor in sensors)
         {
-            if (sensor.Component == ComponentGroup.Cpu && sensor.Type == SensorType.Power)
+            if (sensor.Component == ComponentGroup.Cpu)
             {
                 preferredCpuPower = sensor;
                 break;
@@ -129,15 +130,17 @@ internal static class SensorDedupRules
     }
 
     /// <summary>
-    /// Rule D1 candidate test: a motherboard power channel whose display name marks it
+    /// Rule D1 candidate test: a motherboard channel whose display name marks it
     /// as CPU power (see <see cref="CpuPowerNameMarkers"/>). Only
-    /// <see cref="ComponentGroup.Motherboard"/> <see cref="SensorType.Power"/> sensors
-    /// qualify — a fan or voltage named "CPU …" is a different quantity and never a
-    /// CPU-power duplicate.
+    /// <see cref="ComponentGroup.Motherboard"/> channels qualify — the cpu group's own
+    /// sensors ARE the preferred source, never the suppressed duplicate. Ticket #45:
+    /// the pre-cut <c>sensor.Type == SensorType.Power</c> guard (which kept a fan or
+    /// voltage named "CPU …" out of the rule) is gone with the non-power quantities —
+    /// every sensor is power now.
     /// </summary>
     private static bool IsCpuPowerMotherboardChannel(HardwareSensor sensor)
     {
-        if (sensor.Component != ComponentGroup.Motherboard || sensor.Type != SensorType.Power)
+        if (sensor.Component != ComponentGroup.Motherboard)
         {
             return false;
         }

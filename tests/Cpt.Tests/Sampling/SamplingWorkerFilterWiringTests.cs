@@ -183,33 +183,6 @@ public class SamplingWorkerFilterWiringTests
     }
 
     [Fact]
-    public async Task ExecuteAsync_InvalidTypeName_WarnsExactlyOncePerRun()
-    {
-        // The types axis: an invalid type name degrades to a Warning (never fatal) —
-        // and the once-per-condition-key logging policy covers it like every other
-        // filter diagnostic (the condition recurs every cycle). Ticket #45: the axis
-        // survives until the cut's follow-up commit removes it; "watts" is invalid
-        // either way, and every collected sensor is power now.
-        var collector = new StubSensorCollector("stub", CpuPower, StoragePower);
-        var logger = new CapturingLogger();
-        var options = new CollectorOptions();
-        options.SensorFilters.Types.Add("watts"); // not a SensorType name
-        var worker = new SamplingWorker([collector], TimeSpan.FromMilliseconds(30), logger, collectorOptions: options);
-
-        await worker.StartAsync(CancellationToken.None);
-        await SamplingTestDoubles.WaitUntilAsync(() => collector.ReadCount >= 3, because: "several cycles must run");
-        await worker.StopAsync(CancellationToken.None);
-
-        Assert.True(collector.ReadCount >= 3, $"expected at least 3 cycles, got {collector.ReadCount}");
-        var warnings = logger.Entries
-            .Where(e => e.Level == LogLevel.Warning && e.Message.Contains("watts", StringComparison.Ordinal))
-            .ToList();
-        Assert.Single(warnings); // once per RUN, not once per cycle
-        // The valid entry still works: both power sensors pass.
-        Assert.Contains(logger.Entries, e => e.Level == LogLevel.Information && e.Message.Contains("cpu-0.package_power0", StringComparison.Ordinal));
-    }
-
-    [Fact]
     public async Task ExecuteAsync_DefaultConfig_PublishesEveryCollectedSensor()
     {
         // Ticket #45 (power-only cut) through the worker: the collectors emit POWER

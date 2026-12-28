@@ -91,7 +91,6 @@ public class AppConfigLoaderTests : IDisposable
         Assert.Empty(options.Collector.SensorFilters.Exclude);
         Assert.Empty(options.Collector.SensorFilters.Include);
         Assert.Empty(options.Collector.SensorFilters.Overrides);
-        Assert.Equal(SensorFilterOptions.DefaultTypeNames, options.Collector.SensorFilters.Types); // power-only default
 
         Assert.True(options.Estimation.Enabled);
         Assert.Equal(0.9, options.Estimation.VrmEfficiency);
@@ -302,6 +301,7 @@ public class AppConfigLoaderTests : IDisposable
               sensor_filters:
                 exclude: ["x"]
                 exlude: typo
+                types: [power]
             """);
 
         var result = new AppConfigLoader().Load(new AppConfigLoaderOptions { CliConfigPath = file });
@@ -314,28 +314,9 @@ public class AppConfigLoaderTests : IDisposable
         Assert.Contains(result.Warnings, warning => warning.Contains("levelm"));
         Assert.Contains(result.Warnings, warning => warning.Contains("bogus_section"));
         Assert.Contains(result.Warnings, warning => warning.Contains("exlude"));
-    }
-
-    [Fact]
-    public void Load_SensorFilterTypes_BindsTheListAndNormalizesAbsentOrNullToTheDefault()
-    {
-        // The types axis (maintainer decision, ticket #6 follow-up): the loader binds the
-        // list VERBATIM (case-insensitive parsing is the pipeline's job — an invalid name
-        // degrades to a warning there, never fatal here) and normalizes an absent key or
-        // an explicit null to the power-only default. An explicit empty list survives as
-        // the documented "no type filtering" value.
-        string LoadTypes(string sensorFiltersYaml)
-        {
-            var file = Path.Combine(_temp.RootPath, "types-" + Guid.NewGuid().ToString("N") + ".yaml");
-            File.WriteAllText(file, "collector:\n" + sensorFiltersYaml.TrimEnd() + "\n");
-            var result = new AppConfigLoader().Load(new AppConfigLoaderOptions { CliConfigPath = file });
-            return string.Join(",", result.Options.Collector.SensorFilters.Types);
-        }
-
-        Assert.Equal("power", LoadTypes("  sensor_filters:\n    exclude: [\"x\"]")); // key absent → default posture
-        Assert.Equal("power", LoadTypes("  sensor_filters:\n    types:"));           // explicit null → default posture
-        Assert.Equal("", LoadTypes("  sensor_filters:\n    types: []"));             // explicit empty → unrestricted
-        Assert.Equal("power,temperature", LoadTypes("  sensor_filters:\n    types: [power, temperature]")); // verbatim
+        // Ticket #45: the pre-cut `types:` key is inert — the established unknown-key
+        // warning path drops it (never fatal), like every stale config key.
+        Assert.Contains(result.Warnings, warning => warning.Contains("collector.sensor_filters.types"));
     }
 
     [Fact]
@@ -368,7 +349,6 @@ public class AppConfigLoaderTests : IDisposable
         Assert.True(options.Collector.Components["gpu"].Enabled);
         Assert.Equal(["cpu-*.tmp*"], options.Collector.SensorFilters.Exclude);
         Assert.Empty(options.Collector.SensorFilters.Include);
-        Assert.Equal(SensorFilterOptions.DefaultTypeNames, options.Collector.SensorFilters.Types); // key absent → default posture
 
         var overrideEntry = Assert.Single(options.Collector.SensorFilters.Overrides);
         Assert.Equal("cpu-0.package_power0", overrideEntry.Key);

@@ -36,7 +36,7 @@ public sealed class AppConfigLoader
         ["logging"] = ["level"],
     };
 
-    internal static readonly string[] KnownSensorFilterKeys = ["exclude", "include", "overrides", "types"];
+    internal static readonly string[] KnownSensorFilterKeys = ["exclude", "include", "overrides"];
 
     /// <summary>
     /// Loads, normalizes and validates the configuration.
@@ -265,11 +265,10 @@ public sealed class AppConfigLoader
         var filters = collector.SensorFilters ??= new SensorFilterOptions();
         filters.Exclude ??= [];
         filters.Include ??= [];
-        // `types:` present but null (empty YAML value) → the default posture
-        // (power only). An explicit empty list survives as-is (the documented
-        // "no type filtering" semantics); an absent key keeps the POCO
-        // initializer (SensorFilterOptions.DefaultTypeNames).
-        filters.Types ??= new List<string>(SensorFilterOptions.DefaultTypeNames);
+        // Ticket #45 (power-only cut): the `types` axis is gone — every collected sensor
+        // is power. A config that still carries `types:` gets the loader's existing
+        // "unknown configuration key 'collector.sensor_filters.types' (ignored)" warning
+        // and is dropped — the stale key is inert, never fatal.
         if (filters.Overrides is null)
         {
             filters.Overrides = new Dictionary<string, SensorOverrideOptions>();

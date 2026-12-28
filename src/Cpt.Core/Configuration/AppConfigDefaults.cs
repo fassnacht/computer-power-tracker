@@ -73,10 +73,10 @@ public static class AppConfigDefaults
             storage:     { enabled: true }
 
           # Level 2: per-sensor filtering. Pipeline order: component toggles (above) →
-          # sensor-type allow-list → include/exclude patterns → per-sensor overrides →
-          # default dedup rules. Each stage narrows the set; an `enabled: true` override
-          # re-admits a sensor dropped by the type or pattern stage (component toggles
-          # stay absolute — a disabled group stays off).
+          # include/exclude patterns → per-sensor overrides → default dedup rules.
+          # Each stage narrows the set; an `enabled: true` override re-admits a sensor
+          # dropped by the pattern stage (component toggles stay absolute — a disabled
+          # group stays off).
           #
           # Patterns are globs matched against the sensor KEY (e.g. "cpu-0.package_power0"):
           # '*' matches any run of characters, '?' matches exactly one character
@@ -84,22 +84,16 @@ public static class AppConfigDefaults
           # BEATS EXCLUDE when both match; a non-empty include list acts as a whitelist
           # (sensors matching no include pattern are dropped). Empty/whitespace patterns
           # are ignored with a warning.
+          # (Ticket #45: the pre-cut `types:` allow-list key is gone — every collected
+          # sensor is power; a stale `types:` key is ignored with a warning.)
           sensor_filters:
-            # Sensor types to publish (case-insensitive enum names: power, temperature,
-            # fan, voltage). DEFAULT (key absent): [power] — the product is power
-            # telemetry (Phase 5's estimation consumes the power set), so
-            # temperature/fan/voltage sensors are opt-in. An explicit empty list means
-            # NO type filtering (all types pass — consistent with the empty
-            # include/exclude lists); a list containing only invalid names falls back
-            # to the default (invalid names are warned about).
-            types: [power]
             # Exclude patterns (glob)
             exclude: []
             # Include patterns (glob) — takes precedence over exclude when both match
             include: []
             # Per-sensor overrides, keyed by the full normalized sensor key
             # "<component>-<index>.<role>" (e.g. "cpu-0.package_power0"). All fields are
-            # optional: `enabled` overrides the type/pattern result (but never a component
+            # optional: `enabled` overrides the pattern result (but never a component
             # toggle — a disabled group stays off); `topic_key` replaces the sensor key in
             # the MQTT topic layout and must be a single valid topic level (no '/', '+'
             # or '#'); `name` sets the display name (e.g. in Home Assistant — any
