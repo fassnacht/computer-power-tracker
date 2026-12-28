@@ -1,6 +1,7 @@
 ﻿using Cpt.Collectors;
 using Cpt.Core.Configuration;
 using Cpt.Core.Sensors;
+using Cpt.HomeAssistant;
 using Cpt.Host;
 using Cpt.Mqtt;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,7 +16,9 @@ using Serilog;
 // sensor readings to stdout via Serilog every collector.interval_seconds. Ticket #4/#33: the
 // MQTT publishing layer (AddMqttPublishing) receives each cycle's readings when mqtt.enabled
 // is true (default) and mqtt.host is set; disabled configs get a no-op publisher (no broker
-// contact).
+// contact). Ticket #5: the Home Assistant discovery layer (AddHomeAssistantDiscovery) keeps
+// retained discovery configs for every published sensor and re-publishes them on every
+// (re)connect — always-on when publishing is enabled, no separate flag.
 
 var cli = CliParser.Parse(args);
 
@@ -85,6 +88,15 @@ builder.Services.AddSensorCollectors(config.Options.Collector);
 // no-op publisher, so stdout-only/fake-hardware runs never contact a broker. The
 // SamplingWorker below enqueues each cycle's readings to the registered ISensorPublisher.
 builder.Services.AddMqttPublishing(config.Options.Mqtt);
+
+// Ticket #5: Home Assistant MQTT discovery — retained discovery configs for every
+// published sensor, re-published on every (re)connect. Always-on when publishing is
+// enabled (mqtt.enabled, default true — no separate flag); disabled configs register
+// nothing. Must follow AddMqttPublishing (discovery rides the publisher's connection
+// seams) and precede the SamplingWorker registration below: hosted services stop in
+// REVERSE registration order, so sampling stops enqueuing before discovery and the
+// publisher wind down.
+builder.Services.AddHomeAssistantDiscovery(config.Options);
 
 // Ticket #14: the sampling loop runs for normal invocations. --list-sensors is a one-shot
 // dump and must not start the worker (the host is still built below so the listing can

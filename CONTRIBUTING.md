@@ -22,12 +22,13 @@ Thanks for your interest in contributing!
 
 ```
 src/
-  Cpt.Core/        domain models, aggregation, estimation
-  Cpt.Collectors/  platform hardware collectors (Linux, Windows, fake)
-  Cpt.Mqtt/        MQTT publishing + Home Assistant discovery
-  Cpt.Host/        console host: DI, config, worker loop
+  Cpt.Core/           domain models, aggregation, estimation
+  Cpt.Collectors/     platform hardware collectors (Linux, Windows, fake)
+  Cpt.Mqtt/           MQTT publishing (broker connection, states, availability/LWT)
+  Cpt.HomeAssistant/  Home Assistant MQTT discovery (rides the Cpt.Mqtt connection seams)
+  Cpt.Host/           console host: DI, config, worker loop
 tests/
-  Cpt.Tests/       xUnit unit & integration tests
+  Cpt.Tests/          xUnit unit & integration tests
 ```
 
 ## Conventions

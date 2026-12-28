@@ -3,6 +3,7 @@
   <ItemGroup>
     <ProjectReference Include="..\Cpt.Core\Cpt.Core.csproj" />
     <ProjectReference Include="..\Cpt.Collectors\Cpt.Collectors.csproj" />
+    <ProjectReference Include="..\Cpt.HomeAssistant\Cpt.HomeAssistant.csproj" />
     <ProjectReference Include="..\Cpt.Mqtt\Cpt.Mqtt.csproj" />
   </ItemGroup>
 

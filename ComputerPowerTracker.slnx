@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/Cpt.Collectors/Cpt.Collectors.csproj" />
     <Project Path="src/Cpt.Core/Cpt.Core.csproj" />
+    <Project Path="src/Cpt.HomeAssistant/Cpt.HomeAssistant.csproj" />
     <Project Path="src/Cpt.Host/Cpt.Host.csproj" />
     <Project Path="src/Cpt.Mqtt/Cpt.Mqtt.csproj" />
   </Folder>

@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\Cpt.Core\Cpt.Core.csproj" />
+    <ProjectReference Include="..\Cpt.Mqtt\Cpt.Mqtt.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Ticket #5: Home Assistant MQTT discovery. No MQTT client dependency of its own —
+         the layer rides the Cpt.Mqtt publisher's connection seams (ConnectedAsync /
+         AddSensorBatchObserver) and only needs the hosting/logging abstractions for the
+         DI + lifecycle plumbing (versions aligned with the other src projects). -->
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.16" />
+    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Cpt.Tests" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

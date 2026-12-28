@@ -1,0 +1,245 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Cpt.Core.Sensors;
+using Cpt.Mqtt;
+
+namespace Cpt.HomeAssistant;
+
+/// <summary>
+/// Builds the Home Assistant MQTT discovery config payload for one sensor (ticket #5),
+/// following the official MQTT discovery specification
+/// (https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery). Pure/static by
+/// design: the resolved sensor inputs (<see cref="HaDiscoverySensor"/>) and the
+/// device/layout context (<see cref="HaDiscoveryContext"/>) arrive as explicit arguments
+/// — the builder never reads config and has no MQTT client dependency (the topic
+/// construction reuses the shared <see cref="MqttTopicLayout"/> so the advertised
+/// state/availability topics can never drift from the real ones). That makes the whole
+/// payload contract golden-testable without a broker.
+/// <para>
+/// <b>Phase 4 seam:</b> <see cref="HaDiscoverySensor.TopicKey"/> and
+/// <see cref="HaDiscoverySensor.Name"/> are already the RESOLVED values — today
+/// <see cref="HaDiscoveryPublisher"/> takes them from the sensor; the filter pipeline
+/// (ticket #6, <c>collector.sensor_filters.overrides</c>: <c>topic_key</c>, <c>name</c>)
+/// will hand its resolved overrides through the same inputs.
+/// </para>
+/// </summary>
+public static class HaDiscoveryConfigBuilder
+{
+    /// <summary>
+    /// Home Assistant's default discovery prefix (the README topic layout uses it). Used
+    /// when <c>mqtt.discovery_prefix</c> is empty/whitespace (the config key exists and
+    /// defaults to this value — see <see cref="Cpt.Core.Configuration.MqttOptions"/>).
+    /// </summary>
+    public const string DefaultDiscoveryPrefix = "homeassistant";
+
+    /// <summary>Final topic segment of discovery config topics.</summary>
+    public const string ConfigSuffix = "config";
+
+    /// <summary>Discovery platform segment for sensors.</summary>
+    public const string SensorPlatformSegment = "sensor";
+
+    /// <summary>
+    /// Fixed unique-id prefix — ticket #5: <c>cpt_&lt;host&gt;_&lt;sensor-key&gt;</c>.
+    /// Deliberately NOT derived from <c>mqtt.topic_prefix</c>: unique ids are stable
+    /// entity identities in Home Assistant, so changing the state-topic prefix must not
+    /// recreate the HA entities (a changed unique_id orphans the old entity registry
+    /// entry). The host segment DOES participate — it is the per-machine identity.
+    /// </summary>
+    public const string UniqueIdPrefix = "cpt";
+
+    private static readonly JsonSerializerOptions SerializerOptions = new()
+    {
+        // Explicit [JsonPropertyName] attributes carry the snake_case HA keys; null
+        // properties are omitted (device_class for sensors without a matching HA device
+        // class, origin.support_url when no repository URL is embedded).
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    /// <summary>Trims the configured discovery prefix; falls back to <see cref="DefaultDiscoveryPrefix"/> when empty.</summary>
+    public static string NormalizeDiscoveryPrefix(string? discoveryPrefix) =>
+        string.IsNullOrWhiteSpace(discoveryPrefix) ? DefaultDiscoveryPrefix : discoveryPrefix.Trim();
+
+    /// <summary>
+    /// Builds the discovery config topic
+    /// <c>&lt;discovery_prefix&gt;/sensor/&lt;host&gt;/&lt;sensor-key&gt;/config</c> (the
+    /// layout already designed in the README's MQTT topic table).
+    /// </summary>
+    public static string DiscoveryTopic(string discoveryPrefix, string hostSegment, string topicKey)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(topicKey);
+
+        return string.Join(
+            '/',
+            NormalizeDiscoveryPrefix(discoveryPrefix),
+            SensorPlatformSegment,
+            hostSegment,
+            topicKey,
+            ConfigSuffix);
+    }
+
+    /// <summary>
+    /// Builds the discovery config JSON payload for <paramref name="sensor"/> in the
+    /// <paramref name="context"/>. All fields follow the HA MQTT discovery specification
+    /// for the sensor platform; see <see cref="MapDeviceClass"/> for the deliberate
+    /// per-<see cref="SensorType"/> mapping decisions.
+    /// </summary>
+    public static string Build(HaDiscoverySensor sensor, HaDiscoveryContext context)
+    {
+        ArgumentNullException.ThrowIfNull(sensor);
+        ArgumentNullException.ThrowIfNull(context);
+
+        return JsonSerializer.Serialize(
+            new PayloadModel(
+                sensor.Name,
+                UniqueIdPrefix + "_" + context.HostSegment + "_" + sensor.TopicKey,
+                MqttTopicLayout.StateTopic(context.TopicPrefix, context.HostSegment, sensor.TopicKey),
+                ValueTemplate,
+                sensor.Type.GetUnit(),
+                MapDeviceClass(sensor.Type),
+                StateClassMeasurement,
+                MqttTopicLayout.AvailabilityTopic(context.TopicPrefix, context.HostSegment),
+                context.ExpireAfterSeconds,
+                new OriginModel(context.OriginName, context.SwVersion, context.OriginSupportUrl),
+                new DeviceModel(
+                    [context.DeviceIdentifier],
+                    context.DeviceName,
+                    context.Manufacturer,
+                    context.Model,
+                    context.SwVersion)),
+            SerializerOptions);
+    }
+
+    /// <summary>
+    /// The state payload of every sensor is the JSON object built by
+    /// <c>Cpt.Mqtt.SensorStatePayload</c> (<c>{"value": ..., "unit": ..., ...}</c>) —
+    /// without this template HA would treat the whole JSON document as the entity state
+    /// (not a number, no statistics, device-class rendering broken). The template
+    /// extracts the numeric reading.
+    /// </summary>
+    private const string ValueTemplate = "{{ value_json.value }}";
+
+    /// <summary>
+    /// Every mapped sensor type is an instantaneous reading — HA's <c>measurement</c>
+    /// state class (long-term statistics). An energy-like type would be
+    /// <c>total_increasing</c>, but <see cref="SensorType"/> has no such value today
+    /// (ticket #5 mapping table); if Phase 5's power estimation adds one, map it to the
+    /// HA <c>energy</c> device class + <c>total_increasing</c> state class here.
+    /// </summary>
+    private const string StateClassMeasurement = "measurement";
+
+    /// <summary>
+    /// <see cref="SensorType"/> → HA sensor device_class mapping, verified against the
+    /// HA sensor device-class list (a WRONG device_class is worse than none — HA picks
+    /// icons/units/behavior from it and rejects mismatched units):
+    /// <list type="bullet">
+    /// <item><description><see cref="SensorType.Power"/> → <c>power</c> (unit W — supported by the class).</description></item>
+    /// <item><description><see cref="SensorType.Temperature"/> → <c>temperature</c> (unit °C — supported).</description></item>
+    /// <item><description><see cref="SensorType.Voltage"/> → <c>voltage</c> (unit V — supported).</description></item>
+    /// <item><description><see cref="SensorType.Fan"/> → NO device class: HA has no
+    /// RPM/fan-speed sensor device class. The closest, <c>speed</c>, only supports
+    /// velocity units (Beaufort, km/h, m/s, ...) — RPM is not among them, so fan sensors
+    /// publish as generic sensors carrying <c>unit_of_measurement: RPM</c>.</description></item>
+    /// </list>
+    /// A future <see cref="SensorType"/> without a deliberate mapping above stays a
+    /// generic sensor (defensive default) rather than guessing a class.
+    /// </summary>
+    private static string? MapDeviceClass(SensorType type) => type switch
+    {
+        SensorType.Power => "power",
+        SensorType.Temperature => "temperature",
+        SensorType.Voltage => "voltage",
+        SensorType.Fan => null, // no matching HA device class for RPM — see remarks
+        _ => null,
+    };
+
+    private sealed record PayloadModel(
+        [property: JsonPropertyName("name")] string Name,
+        [property: JsonPropertyName("unique_id")] string UniqueId,
+        [property: JsonPropertyName("state_topic")] string StateTopic,
+        [property: JsonPropertyName("value_template")] string ValueTemplate,
+        [property: JsonPropertyName("unit_of_measurement")] string UnitOfMeasurement,
+        [property: JsonPropertyName("device_class")] string? DeviceClass,
+        [property: JsonPropertyName("state_class")] string StateClass,
+        [property: JsonPropertyName("availability_topic")] string AvailabilityTopic,
+        [property: JsonPropertyName("expire_after")] int ExpireAfter,
+        [property: JsonPropertyName("origin")] OriginModel Origin,
+        [property: JsonPropertyName("device")] DeviceModel Device);
+
+    private sealed record OriginModel(
+        [property: JsonPropertyName("name")] string Name,
+        [property: JsonPropertyName("sw_version")] string SwVersion,
+        [property: JsonPropertyName("support_url")] string? SupportUrl);
+
+    private sealed record DeviceModel(
+        [property: JsonPropertyName("identifiers")] string[] Identifiers,
+        [property: JsonPropertyName("name")] string Name,
+        [property: JsonPropertyName("manufacturer")] string Manufacturer,
+        [property: JsonPropertyName("model")] string Model,
+        [property: JsonPropertyName("sw_version")] string SwVersion);
+}
+
+/// <summary>
+/// One sensor's RESOLVED discovery inputs (ticket #5). <see cref="TopicKey"/> and
+/// <see cref="Name"/> are explicit resolved values — today
+/// <see cref="HaDiscoveryPublisher"/> derives them from the sensor
+/// (<c>HardwareSensor.Key</c> / <c>HardwareSensor.Name</c>); the Phase 4 filter pipeline
+/// (overrides: <c>topic_key</c>, <c>name</c>) will hand its resolved values through the
+/// same inputs. The builder itself never resolves anything from config.
+/// </summary>
+public sealed record HaDiscoverySensor
+{
+    /// <summary>
+    /// The resolved MQTT topic key — one topic level (e.g. <c>cpu-0.package_power0</c>);
+    /// drives the state topic, the discovery topic and the unique id.
+    /// </summary>
+    public required string TopicKey { get; init; }
+
+    /// <summary>The resolved entity display name (e.g. "CPU Package Power").</summary>
+    public required string Name { get; init; }
+
+    /// <summary>The sensor's physical quantity — drives unit/device_class/state_class.</summary>
+    public required SensorType Type { get; init; }
+}
+
+/// <summary>
+/// Device + layout context for discovery configs (ticket #5), resolved ONCE by
+/// <see cref="HaDiscoveryPublisher"/> from the config and the device-identity seam
+/// (<see cref="DeviceIdentity"/> — the SAME seam as the MQTT client-id derivation), so
+/// every config of one machine shares exactly one HA device.
+/// </summary>
+public sealed record HaDiscoveryContext
+{
+    /// <summary>The sanitized host segment (the topic <c>&lt;host&gt;</c> level).</summary>
+    public required string HostSegment { get; init; }
+
+    /// <summary>Stable HA device identifier (<see cref="DeviceIdentity.ResolveDeviceId"/>).</summary>
+    public required string DeviceIdentifier { get; init; }
+
+    /// <summary>Human-readable device name (mqtt.device_name when set, else the hostname).</summary>
+    public required string DeviceName { get; init; }
+
+    /// <summary>Device manufacturer (the project — see <see cref="HaDiscoveryPublisher"/>).</summary>
+    public required string Manufacturer { get; init; }
+
+    /// <summary>Device model (OS family + CPU architecture, e.g. "Linux X64").</summary>
+    public required string Model { get; init; }
+
+    /// <summary>Application software version (assembly informational version).</summary>
+    public required string SwVersion { get; init; }
+
+    /// <summary>Origin application name (HA discovery <c>origin</c> block).</summary>
+    public required string OriginName { get; init; }
+
+    /// <summary>Origin support URL (embedded repository URL); omitted when unavailable.</summary>
+    public string? OriginSupportUrl { get; init; }
+
+    /// <summary>The normalized <c>mqtt.topic_prefix</c> (state/availability topics).</summary>
+    public required string TopicPrefix { get; init; }
+
+    /// <summary>
+    /// <c>expire_after</c> in seconds — HA marks the entity unavailable after this long
+    /// without a state update (see <see cref="HaDiscoveryPublisher"/> for the derivation
+    /// from the sampling interval).
+    /// </summary>
+    public required int ExpireAfterSeconds { get; init; }
+}
