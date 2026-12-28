@@ -184,11 +184,12 @@ Download prebuilt executables from the [Releases](https://github.com/fassnacht/c
 - [x] Project scaffold & CI/CD
 - [x] **Phase 0 — First release (v0.1.0):** config system (YAML in home folder, incl. sampling interval), collector framework + fake-hardware mode, stdout logging loop — validated by the GitHub release pipeline + smoke tests on all three platforms
 - [x] Phase 1 — Linux collectors: RAPL, hwmon, GPU (v0.2.0)
-- [x] Phase 1.5 — Windows collectors via LibreHardwareMonitorLib — moved up right after Phase 1 so Windows testing can start earlier (PR #38, ships with the next release)
+- [x] Phase 1.5 — Windows collectors via LibreHardwareMonitorLib — moved up right after Phase 1 so Windows testing can start earlier (PR #38, shipped with v0.3.0)
 - [x] Phase 2 — MQTT publishing layer (shipped in v0.2.0, ahead of its planned v0.3.0 slot)
 - [x] Phase 3 — Home Assistant MQTT discovery (PR #40, ships with v0.4.0)
-- [x] Phase 4 — Sensor filter pipeline: component toggles, types, globs, overrides, dedup (PR #43, ships with v0.5.0)
-- [ ] Phase 5 — Power estimation, E2E tests & docs — **MVP complete** (v0.6.0)
+- [x] Phase 4 — Sensor filter pipeline: component toggles, globs, overrides, dedup (PR #43, ships with v0.4.0; #45 removed the original "types" axis before shipping — the power-only product decision)
+- [x] **Power-only MVP (v0.4.0):** full cut to power telemetry (#45), power estimation (#7, pulled forward from Phase 5), the `--diagnose` capability report (#46)
+- [ ] Phase 5 — E2E tests & docs (#8, #9)
 - [ ] Phase 7 — macOS support, service installation & polish (v0.8.0 → v1.0.0)
 
 ## MQTT topic layout
