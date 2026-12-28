@@ -31,11 +31,19 @@ jobs:
             os: macos-latest
             asset: computer-power-tracker-osx-arm64
     steps:
-      - name: Download release asset
+      - name: Download release asset (unix)
+        if: runner.os != 'Windows'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "${{ matrix.asset }}" --dir .
+
+      - name: Download release asset (windows)
+        if: runner.os == 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: gh release download "$env:TAG" --repo "$env:GITHUB_REPOSITORY" --pattern "${{ matrix.asset }}" --dir .
 
       - name: Make executable (unix)
         if: runner.os != 'Windows'
