@@ -43,7 +43,7 @@ public class RaplCollectorTests
         Assert.Single(DebugEntries(logger));
     }
 
-    [Fact]
+    [ColonNameFact]
     public async Task ReadAsync_FlatLayout_TwoPackages_PowerDeltaFromSecondCycleOn()
     {
         using var fixture = new SysFsFixture();
@@ -81,7 +81,7 @@ public class RaplCollectorTests
         Assert.Equal(0.0, Assert.Single(thirdCycle, sensor => sensor.Key == "cpu-1.package_power").Value, precision: 9);
     }
 
-    [Fact]
+    [ColonNameFact]
     public async Task ReadAsync_NestedLayout_SkipsSubDomains()
     {
         using var fixture = new SysFsFixture();
@@ -101,7 +101,7 @@ public class RaplCollectorTests
         Assert.Equal(2.0, sensor.Value, precision: 9);
     }
 
-    [Fact]
+    [ColonNameFact]
     public async Task ReadAsync_CounterWrap_UsesMaxEnergyRange()
     {
         using var fixture = new SysFsFixture();
@@ -119,7 +119,7 @@ public class RaplCollectorTests
         Assert.Equal(20.0, sensor.Value, precision: 9);
     }
 
-    [Fact]
+    [ColonNameFact]
     public async Task ReadAsync_CounterReset_SkipsCycle_ThenRecovers()
     {
         using var fixture = new SysFsFixture();
@@ -141,7 +141,7 @@ public class RaplCollectorTests
         Assert.Equal(30.0, sensor.Value, precision: 9);
     }
 
-    [Fact]
+    [ColonNameFact]
     public async Task ReadAsync_GarbageEnergyValue_SkipsJustThatDomain()
     {
         using var fixture = new SysFsFixture();
@@ -161,7 +161,7 @@ public class RaplCollectorTests
         Assert.Contains(DebugEntries(logger), entry => entry.Message.Contains("missing or unreadable", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [ColonNameFact]
     public async Task ReadAsync_AmdRapLDirectory_HandledLikeIntel()
     {
         using var fixture = new SysFsFixture();
@@ -178,7 +178,7 @@ public class RaplCollectorTests
         Assert.Equal(2.5, sensor.Value, precision: 9);
     }
 
-    [Fact]
+    [ColonNameFact]
     public async Task ReadAsync_CpuToggleDisabled_ReturnsEmpty_Silently()
     {
         using var fixture = new SysFsFixture();
@@ -197,7 +197,7 @@ public class RaplCollectorTests
         Assert.Empty(logger.Entries);
     }
 
-    [Fact]
+    [ColonNameFact]
     public async Task ReadAsync_NonPositiveClockFrequency_SkipsDeltas()
     {
         using var fixture = new SysFsFixture();
@@ -214,7 +214,7 @@ public class RaplCollectorTests
         Assert.Contains(DebugEntries(logger), entry => entry.Message.Contains("non-positive tick frequency", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [ColonNameFact]
     public async Task ReadAsync_CounterAtOrAboveMaxRange_InvalidReading_SkipsCycle()
     {
         using var fixture = new SysFsFixture();
@@ -233,7 +233,7 @@ public class RaplCollectorTests
         Assert.Contains(DebugEntries(logger), entry => entry.Message.Contains("max_energy_range_uj", StringComparison.Ordinal));
     }
 
-    [Fact]
+    [ColonNameFact]
     public async Task ReadAsync_ClockNotAdvancing_SkipsCycle_Silently()
     {
         using var fixture = new SysFsFixture();
@@ -250,7 +250,7 @@ public class RaplCollectorTests
         Assert.Equal(entriesAfterFirstCycle, DebugEntries(logger).Count);
     }
 
-    [Fact]
+    [ColonNameFact]
     public async Task ReadAsync_CanceledToken_Throws()
     {
         using var fixture = new SysFsFixture();

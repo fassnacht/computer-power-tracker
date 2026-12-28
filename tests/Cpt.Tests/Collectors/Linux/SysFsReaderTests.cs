@@ -6,9 +6,9 @@ namespace Cpt.Tests.Collectors.Linux;
 /// Direct unit tests for <see cref="SysFsReader"/> (review m6 — the collectors' only filesystem
 /// seam): the default root, raw content delivery, the defensive null/false contract for
 /// missing/unreadable paths, ordinal-sorted listings, '/' separator translation and argument
-/// guards. Fixture trees go through <see cref="SysFsFixture"/>, so the ':'-in-names case
-/// (RAPL domains) is exercised on every CI platform — including Windows via its
-/// extended-length-path root.
+/// guards. Fixture trees go through <see cref="SysFsFixture"/>; the one test using a
+/// ':'-in-name path (RAPL domain layout) is marked <see cref="ColonNameFactAttribute"/> —
+/// Windows cannot host such names (see that attribute for the verified failure mode).
 /// </summary>
 public class SysFsReaderTests
 {
@@ -20,7 +20,7 @@ public class SysFsReaderTests
         Assert.Equal(SysFsReader.DefaultRoot, new SysFsReader("   ").Root);
     }
 
-    [Fact]
+    [ColonNameFact]
     public void ReadFileText_ExistingFile_ReturnsRawContent_Untrimmed()
     {
         using var fixture = new SysFsFixture();
