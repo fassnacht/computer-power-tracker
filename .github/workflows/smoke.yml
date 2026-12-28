@@ -78,6 +78,7 @@ jobs:
         if: runner.os != 'Windows'
         run: |
           set -euo pipefail
+          RID='${{ matrix.rid }}'
           "./${{ matrix.asset }}" --config cfg/config.yaml > out.txt 2>&1 &
           PID=$!
           sleep 4
@@ -93,13 +94,14 @@ jobs:
             echo "graceful shutdown failed: exit code $EXIT"
             exit 1
           fi
-          echo "SMOKE OK (${{ matrix.rid }}): cycles logged, sensor keys present, graceful shutdown (exit 0)"
+          echo "SMOKE OK ($RID): cycles logged, sensor keys present, graceful shutdown (exit 0)"
 
       - name: Run binary, assert output (windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $rid = '${{ matrix.rid }}'
           $p = Start-Process -FilePath ".\${{ matrix.asset }}" -ArgumentList '--config', 'cfg/config.yaml' `
             -RedirectStandardOutput out.txt -RedirectStandardError err.txt -PassThru -NoNewWindow
           Start-Sleep -Seconds 4
@@ -110,4 +112,4 @@ jobs:
           Write-Host $content
           if ($content -notmatch 'Cycle 1') { throw 'missing cycle output' }
           if ($content -notmatch 'cpu-0\.') { throw 'missing sensor keys' }
-          Write-Host "SMOKE OK ($(${{ matrix.rid }})): cycles logged, sensor keys present"
+          Write-Host "SMOKE OK ($rid): cycles logged, sensor keys present"
