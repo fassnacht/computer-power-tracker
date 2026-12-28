@@ -56,6 +56,34 @@ public class MqttPublisherCaAnchorTests
     }
 
     [Fact]
+    public void PeerFabricatedChain_WithUnrelatedAnchor_IsRejected()
+    {
+        // ExtraStore poisoning attempt: the peer presents a complete chain (leaf +
+        // intermediate) from an UNRELATED CA, while the configured anchor is a different
+        // CA's root. ExtraStore entries only extend a chain that must still TERMINATE at
+        // an anchor — peer material can never become a trusted root (CustomRootTrust),
+        // and every link is signature-verified, so the fabricated chain must not pass.
+        var (anchorCaRoot, _) = MqttTestInfrastructure.CreatePrivateCaAndLeaf();
+        var (unrelatedRoot, unrelatedIntermediate, unrelatedLeaf) = MqttTestInfrastructure.CreateCaChain();
+        using var peerChain = new X509Chain();
+        using (anchorCaRoot)
+        using (unrelatedRoot)
+        using (unrelatedIntermediate)
+        using (unrelatedLeaf)
+        {
+            peerChain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+            peerChain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+            peerChain.ChainPolicy.CustomTrustStore.Add(unrelatedRoot);
+            peerChain.ChainPolicy.ExtraStore.Add(unrelatedIntermediate);
+            Assert.True(peerChain.Build(unrelatedLeaf)); // the fabricated chain builds against ITS OWN CA
+
+            var anchors = new X509Certificate2Collection(anchorCaRoot); // the CONFIGURED anchor — a different CA
+
+            Assert.False(MqttPublisher.ChainsToCaAnchor(unrelatedLeaf, peerChain, anchors));
+        }
+    }
+
+    [Fact]
     public void IntermediateFromPeerChain_IsTrusted()
     {
         // Three-level PKI (root → intermediate → leaf): the intermediate arrives via the
