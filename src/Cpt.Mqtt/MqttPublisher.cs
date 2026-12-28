@@ -593,10 +593,11 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
             // sole trust anchor; a leaf-only file breaks chain building except for
             // self-signed certs). That policy drives the TLS stack's own validation on
             // Unix — but NOT on affected Windows builds: there is a tracked runtime
-            // defect where the handshake-time chain engine ignores custom trust stores
-            // (a standalone X509Chain.Build with the same policy succeeds where the
-            // handshake reports PartialChain / CERT_E_CHAINING — dotnet/runtime#139479,
-            // open, with a minimal repro attached; ticket #33). So when an anchor IS
+            // issue (under investigation) where the handshake-time chain engine appears
+            // to ignore custom trust stores (a standalone X509Chain.Build with the same
+            // policy succeeds where the handshake reports PartialChain /
+            // CERT_E_CHAINING — dotnet/runtime#139479, open, minimal repro attached;
+            // ticket #33). So when an anchor IS
             // configured, a custom validation handler re-decides trust in managed code
             // against that anchor (ValidateTlsAgainstCaAnchor) — platform-uniform
             // semantics: "the peer certificate must chain to the configured CA" (every
@@ -742,7 +743,7 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
         else
         {
             logger.LogWarning(
-                "TLS certificate rejected: the handshake validation reported {Errors} and the peer certificate does not chain to the configured mqtt.ca_certificate anchor — verify the file contains the CA certificate the broker's certificate chains to.",
+                "TLS: peer certificate does not chain to the configured mqtt.ca_certificate anchor — rejecting (handshake validation reported {Errors}; verify the file contains the CA certificate the broker's certificate chains to.)",
                 args.SslPolicyErrors);
         }
 

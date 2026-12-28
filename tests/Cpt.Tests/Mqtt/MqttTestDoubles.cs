@@ -77,9 +77,10 @@ internal static class MqttTestInfrastructure
         // produces: a server-side handshake fails credential acquisition with
         // 0x8009030E ("No credentials are available in the security package") and drops
         // the connection mid-handshake — observed on windows CI as the client seeing an
-        // EOF before any certificate validation ran (dotnet/runtime#23749, open;
-        // documented under "Handshake failed with ephemeral keys" in the SslStream
-        // troubleshooting guide; the same stack as MQTTnet issue #1140). The PFX
+        // EOF before any certificate validation ran (the Schannel limitation behind
+        // dotnet/runtime#23749 — closed 2020 as an OS-side tracking issue — is current;
+        // see "Handshake failed with ephemeral keys" in the SslStream troubleshooting
+        // guide; the same stack as MQTTnet issue #1140). The PFX
         // round-trip materializes the key in a form Schannel accepts. It preserves the
         // certificate bytes exactly (RawData and PEM verified identical), so the
         // chain-validation consumers of this certificate are unaffected.
