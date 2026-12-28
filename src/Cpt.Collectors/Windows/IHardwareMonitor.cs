@@ -125,7 +125,10 @@ public enum MonitorSensorKind
 /// The sensors the hardware exposes this cycle, in the monitor's enumeration order.
 /// A sensor with a <c>null</c> value (read failure, e.g. MSR/ECE power without admin
 /// rights) is still listed — its presence keeps the hardware's group membership (and
-/// thus the instance indices) stable across cycles.
+/// thus the instance indices) stable across cycles. Known limit (ticket #11 review m2):
+/// a sensor LHM <i>deactivates</i> on read failure vanishes from the list entirely
+/// (e.g. Intel core VID without admin rights) and cannot be kept listed this way — a
+/// node whose sensors are all deactivated drops out of its group for that cycle.
 /// </param>
 /// <param name="UpdateFailed">
 /// <c>true</c> when the hardware could not be refreshed this cycle (driver failure):

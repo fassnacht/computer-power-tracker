@@ -196,10 +196,10 @@ public class LhmCollectorTests
         var messages = DebugEntries(logger).Select(entry => entry.Message).ToList();
         foreach (var group in new[] { "gpu", "motherboard", "memory", "storage" })
         {
-            Assert.Single(messages, message => message.Contains($"no {group} hardware", StringComparison.Ordinal));
+            Assert.Single(messages, message => message.Contains($"no {group} sensors contributed", StringComparison.Ordinal));
         }
 
-        Assert.DoesNotContain(messages, message => message.Contains("no cpu hardware", StringComparison.Ordinal));
+        Assert.DoesNotContain(messages, message => message.Contains("no cpu sensors contributed", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -262,12 +262,12 @@ public class LhmCollectorTests
         Assert.Equal(4, messages.Count);
         Assert.Single(messages, message => message.Contains("CPU Package Power", StringComparison.Ordinal) && message.Contains("no value reported", StringComparison.Ordinal));
         Assert.Single(messages, message => message.Contains("failed to refresh", StringComparison.Ordinal) && message.Contains("/gpu-nvidia/0", StringComparison.Ordinal));
-        Assert.Single(messages, message => message.Contains("no motherboard hardware", StringComparison.Ordinal));
-        Assert.Single(messages, message => message.Contains("no memory hardware", StringComparison.Ordinal));
+        Assert.Single(messages, message => message.Contains("no motherboard sensors contributed", StringComparison.Ordinal));
+        Assert.Single(messages, message => message.Contains("no memory sensors contributed", StringComparison.Ordinal));
 
         // The failed-update GPU node still reserves its gpu index slot, so it is NOT
         // reported as "absent hardware" — the update-failure line already explains it.
-        Assert.DoesNotContain(messages, message => message.Contains("no gpu hardware", StringComparison.Ordinal));
+        Assert.DoesNotContain(messages, message => message.Contains("no gpu sensors contributed", StringComparison.Ordinal));
     }
 
     [Fact]

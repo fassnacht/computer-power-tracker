@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using LibreHardwareMonitor.Hardware;
 
 namespace Cpt.Collectors.Windows;
@@ -130,6 +131,11 @@ public sealed class LhmHardwareMonitor : IHardwareMonitor
     // They are called exclusively after the OperatingSystem.IsWindows() gate, so a
     // non-Windows process never JIT-compiles them (and never resolves the LHM types).
 
+    // The *Windows methods carry [MethodImpl(NoInlining)] (ticket #11 review n3): the
+    // off-Windows JIT guarantee must not rest on inlining heuristics — no *Windows
+    // method is ever inlined into a cross-platform-reachable caller, so no LHM type is
+    // JIT-resolved off-Windows regardless of future compiler decisions.
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private bool OpenWindows()
     {
         try
@@ -164,6 +170,7 @@ public sealed class LhmHardwareMonitor : IHardwareMonitor
         }
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private IReadOnlyList<MonitorHardware> ReadWindows()
     {
         var hardware = new List<MonitorHardware>();
@@ -182,6 +189,7 @@ public sealed class LhmHardwareMonitor : IHardwareMonitor
         return hardware;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void VisitWindows(IHardware node, List<MonitorHardware> sink)
     {
         try
@@ -311,6 +319,7 @@ public sealed class LhmHardwareMonitor : IHardwareMonitor
         return true;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
     private void CloseWindows()
     {
         // The field clear lives HERE (not in Close()) because Close() is JIT-compiled

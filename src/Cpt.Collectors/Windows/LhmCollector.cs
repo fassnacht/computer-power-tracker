@@ -39,7 +39,10 @@ namespace Cpt.Collectors.Windows;
 /// node <i>exposes</i>, not by their survival: a null-valued reading (MSR/ECE power or
 /// NVMe SMART without admin rights) keeps its node's group membership and role slot,
 /// so one cycle's read failure never shifts other sensors' keys. Nodes that fail to
-/// refresh still occupy their kind's group index.
+/// refresh still occupy their kind's group index; their cross-component fans/voltages
+/// slots cannot be reserved (the failed node's sensor set is unknown until the refresh
+/// succeeds), so those slots may shift when such a node recovers — the information
+/// genuinely does not exist before then.
 /// </para>
 /// <para>
 /// <b>Resilience (ticket #11):</b> the monitor never throws; this collector turns
@@ -148,6 +151,11 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
         // sensors the node EXPOSES (null values included), not from their survival: a
         // transient read failure must not drop the node from a group and shift the
         // other nodes' indices (review m1 of ticket #3 — same philosophy as hwmon).
+        // Known limit (review m2 of ticket #11): LHM *deactivates* sensors on read
+        // failure (they vanish from the list entirely — e.g. Intel core VID without
+        // admin rights), which membership-by-exposure cannot protect; a node whose
+        // sensors are all deactivated drops out of its group for that cycle. hwmon has
+        // the same class of exposure via missing files.
         var plans = new List<LhmNodePlan>(ordered.Count);
         for (var position = 0; position < ordered.Count; position++)
         {
@@ -364,8 +372,7 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
 
             _debugOnce.Log(
                 $"lhm:no-hardware:{group.ToKey()}",
-                "LHM: no {Group} hardware reported — no {Group} sensors will be collected (absent hardware, e.g. on a VM).",
-                group.ToKey(),
+                "LHM: no {Group} sensors contributed this cycle — the hardware is absent or reports nothing collectible (common on a VM).",
                 group.ToKey());
         }
     }

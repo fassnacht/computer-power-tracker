@@ -9,7 +9,9 @@ namespace Cpt.Tests.Collectors.Windows;
 /// behavior (skipped on Windows via <see cref="NonWindowsFactAttribute"/>, covered by
 /// the contract tests there). On the Windows CI leg the open/read/close cycle exercises
 /// real LibreHardwareMonitor on the runner VM: whatever the VM exposes (often very
-/// little — no admin/driver access), the invariants below must hold.
+/// little — no admin/driver access, drivers refusing even mid-refresh), only the seam
+/// contract's invariants are asserted — never throws, consistent reason, contract-shaped
+/// nodes (an update-failed node simply carries an empty sensor list).
 /// </summary>
 public class LhmHardwareMonitorTests
 {
@@ -88,9 +90,24 @@ public class LhmHardwareMonitorTests
 
             foreach (var node in monitor.Read())
             {
-                Assert.False(node.UpdateFailed); // a mapped node always refreshed this cycle
-                Assert.NotEmpty(node.Identifier);
                 Assert.NotNull(node.Name);
+
+                // SafeText maps missing LHM strings to "" — the contract allows an empty
+                // identifier (the collector falls back to the kind slug for roles), so
+                // string content is asserted only where the mapping guarantees it.
+                Assert.False(string.IsNullOrEmpty(node.Identifier) && node.UpdateFailed);
+
+                if (node.UpdateFailed)
+                {
+                    // The contract (IHardwareMonitor.MonitorHardware) allows update-failed
+                    // nodes on a degraded VM — the driver can refuse mid-refresh, not just
+                    // at open: sensors are then empty and the node contributes no readings.
+                    // The collector logs lhm:update-failed:{id} and keeps the group index.
+                    Assert.Empty(node.Sensors);
+                    continue;
+                }
+
+                Assert.NotEmpty(node.Identifier);
 
                 foreach (var sensor in node.Sensors)
                 {
