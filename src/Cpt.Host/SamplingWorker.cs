@@ -1,6 +1,7 @@
 using Cpt.Collectors;
 using Cpt.Core.Configuration;
 using Cpt.Core.Sensors;
+using Cpt.Mqtt;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -32,12 +33,25 @@ namespace Cpt.Host;
 /// flushing the sink before exit (exit code 0). An in-progress cycle is abandoned rather than
 /// finished when shutdown lands mid-read — reads receive the stopping token so nothing hangs.
 /// </para>
+/// <para>
+/// <b>MQTT publishing (ticket #4):</b> when an enabled <see cref="ISensorPublisher"/> is
+/// registered (mqtt.host configured), every cycle's merged sensor set is additionally handed
+/// to it via <see cref="ISensorPublisher.Enqueue"/> — non-blocking, after the duplicate-key
+/// guard below. Disabled configurations register a no-op publisher; stdout-only runs never
+/// contact a broker.
+/// </para>
 /// </summary>
 public sealed class SamplingWorker : BackgroundService
 {
     private readonly IReadOnlyList<ISensorCollector> _collectors;
     private readonly TimeSpan _samplingPeriod;
     private readonly ILogger<SamplingWorker> _logger;
+
+    /// <summary>
+    /// The publishing target (ticket #4); <c>null</c> only for the legacy test seam —
+    /// production DI always registers an <see cref="ISensorPublisher"/> (real or no-op).
+    /// </summary>
+    private readonly ISensorPublisher? _publisher;
     private int _cycles;
 
     /// <summary>
@@ -47,8 +61,9 @@ public sealed class SamplingWorker : BackgroundService
     public SamplingWorker(
         IEnumerable<ISensorCollector> collectors,
         IOptions<AppOptions> options,
-        ILogger<SamplingWorker> logger)
-        : this(collectors, GetSamplingPeriod(options), logger)
+        ILogger<SamplingWorker> logger,
+        ISensorPublisher? publisher = null)
+        : this(collectors, GetSamplingPeriod(options), logger, publisher)
     {
     }
 
@@ -59,7 +74,8 @@ public sealed class SamplingWorker : BackgroundService
     internal SamplingWorker(
         IEnumerable<ISensorCollector> collectors,
         TimeSpan samplingPeriod,
-        ILogger<SamplingWorker> logger)
+        ILogger<SamplingWorker> logger,
+        ISensorPublisher? publisher = null)
     {
         ArgumentNullException.ThrowIfNull(collectors);
         ArgumentNullException.ThrowIfNull(logger);
@@ -71,6 +87,7 @@ public sealed class SamplingWorker : BackgroundService
         _collectors = collectors.ToList();
         _samplingPeriod = samplingPeriod;
         _logger = logger;
+        _publisher = publisher;
     }
 
     /// <inheritdoc />
@@ -147,11 +164,19 @@ public sealed class SamplingWorker : BackgroundService
         {
             // Same guard as --list-sensors: duplicate keys would later produce duplicate MQTT
             // topics and Home Assistant entities.
-            // TODO(ticket #4): the MQTT publishing path must apply this same duplicate-key
-            // check before publishing (carried over from the --list-sensors TODO, ticket #2).
             _logger.LogWarning(
                 "Duplicate sensor keys across collectors: {Keys}",
                 string.Join(", ", outcome.DuplicateKeys));
+        }
+
+        // Ticket #4: hand this cycle's sensors to the publishing path (non-blocking; the
+        // publisher buffers while the broker is unreachable). The duplicate-key guard applies
+        // here too (carried over from the --list-sensors TODO): sensors whose key is claimed
+        // by more than one collector are NOT published — the warning above is the
+        // user-facing signal.
+        if (_publisher is { IsEnabled: true })
+        {
+            _publisher.Enqueue(ForPublishing(outcome));
         }
 
         if (outcome.Sensors.Count == 0)
@@ -187,5 +212,23 @@ public sealed class SamplingWorker : BackgroundService
     {
         ArgumentNullException.ThrowIfNull(options);
         return TimeSpan.FromSeconds(options.Value.Collector.IntervalSeconds);
+    }
+
+    /// <summary>
+    /// Ticket #4 duplicate-key guard for the publishing path: sensors whose key is claimed
+    /// by more than one collector are dropped (same guard as <c>--list-sensors</c> via
+    /// <see cref="SensorSampler.FindDuplicateKeys"/> — duplicate keys would produce duplicate
+    /// MQTT topics and Home Assistant entities). The cycle warning above stays the
+    /// user-facing signal; publishing simply skips the ambiguous keys.
+    /// </summary>
+    private static IReadOnlyList<HardwareSensor> ForPublishing(SamplingOutcome outcome)
+    {
+        if (outcome.DuplicateKeys.Count == 0)
+        {
+            return outcome.Sensors;
+        }
+
+        var duplicates = outcome.DuplicateKeys.ToHashSet(StringComparer.Ordinal);
+        return outcome.Sensors.Where(sensor => !duplicates.Contains(sensor.Key)).ToList();
     }
 }

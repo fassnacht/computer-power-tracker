@@ -2,6 +2,7 @@
 using Cpt.Core.Configuration;
 using Cpt.Core.Sensors;
 using Cpt.Host;
+using Cpt.Mqtt;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Serilog;
@@ -11,8 +12,9 @@ using Serilog;
 // Ticket #1: the configuration system (YAML config from the home folder with overrides and
 // validation). Ticket #2: sensor collector registration (fake-hardware mode) and the
 // --list-sensors CLI flag. Ticket #14: the sampling loop (SamplingWorker) writes merged
-// sensor readings to stdout via Serilog every collector.interval_seconds; MQTT publishing
-// lands with ticket #4.
+// sensor readings to stdout via Serilog every collector.interval_seconds. Ticket #4: the
+// MQTT publishing layer (AddMqttPublishing) receives each cycle's readings when mqtt.host
+// is configured; disabled configs get a no-op publisher (no broker contact).
 
 var cli = CliParser.Parse(args);
 
@@ -77,6 +79,12 @@ builder.Services.AddSerilog(LoggingSetup.CreateLogger(config.Options.Logging), d
 // collectors land with tickets #3/#11). Collectors register as ISensorCollector.
 builder.Services.AddSensorCollectors(config.Options.Collector);
 
+// Ticket #4: MQTT publishing layer. Publishing activates when mqtt.host is set (see
+// AddMqttPublishing); disabled configs register a no-op publisher, so stdout-only/
+// fake-hardware runs never contact a broker. The SamplingWorker below enqueues each
+// cycle's readings to the registered ISensorPublisher.
+builder.Services.AddMqttPublishing(config.Options.Mqtt);
+
 // Ticket #14: the sampling loop runs for normal invocations. --list-sensors is a one-shot
 // dump and must not start the worker (the host is still built below so the listing can
 // resolve the registered collectors from DI).
@@ -124,8 +132,8 @@ if (cli.ListSensorsRequested)
     // Collectors own disjoint key spaces (see ISensorCollector docs); duplicates mean two
     // collectors claim the same sensor, which would later produce duplicate MQTT topics
     // and Home Assistant entities. Warn loudly but keep listing. The sampling loop applies
-    // the identical guard (SensorSampler.FindDuplicateKeys); ticket #4 must carry it over
-    // to the MQTT publishing path.
+    // the identical guard (SensorSampler.FindDuplicateKeys), and ticket #4 carries it over
+    // to the MQTT publishing path (duplicate keys are not published).
     var duplicateKeys = SensorSampler.FindDuplicateKeys(sensors);
     if (duplicateKeys.Count > 0)
     {
@@ -139,7 +147,9 @@ if (cli.ListSensorsRequested)
 }
 
 // Ticket #14: normal run — keep the process alive and let the SamplingWorker log sensor
-// readings to stdout. Ctrl+C / SIGTERM triggers the generic host's graceful shutdown
-// (Serilog flushed on dispose, exit code 0). MQTT publishing arrives with ticket #4.
+// readings to stdout (and, when mqtt.host is configured, publish them via the MQTT
+// publisher registered above). Ctrl+C / SIGTERM triggers the generic host's graceful
+// shutdown (Serilog flushed on dispose, exit code 0; the MQTT publisher announces
+// 'offline' and disconnects cleanly before the host exits).
 await host.RunAsync();
 return 0;

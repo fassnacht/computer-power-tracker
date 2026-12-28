@@ -1,0 +1,21 @@
+using Cpt.Core.Sensors;
+
+namespace Cpt.Mqtt;
+
+/// <summary>
+/// No-op <see cref="ISensorPublisher"/> registered when MQTT publishing is disabled
+/// (<c>mqtt.host</c> unset — see <see cref="ServiceCollectionExtensions.AddMqttPublishing"/>).
+/// Stdout-only/fake-hardware runs then keep working with NO broker: no connection attempts,
+/// no error logs, and <see cref="Enqueue"/> simply discards the readings.
+/// </summary>
+internal sealed class NullSensorPublisher : ISensorPublisher
+{
+    /// <inheritdoc />
+    public bool IsEnabled => false;
+
+    /// <inheritdoc />
+    public void Enqueue(IReadOnlyList<HardwareSensor> sensors)
+    {
+        // Publishing disabled: readings stay stdout-only (the sampling loop keeps logging them).
+    }
+}
