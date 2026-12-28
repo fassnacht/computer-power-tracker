@@ -63,7 +63,7 @@ public class SensorTableFormatterTests
     {
         var table = SensorTableFormatter.Format(
         [
-            Sensor("cpu-0.tmp0", ComponentGroup.Cpu, SensorType.Temperature, 54.0, "CPU Temperature"),
+            Sensor("cpu-0.power1", ComponentGroup.Cpu, SensorType.Power, 54.0, "CPU Power"),
         ]);
 
         Assert.False(table.EndsWith('\n'));
@@ -76,7 +76,7 @@ public class SensorTableFormatterTests
         var sensors = new[]
         {
             Sensor("a-0.x", ComponentGroup.Cpu, SensorType.Power, 1.0, "Tiny"),
-            Sensor("much_longer_key-1.y", ComponentGroup.Motherboard, SensorType.Temperature, 2.0, "A much longer name"),
+            Sensor("much_longer_key-1.y", ComponentGroup.Motherboard, SensorType.Power, 2.0, "A much longer name"),
         };
 
         var lines = Lines(SensorTableFormatter.Format(sensors));
@@ -91,7 +91,7 @@ public class SensorTableFormatterTests
         const int typeColumn = componentColumn + 11 + 2;
         Assert.StartsWith("TYPE", lines[0].Substring(typeColumn), StringComparison.Ordinal);
         Assert.StartsWith("power", lines[1].Substring(typeColumn), StringComparison.Ordinal);
-        Assert.StartsWith("temperature", lines[2].Substring(typeColumn), StringComparison.Ordinal);
+        Assert.StartsWith("power", lines[2].Substring(typeColumn), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -105,11 +105,12 @@ public class SensorTableFormatterTests
     public void Format_ValueIsRoundedToTwoDecimalsInvariant(double value, string expected)
     {
         // Single known sensor so the VALUE cell position is deterministic:
-        // KEY("voltages-0.v12" = 14) + 2 + COMPONENT(9) + 2 + TYPE("voltage" = 7) + 2 = 36.
-        const int valueColumn = 36;
+        // KEY("storage-0.nvme0_power" = 21) + 2 + COMPONENT(max("COMPONENT", "storage") = 9)
+        // + 2 + TYPE("power" = 5) + 2 = 41.
+        const int valueColumn = 41;
         var sensors = new[]
         {
-            Sensor("voltages-0.v12", ComponentGroup.Voltages, SensorType.Voltage, value, "Rail"),
+            Sensor("storage-0.nvme0_power", ComponentGroup.Storage, SensorType.Power, value, "NVMe 0 Power"),
         };
 
         var lines = Lines(SensorTableFormatter.Format(sensors));
@@ -124,15 +125,16 @@ public class SensorTableFormatterTests
     {
         var sensors = new[]
         {
-            Sensor("fans-0.cpu_fan0", ComponentGroup.Fans, SensorType.Fan, 1200.0, "CPU Fan"),
+            Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 285.0, "GPU Core Power"),
         };
 
         var lines = Lines(SensorTableFormatter.Format(sensors));
 
-        // KEY(15) + 2 + COMPONENT(9) + 2 = 28 → TYPE cell (width 4);
-        // + TYPE(4) + 2 + VALUE(5) + 2 = 41 → UNIT cell (width 4).
-        Assert.Equal("fan", lines[1].Substring(28, 4).TrimEnd());
-        Assert.Equal("RPM", lines[1].Substring(41, 4).TrimEnd());
+        // KEY("gpu-0.core_power" = 16) + 2 + COMPONENT(max("COMPONENT", "gpu") = 9) + 2 = 29
+        // → TYPE cell (width max("TYPE", "power") = 5); + TYPE(5) + 2 + VALUE(max("VALUE", "285") = 5)
+        // + 2 = 43 → UNIT cell (width max("UNIT", "W") = 4).
+        Assert.Equal("power", lines[1].Substring(29, 5).TrimEnd());
+        Assert.Equal("W", lines[1].Substring(43, 4).TrimEnd());
     }
 
     [Fact]

@@ -176,26 +176,16 @@ public static class HaDiscoveryConfigBuilder
     /// <summary>
     /// <see cref="SensorType"/> → HA sensor device_class mapping, verified against the
     /// HA sensor device-class list (a WRONG device_class is worse than none — HA picks
-    /// icons/units/behavior from it and rejects mismatched units):
-    /// <list type="bullet">
-    /// <item><description><see cref="SensorType.Power"/> → <c>power</c> (unit W — supported by the class).</description></item>
-    /// <item><description><see cref="SensorType.Temperature"/> → <c>temperature</c> (unit °C — supported).</description></item>
-    /// <item><description><see cref="SensorType.Voltage"/> → <c>voltage</c> (unit V — supported).</description></item>
-    /// <item><description><see cref="SensorType.Fan"/> → NO device class: HA has no
-    /// RPM/fan-speed sensor device class. The closest, <c>speed</c>, only supports
-    /// velocity units (Beaufort, km/h, m/s, ...) — RPM is not among them, so fan sensors
-    /// publish as generic sensors carrying <c>unit_of_measurement: RPM</c>.</description></item>
-    /// </list>
-    /// A future <see cref="SensorType"/> without a deliberate mapping above stays a
-    /// generic sensor (defensive default) rather than guessing a class.
+    /// icons/units/behavior from it and rejects mismatched units). Ticket #45 (power-only
+    /// cut): Power is the only remaining sensor type, so <c>power</c> is the only mapping;
+    /// the pre-cut temperature/voltage/fan mappings are gone with the collection cut.
+    /// The defensive <c>_ => null</c> stays: any future <see cref="SensorType"/> without
+    /// a deliberate mapping here stays a generic sensor rather than guessing a class.
     /// </summary>
     private static string? MapDeviceClass(SensorType type) => type switch
     {
         SensorType.Power => "power",
-        SensorType.Temperature => "temperature",
-        SensorType.Voltage => "voltage",
-        SensorType.Fan => null, // no matching HA device class for RPM — see remarks
-        _ => null,
+        _ => null, // defensive: unknown future types publish as generic sensors
     };
 
     private sealed record PayloadModel(

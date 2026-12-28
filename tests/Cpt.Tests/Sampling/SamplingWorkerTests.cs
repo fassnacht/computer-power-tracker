@@ -140,15 +140,12 @@ public class SamplingWorkerTests
     {
         // Review N2: the debug lines share SensorTableFormatter.FormatValue with the table,
         // so the negative-zero edge (-0.004) renders as "0" in BOTH output paths.
+        // Ticket #45: the fixture is a power sensor now (every sensor is power — the
+        // pre-cut types-list workaround for the power-only default is gone).
         var collector = new StubSensorCollector("stub",
-            SamplingTestDoubles.Sensor("cpu-0.tmp0", ComponentGroup.Cpu, SensorType.Temperature, -0.004, "Cold Region"));
+            SamplingTestDoubles.Sensor("cpu-0.power1", ComponentGroup.Cpu, SensorType.Power, -0.004, "Near-zero Power"));
         var logger = new CapturingLogger();
-        // The test is about table formatting, not filtering: the power-only default
-        // (maintainer decision, ticket #6) would drop the temperature sensor — use the
-        // documented explicit-empty `types` list (no type filtering) to let it through.
-        var options = new CollectorOptions();
-        options.SensorFilters.Types.Clear();
-        var worker = new SamplingWorker([collector], TimeSpan.FromSeconds(30), logger, collectorOptions: options);
+        var worker = new SamplingWorker([collector], TimeSpan.FromSeconds(30), logger);
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(
@@ -157,7 +154,7 @@ public class SamplingWorkerTests
         await worker.StopAsync(CancellationToken.None);
 
         var debug = Assert.Single(logger.Entries, e => e.Level == LogLevel.Debug);
-        Assert.Contains("= 0 °C", debug.Message, StringComparison.Ordinal); // not "-0"
+        Assert.Contains("= 0 W", debug.Message, StringComparison.Ordinal); // not "-0"
         var information = Assert.Single(logger.Entries, e => e.Level == LogLevel.Information);
         Assert.Contains(" 0 ", information.Message, StringComparison.Ordinal); // table cell renders 0
     }

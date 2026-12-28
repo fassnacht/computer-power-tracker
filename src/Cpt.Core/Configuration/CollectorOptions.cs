@@ -13,11 +13,7 @@ public sealed class CollectorOptions
         "cpu",
         "gpu",
         "motherboard",
-        "memory",
         "storage",
-        "fans",
-        "voltages",
-        "temperatures",
     ];
 
     /// <summary>Sampling interval in seconds (>= 1).</summary>

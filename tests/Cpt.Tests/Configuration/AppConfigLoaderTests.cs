@@ -35,11 +35,7 @@ public class AppConfigLoaderTests : IDisposable
             cpu: { enabled: false }
             gpu: { enabled: true }
             motherboard: { enabled: true }
-            memory: { enabled: true }
             storage: { enabled: true }
-            fans: { enabled: true }
-            voltages: { enabled: true }
-            temperatures: { enabled: true }
           sensor_filters:
             exclude:
               - "cpu-*.tmp*"

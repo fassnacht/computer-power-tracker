@@ -13,9 +13,9 @@ public class SensorKeysTests
     [InlineData(ComponentGroup.Cpu, 0, "package_power0", "cpu-0.package_power0")]
     [InlineData(ComponentGroup.Gpu, 0, "core_power", "gpu-0.core_power")]
     [InlineData(ComponentGroup.Gpu, 1, "core_power", "gpu-1.core_power")]
-    [InlineData(ComponentGroup.Motherboard, 0, "tmp0", "motherboard-0.tmp0")]
-    [InlineData(ComponentGroup.Voltages, 0, "v12", "voltages-0.v12")]
-    [InlineData(ComponentGroup.Fans, 2, "chassis_fan1", "fans-2.chassis_fan1")]
+    [InlineData(ComponentGroup.Motherboard, 0, "power1", "motherboard-0.power1")]
+    [InlineData(ComponentGroup.Storage, 1, "sata0_power", "storage-1.sata0_power")]
+    [InlineData(ComponentGroup.Cpu, 1, "package_power0", "cpu-1.package_power0")]
     public void Build_FollowsDocumentedScheme(ComponentGroup component, int index, string role, string expected)
     {
         Assert.Equal(expected, SensorKeys.Build(component, index, role));
@@ -39,12 +39,11 @@ public class SensorKeysTests
             SensorKeys.Build(ComponentGroup.Cpu, 0, "core_power0"),
             SensorKeys.Build(ComponentGroup.Cpu, 1, "package_power0"),
             SensorKeys.Build(ComponentGroup.Gpu, 0, "core_power"),
-            SensorKeys.Build(ComponentGroup.Motherboard, 0, "tmp0"),
-            SensorKeys.Build(ComponentGroup.Memory, 0, "temperature"),
+            SensorKeys.Build(ComponentGroup.Gpu, 1, "core_power"),
+            SensorKeys.Build(ComponentGroup.Motherboard, 0, "power1"),
+            SensorKeys.Build(ComponentGroup.Motherboard, 1, "power1"),
             SensorKeys.Build(ComponentGroup.Storage, 0, "nvme0_power"),
-            SensorKeys.Build(ComponentGroup.Fans, 0, "cpu_fan0"),
-            SensorKeys.Build(ComponentGroup.Voltages, 0, "v12"),
-            SensorKeys.Build(ComponentGroup.Temperatures, 0, "tmp0"),
+            SensorKeys.Build(ComponentGroup.Storage, 0, "sata0_power"),
         };
 
         // Same component+role on a different instance must not collide.
@@ -54,10 +53,10 @@ public class SensorKeysTests
     [Theory]
     [InlineData("Package Power 0", "package_power_0")]
     [InlineData("package_power0", "package_power0")]
-    [InlineData("+12V Rail", "12v_rail")]
+    [InlineData("GPU Core Power", "gpu_core_power")]
     [InlineData("CPU-Core", "cpu_core")]
-    [InlineData("GPU Fan 1", "gpu_fan_1")]
-    [InlineData("  tmp   0  ", "tmp_0")]
+    [InlineData("Board Power 1", "board_power_1")]
+    [InlineData("  nvme   0  ", "nvme_0")]
     [InlineData("***", "")]
     public void SanitizeRole_NormalizesToKeySafeSlug(string raw, string expected)
     {
@@ -67,7 +66,7 @@ public class SensorKeysTests
     [Fact]
     public void SanitizeRole_ResultIsAsciiLowercase()
     {
-        var result = SensorKeys.SanitizeRole("Temperatur (CPU) — Kern 0");
+        var result = SensorKeys.SanitizeRole("CPU Package Power — Socket 0");
 
         Assert.Matches("^[a-z0-9_]*$", result);
     }
@@ -85,12 +84,12 @@ public class SensorKeysTests
     {
         // Keys are embedded directly into MQTT topics (<prefix>/<host>/<key>/state) and
         // subscription filters: '/' would add a topic level, '#' and '+' are wildcards.
-        var key = SensorKeys.Build(ComponentGroup.Motherboard, 12, "VRM Temperature 3");
+        var key = SensorKeys.Build(ComponentGroup.Motherboard, 12, "Board Power 3");
 
         Assert.DoesNotContain('#', key);
         Assert.DoesNotContain('/', key);
         Assert.DoesNotContain('+', key);
-        Assert.Equal("motherboard-12.vrm_temperature_3", key);
+        Assert.Equal("motherboard-12.board_power_3", key);
     }
 
     [Theory]
@@ -99,7 +98,7 @@ public class SensorKeysTests
     public void Build_NegativeIndex_Throws(int index)
     {
         Assert.Throws<ArgumentOutOfRangeException>(
-            () => SensorKeys.Build(ComponentGroup.Cpu, index, "tmp0"));
+            () => SensorKeys.Build(ComponentGroup.Cpu, index, "power1"));
     }
 
     [Fact]

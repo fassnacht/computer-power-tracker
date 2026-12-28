@@ -4,6 +4,17 @@ namespace Cpt.Core.Sensors;
 /// Logical hardware component groups. The set of groups mirrors the <c>collector.components</c>
 /// section of the configuration (see <c>CollectorOptions.DefaultComponentNames</c>); the
 /// normalized keys returned by <see cref="ComponentGroupExtensions.ToKey"/> are the YAML names.
+/// <para>
+/// <b>Power only (ticket #45):</b> the groups that existed solely for non-power telemetry are
+/// gone — <c>memory</c> (no power source exists: LHM's DIMM sensors are temperature-only,
+/// hwmon's memory-adjacent chips map to cpu/motherboard/storage, RAPL's dram channel would
+/// belong to cpu), <c>fans</c>, <c>voltages</c> and <c>temperatures</c> (cross-component
+/// groups for quantities the product no longer collects). The remaining groups are exactly
+/// the ones a power sensor can land in: cpu (RAPL package/core), gpu (amdgpu/nvidia-smi),
+/// motherboard (Super I/O/hwmon power channels — the D1 dedup context) and storage (nvme
+/// power). Config files that still carry the removed keys are inert: the loader warns
+/// "unknown configuration key 'collector.components.{key}' (ignored)" and drops them.
+/// </para>
 /// </summary>
 public enum ComponentGroup
 {
@@ -13,29 +24,17 @@ public enum ComponentGroup
     /// </summary>
     None = 0,
 
-    /// <summary>CPU package/core power, temperature and voltage sensors.</summary>
+    /// <summary>CPU power sensors (RAPL package/core).</summary>
     Cpu,
 
-    /// <summary>Discrete GPU sensors (power, temperature, fan).</summary>
+    /// <summary>Discrete GPU power sensors (amdgpu hwmon, nvidia-smi).</summary>
     Gpu,
 
-    /// <summary>Motherboard sensors (hwmon/WMI: temperatures, VRM, chipset).</summary>
+    /// <summary>Motherboard power sensors (hwmon/Super I/O power channels).</summary>
     Motherboard,
 
-    /// <summary>Memory modules (e.g. DIMM temperature sensors).</summary>
-    Memory,
-
-    /// <summary>Storage devices (NVMe/SATA temperature and power).</summary>
+    /// <summary>Storage device power sensors (NVMe/SATA).</summary>
     Storage,
-
-    /// <summary>Fan speed sensors across all components.</summary>
-    Fans,
-
-    /// <summary>Voltage rails (e.g. +12 V, +5 V, +3.3 V, VCCIN, CPU core).</summary>
-    Voltages,
-
-    /// <summary>Generic system/motherboard-wide temperature inputs.</summary>
-    Temperatures,
 }
 
 /// <summary>
@@ -49,11 +48,7 @@ public static class ComponentGroupExtensions
         [ComponentGroup.Cpu] = "cpu",
         [ComponentGroup.Gpu] = "gpu",
         [ComponentGroup.Motherboard] = "motherboard",
-        [ComponentGroup.Memory] = "memory",
         [ComponentGroup.Storage] = "storage",
-        [ComponentGroup.Fans] = "fans",
-        [ComponentGroup.Voltages] = "voltages",
-        [ComponentGroup.Temperatures] = "temperatures",
     };
 
     private static readonly Dictionary<string, ComponentGroup> ByKey =

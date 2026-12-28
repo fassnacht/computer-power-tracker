@@ -52,36 +52,12 @@ public class HaDiscoveryConfigBuilderTests
             payload);
     }
 
-    [Fact]
-    public void Build_FanSensor_MatchesGoldenPayload_NoDeviceClass()
-    {
-        // Golden contract for the Fan mapping: HA has NO RPM/fan-speed sensor device
-        // class (the closest, "speed", only supports velocity units — not RPM), so the
-        // fan sensor publishes as a GENERIC sensor carrying unit_of_measurement "RPM" —
-        // device_class omitted entirely (a wrong device_class is worse than none).
-        var payload = HaDiscoveryConfigBuilder.Build(
-            Sensor("fans-0.fan1", "Fan 1", SensorType.Fan),
-            GoldenContext);
-
-        Assert.Equal(
-            """
-            {"name":"Fan 1","unique_id":"cpt_testhost_fans-0.fan1","state_topic":"cpt/testhost/fans-0.fan1/state","value_template":"{{ value_json.value }}","unit_of_measurement":"RPM","state_class":"measurement","availability_topic":"cpt/testhost/availability","expire_after":30,"origin":{"name":"computer-power-tracker","sw_version":"1.2.3","support_url":"https://github.com/fassnacht/computer-power-tracker"},"device":{"identifiers":["computer-power-tracker-testhost"],"name":"TestHost","manufacturer":"computer-power-tracker","model":"Linux X64","sw_version":"1.2.3"}}
-            """,
-            payload);
-
-        using var document = JsonDocument.Parse(payload);
-        Assert.False(document.RootElement.TryGetProperty("device_class", out _));
-    }
-
     [Theory]
-    // The deliberate per-SensorType mapping decisions (ticket #5): unit, device_class
-    // (null = omitted — no matching HA device class), state_class. Every enum value of
-    // Cpt.Core.Sensors.SensorType is covered; a new enum value without a deliberate
-    // mapping stays a generic sensor (the builder's defensive default).
+    // The deliberate per-SensorType mapping decisions (ticket #5; ticket #45 power-only
+    // cut): unit, device_class (null = omitted — no matching HA device class),
+    // state_class. Power is the only remaining enum value; a new enum value without a
+    // deliberate mapping stays a generic sensor (the builder's defensive default).
     [InlineData(SensorType.Power, "W", "power", "measurement")]
-    [InlineData(SensorType.Temperature, "°C", "temperature", "measurement")]
-    [InlineData(SensorType.Fan, "RPM", null, "measurement")]
-    [InlineData(SensorType.Voltage, "V", "voltage", "measurement")]
     public void Build_MapsEverySensorTypePerTheMappingTable(SensorType type, string unit, string? deviceClass, string stateClass)
     {
         var payload = HaDiscoveryConfigBuilder.Build(Sensor("cpu-0.x", "X", type), GoldenContext);

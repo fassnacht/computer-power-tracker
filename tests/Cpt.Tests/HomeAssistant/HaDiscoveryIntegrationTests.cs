@@ -36,14 +36,14 @@ public class HaDiscoveryIntegrationTests
     private static HardwareSensor CpuPower(string key = "cpu-0.package_power0", double value = 62.5) =>
         SamplingTestDoubles.Sensor(key, ComponentGroup.Cpu, SensorType.Power, value, "CPU Package Power");
 
-    private static HardwareSensor MbTemp() =>
-        SamplingTestDoubles.Sensor("motherboard-0.tmp0", ComponentGroup.Motherboard, SensorType.Temperature, 44.0, "MB Temp");
+    private static HardwareSensor MbPower() =>
+        SamplingTestDoubles.Sensor("motherboard-0.power1", ComponentGroup.Motherboard, SensorType.Power, 44.0, "Board Power");
 
-    private static HardwareSensor Fan() =>
-        SamplingTestDoubles.Sensor("fans-0.fan1", ComponentGroup.Fans, SensorType.Fan, 1200, "Fan 1");
+    private static HardwareSensor GpuPower() =>
+        SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 285.0, "GPU Core Power");
 
-    private static HardwareSensor Voltage() =>
-        SamplingTestDoubles.Sensor("voltages-0.v12", ComponentGroup.Voltages, SensorType.Voltage, 12.1, "+12V");
+    private static HardwareSensor StoragePower() =>
+        SamplingTestDoubles.Sensor("storage-0.nvme0_power", ComponentGroup.Storage, SensorType.Power, 4.2, "NVMe 0 Power");
 
     /// <summary>
     /// The discovery topic for one SANITIZED object_id segment. C1 review: HA's
@@ -119,8 +119,9 @@ public class HaDiscoveryIntegrationTests
         await discovery.StartAsync(CancellationToken.None);
         try
         {
-            // One sensor per mapped SensorType value — the full mapping table end-to-end.
-            publisher.Enqueue([CpuPower(), MbTemp(), Fan(), Voltage()]);
+            // Four power sensors across the component groups (ticket #45: every
+            // collected sensor is power — one device_class end-to-end).
+            publisher.Enqueue([CpuPower(), MbPower(), GpuPower(), StoragePower()]);
 
             await SamplingTestDoubles.WaitUntilAsync(
                 () => broker.CapturedDiscovery.Count >= 4,
@@ -132,9 +133,9 @@ public class HaDiscoveryIntegrationTests
             // at least one config (golden sanitized topics: dots → '_').
             await SamplingTestDoubles.WaitUntilAsync(
                 () => broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("cpu-0_package_power0")) >= 1
-                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("motherboard-0_tmp0")) >= 1
-                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("fans-0_fan1")) >= 1
-                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("voltages-0_v12")) >= 1,
+                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("motherboard-0_power1")) >= 1
+                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("gpu-0_core_power")) >= 1
+                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("storage-0_nvme0_power")) >= 1,
                 timeoutMilliseconds: 5000,
                 because: "every one of the four sensor topics must have at least one discovery config");
 
@@ -153,14 +154,14 @@ public class HaDiscoveryIntegrationTests
                     case var t when t == DiscoveryTopic("cpu-0_package_power0"):
                         AssertDiscoveryConfig(message, "cpu-0.package_power0", "CPU Package Power", "W", "power");
                         break;
-                    case var t when t == DiscoveryTopic("motherboard-0_tmp0"):
-                        AssertDiscoveryConfig(message, "motherboard-0.tmp0", "MB Temp", "°C", "temperature");
+                    case var t when t == DiscoveryTopic("motherboard-0_power1"):
+                        AssertDiscoveryConfig(message, "motherboard-0.power1", "Board Power", "W", "power");
                         break;
-                    case var t when t == DiscoveryTopic("fans-0_fan1"):
-                        AssertDiscoveryConfig(message, "fans-0.fan1", "Fan 1", "RPM", null); // no HA device class for RPM
+                    case var t when t == DiscoveryTopic("gpu-0_core_power"):
+                        AssertDiscoveryConfig(message, "gpu-0.core_power", "GPU Core Power", "W", "power");
                         break;
-                    case var t when t == DiscoveryTopic("voltages-0_v12"):
-                        AssertDiscoveryConfig(message, "voltages-0.v12", "+12V", "V", "voltage");
+                    case var t when t == DiscoveryTopic("storage-0_nvme0_power"):
+                        AssertDiscoveryConfig(message, "storage-0.nvme0_power", "NVMe 0 Power", "W", "power");
                         break;
                     default:
                         Assert.Fail($"Unexpected discovery topic: {message.Topic}");
@@ -198,7 +199,7 @@ public class HaDiscoveryIntegrationTests
         // 2 configs per topic after the first connect. (The connect/enqueue race in the
         // other direction would make counts ambiguous — see the tolerant assertions in
         // the first test.)
-        publisher.Enqueue([CpuPower(), MbTemp()]);
+        publisher.Enqueue([CpuPower(), MbPower()]);
 
         await publisher.StartAsync(CancellationToken.None);
         await discovery.StartAsync(CancellationToken.None);
@@ -207,7 +208,7 @@ public class HaDiscoveryIntegrationTests
             // First connect: both configs arrive (tracking path + connect re-queue).
             await SamplingTestDoubles.WaitUntilAsync(
                 () => broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("cpu-0_package_power0")) >= 2
-                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("motherboard-0_tmp0")) >= 2,
+                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("motherboard-0_power1")) >= 2,
                 timeoutMilliseconds: 5000,
                 because: "both discovery configs should reach the broker after the first connect");
 
@@ -225,15 +226,15 @@ public class HaDiscoveryIntegrationTests
                 because: "the publisher should reconnect after the forced disconnect");
             await SamplingTestDoubles.WaitUntilAsync(
                 () => broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("cpu-0_package_power0")) > 2
-                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("motherboard-0_tmp0")) > 2,
+                   && broker.CapturedDiscovery.Count(m => m.Topic == DiscoveryTopic("motherboard-0_power1")) > 2,
                 timeoutMilliseconds: 8000,
                 because: "the reconnect should re-publish every discovery config");
 
             // A sensor first seen while CONNECTED gets its config immediately (not only
             // at the next connect) — the tracking path publishes through the live delegate.
-            publisher.Enqueue([Voltage()]);
+            publisher.Enqueue([StoragePower()]);
             await SamplingTestDoubles.WaitUntilAsync(
-                () => broker.CapturedDiscovery.Any(m => m.Topic == DiscoveryTopic("voltages-0_v12")),
+                () => broker.CapturedDiscovery.Any(m => m.Topic == DiscoveryTopic("storage-0_nvme0_power")),
                 timeoutMilliseconds: 5000,
                 because: "the new sensor's config should publish right away");
 

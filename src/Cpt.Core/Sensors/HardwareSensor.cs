@@ -22,7 +22,8 @@ public sealed record HardwareSensor
     /// <summary>The component group this sensor belongs to.</summary>
     public required ComponentGroup Component { get; init; }
 
-    /// <summary>The physical quantity measured (power, temperature, fan speed, voltage).</summary>
+    /// <summary>The physical quantity measured. Ticket #45 (power-only cut): power is
+    /// the only remaining quantity — see <see cref="SensorType"/>.</summary>
     public required SensorType Type { get; init; }
 
     /// <summary>Current value in the unit implied by <see cref="Type"/> (see <see cref="Unit"/>).</summary>

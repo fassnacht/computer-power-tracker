@@ -49,14 +49,10 @@ collector:
 
   # Level 1: component groups (coarse on/off)
   components:
-    cpu:          { enabled: true }
-    gpu:          { enabled: true }
-    motherboard:  { enabled: true }
-    memory:       { enabled: true }
-    storage:      { enabled: true }
-    fans:         { enabled: true }
-    voltages:     { enabled: true }
-    temperatures: { enabled: true }
+    cpu:         { enabled: true }
+    gpu:         { enabled: true }
+    motherboard: { enabled: true }
+    storage:     { enabled: true }
 
   # Level 2: per-sensor filtering. Pipeline order: component toggles (above) →
   # sensor-type allow-list → include/exclude patterns → per-sensor overrides →

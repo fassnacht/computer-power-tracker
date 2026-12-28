@@ -54,18 +54,21 @@ public class SensorStatePayloadTests
     }
 
     [Fact]
-    public void Build_MapsTypeAndUnitPerSensorType()
+    public void Build_MapsTypeAndUnit()
     {
-        var fan = SamplingTestDoubles.Sensor("fans-0.fan1", ComponentGroup.Fans, SensorType.Fan, 1200, "Fan");
-        var voltage = SamplingTestDoubles.Sensor("voltages-0.v12", ComponentGroup.Voltages, SensorType.Voltage, 12.1, "+12V");
+        // Ticket #45: power is the only sensor type — the MQTT payload shape is
+        // unchanged ("type": "power", "unit": "W" for every sensor), which is exactly
+        // what the single-value SensorType enum preserves.
+        var cpuPower = SamplingTestDoubles.Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
+        var gpuPower = SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 285.0, "GPU Core Power");
 
-        using var fanJson = JsonDocument.Parse(SensorStatePayload.Build(fan, DateTimeOffset.UtcNow));
-        using var voltageJson = JsonDocument.Parse(SensorStatePayload.Build(voltage, DateTimeOffset.UtcNow));
+        using var cpuJson = JsonDocument.Parse(SensorStatePayload.Build(cpuPower, DateTimeOffset.UtcNow));
+        using var gpuJson = JsonDocument.Parse(SensorStatePayload.Build(gpuPower, DateTimeOffset.UtcNow));
 
-        Assert.Equal("fan", fanJson.RootElement.GetProperty("type").GetString());
-        Assert.Equal("RPM", fanJson.RootElement.GetProperty("unit").GetString());
-        Assert.Equal("voltage", voltageJson.RootElement.GetProperty("type").GetString());
-        Assert.Equal("V", voltageJson.RootElement.GetProperty("unit").GetString());
+        Assert.Equal("power", cpuJson.RootElement.GetProperty("type").GetString());
+        Assert.Equal("W", cpuJson.RootElement.GetProperty("unit").GetString());
+        Assert.Equal("power", gpuJson.RootElement.GetProperty("type").GetString());
+        Assert.Equal("W", gpuJson.RootElement.GetProperty("unit").GetString());
     }
 
     [Fact]

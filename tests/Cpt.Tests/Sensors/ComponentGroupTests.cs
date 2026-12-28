@@ -5,7 +5,9 @@ namespace Cpt.Tests.Sensors;
 
 /// <summary>
 /// Component group and sensor type normalization, including the consistency guarantee with
-/// the configuration system (collector.components uses the same normalized keys).
+/// the configuration system (collector.components uses the same normalized keys). Ticket
+/// #45 (power-only cut): the groups/sensor types that existed for non-power telemetry are
+/// gone — the removed keys must now FAIL to parse (stale config keys are inert).
 /// </summary>
 public class ComponentGroupTests
 {
@@ -13,11 +15,7 @@ public class ComponentGroupTests
     [InlineData(ComponentGroup.Cpu, "cpu")]
     [InlineData(ComponentGroup.Gpu, "gpu")]
     [InlineData(ComponentGroup.Motherboard, "motherboard")]
-    [InlineData(ComponentGroup.Memory, "memory")]
     [InlineData(ComponentGroup.Storage, "storage")]
-    [InlineData(ComponentGroup.Fans, "fans")]
-    [InlineData(ComponentGroup.Voltages, "voltages")]
-    [InlineData(ComponentGroup.Temperatures, "temperatures")]
     public void ToKey_And_TryParseKey_RoundTrip(ComponentGroup group, string key)
     {
         Assert.Equal(key, group.ToKey());
@@ -30,10 +28,16 @@ public class ComponentGroupTests
     [InlineData("cpu0")]
     [InlineData("")]
     [InlineData(null)]
+    [InlineData("memory")]       // ticket #45: removed groups no longer parse …
+    [InlineData("fans")]
+    [InlineData("voltages")]
+    [InlineData("temperatures")]
     public void TryParseKey_UnknownKey_ReturnsFalse(string? key)
     {
         // None (the enum default) is an explicit invalid sentinel — a failed parse must
-        // never be mistaken for a real group like Cpu.
+        // never be mistaken for a real group like Cpu. The removed non-power group keys
+        // (ticket #45) land here too: a config carrying them gets the loader's
+        // "unknown configuration key … (ignored)" warning and is dropped.
         Assert.Equal(ComponentGroup.None, default(ComponentGroup));
 
         Assert.False(ComponentGroupExtensions.TryParseKey(key, out var group));
@@ -59,11 +63,9 @@ public class ComponentGroupTests
 
     [Theory]
     [InlineData(SensorType.Power, "W")]
-    [InlineData(SensorType.Temperature, "°C")]
-    [InlineData(SensorType.Fan, "RPM")]
-    [InlineData(SensorType.Voltage, "V")]
     public void SensorType_UnitIsFixedPerType(SensorType type, string expectedUnit)
     {
+        // Ticket #45: power is the only remaining sensor type.
         Assert.Equal(expectedUnit, type.GetUnit());
     }
 
@@ -72,14 +74,14 @@ public class ComponentGroupTests
     {
         var sensor = new HardwareSensor
         {
-            Key = SensorKeys.Build(ComponentGroup.Fans, 0, "cpu_fan0"),
-            Component = ComponentGroup.Fans,
-            Type = SensorType.Fan,
-            Value = 1200,
-            Name = "CPU Fan",
+            Key = SensorKeys.Build(ComponentGroup.Gpu, 0, "core_power"),
+            Component = ComponentGroup.Gpu,
+            Type = SensorType.Power,
+            Value = 285,
+            Name = "GPU Core Power",
         };
 
-        Assert.Equal("RPM", sensor.Unit);
-        Assert.Equal("fans-0.cpu_fan0", sensor.Key);
+        Assert.Equal("W", sensor.Unit);
+        Assert.Equal("gpu-0.core_power", sensor.Key);
     }
 }

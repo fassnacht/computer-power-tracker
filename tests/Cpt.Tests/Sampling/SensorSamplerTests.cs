@@ -16,13 +16,13 @@ public class SensorSamplerTests
         // Registration order deliberately opposite of ordinal key order; two collectors.
         var gpu = new StubSensorCollector("gpu", SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 285.0));
         var cpu = new StubSensorCollector("cpu",
-            SamplingTestDoubles.Sensor("cpu-0.tmp0", ComponentGroup.Cpu, SensorType.Temperature, 54.0),
+            SamplingTestDoubles.Sensor("cpu-0.power1", ComponentGroup.Cpu, SensorType.Power, 54.0),
             SamplingTestDoubles.Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5));
 
         var outcome = await SensorSampler.SampleOnceAsync([cpu, gpu]);
 
         Assert.Equal(
-            ["cpu-0.package_power0", "cpu-0.tmp0", "gpu-0.core_power"],
+            ["cpu-0.package_power0", "cpu-0.power1", "gpu-0.core_power"],
             outcome.Sensors.Select(s => s.Key));
         Assert.Empty(outcome.DuplicateKeys);
         Assert.Empty(outcome.FailedCollectors);
@@ -64,7 +64,7 @@ public class SensorSamplerTests
     public async Task SampleOnceAsync_FailingCollector_IsIsolated_AndOthersAreStillRead()
     {
         var failing = new StubSensorCollector("bad", _ => throw new InvalidOperationException("sensor bus exploded"));
-        var healthy = new StubSensorCollector("good", SamplingTestDoubles.Sensor("cpu-0.tmp0", ComponentGroup.Cpu, SensorType.Temperature, 54.0));
+        var healthy = new StubSensorCollector("good", SamplingTestDoubles.Sensor("cpu-0.power1", ComponentGroup.Cpu, SensorType.Power, 54.0));
 
         var outcome = await SensorSampler.SampleOnceAsync([failing, healthy]);
 
@@ -72,7 +72,7 @@ public class SensorSamplerTests
         Assert.Equal("bad", failure.Name);
         Assert.Equal("sensor bus exploded", failure.Message);
         Assert.Single(outcome.Sensors); // the healthy collector's sensor survived
-        Assert.Equal("cpu-0.tmp0", outcome.Sensors[0].Key);
+        Assert.Equal("cpu-0.power1", outcome.Sensors[0].Key);
     }
 
     [Fact]
@@ -93,7 +93,7 @@ public class SensorSamplerTests
         // An OCE that is NOT caused by our shutdown token must not be treated as shutdown:
         // record it as a collector failure so the loop keeps running.
         var odd = new StubSensorCollector("odd", _ => throw new OperationCanceledException("collector gave up on its own"));
-        var healthy = new StubSensorCollector("good", SamplingTestDoubles.Sensor("cpu-0.tmp0", ComponentGroup.Cpu, SensorType.Temperature));
+        var healthy = new StubSensorCollector("good", SamplingTestDoubles.Sensor("cpu-0.power1", ComponentGroup.Cpu, SensorType.Power));
 
         var outcome = await SensorSampler.SampleOnceAsync([odd, healthy]);
 
@@ -123,7 +123,7 @@ public class SensorSamplerTests
     {
         var sensors = new[]
         {
-            SamplingTestDoubles.Sensor("cpu-0.tmp0", ComponentGroup.Cpu, SensorType.Temperature),
+            SamplingTestDoubles.Sensor("cpu-0.power1", ComponentGroup.Cpu, SensorType.Power),
             SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power),
         };
 

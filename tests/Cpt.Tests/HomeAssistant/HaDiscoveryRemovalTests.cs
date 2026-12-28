@@ -21,8 +21,8 @@ namespace Cpt.Tests.HomeAssistant;
 public class HaDiscoveryRemovalTests
 {
     private const string CpuPowerKey = "cpu-0.package_power0";
-    private const string FanKey = "fans-0.fan1";
-    private const string FanTopic = "homeassistant/sensor/testhost/fans-0_fan1/config";
+    private const string GpuPowerKey = "gpu-0.core_power";
+    private const string GpuPowerTopic = "homeassistant/sensor/testhost/gpu-0_core_power/config";
 
     private static MqttOptions CreateMqttOptions() => new()
     {
@@ -34,8 +34,8 @@ public class HaDiscoveryRemovalTests
     private static HardwareSensor CpuPower() =>
         SamplingTestDoubles.Sensor(CpuPowerKey, ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
 
-    private static HardwareSensor Fan(string? name = "Fan 1") =>
-        SamplingTestDoubles.Sensor(FanKey, ComponentGroup.Fans, SensorType.Fan, 1200, name);
+    private static HardwareSensor GpuPower(string? name = "GPU Core Power") =>
+        SamplingTestDoubles.Sensor(GpuPowerKey, ComponentGroup.Gpu, SensorType.Power, 285.0, name);
 
     private static (HaDiscoveryPublisher Discovery, CapturingDiscoveryLogger Logger) CreateDiscovery()
     {
@@ -55,7 +55,7 @@ public class HaDiscoveryRemovalTests
     public void Vanish_AfterTwoAbsentCycles_QueuesTheEmptyRetainedRemovalConfig()
     {
         var (discovery, _) = CreateDiscovery();
-        discovery.TrackSensors([CpuPower(), Fan()]);
+        discovery.TrackSensors([CpuPower(), GpuPower()]);
         Assert.Equal(2, discovery.TrackedSensors.Count);
 
         // Absent cycle 1 — within the grace window (VanishRemovalGraceCycles = 2): the
@@ -69,9 +69,9 @@ public class HaDiscoveryRemovalTests
         // config topic — HA's documented removal mechanism) is queued, and the sensor is
         // dropped from tracking so the reconnect re-queue cannot resurrect it.
         discovery.TrackSensors([CpuPower()]);
-        var removal = Assert.Single(discovery.PendingConfigs, c => c.Topic == FanTopic && c.Payload == "");
+        var removal = Assert.Single(discovery.PendingConfigs, c => c.Topic == GpuPowerTopic && c.Payload == "");
         Assert.NotNull(removal);
-        Assert.Single(discovery.TrackedSensors, s => s.Key == CpuPowerKey); // the fan is gone, the cpu stays
+        Assert.Single(discovery.TrackedSensors, s => s.Key == CpuPowerKey); // the gpu sensor is gone, the cpu stays
 
         // The removal happens ONCE — the dropped sensor is no longer enumerated.
         var pendingAfterRemoval = discovery.PendingConfigs.Count;
@@ -83,18 +83,18 @@ public class HaDiscoveryRemovalTests
     public void Vanish_ReturnWithinGrace_ResetsTheCounter()
     {
         var (discovery, _) = CreateDiscovery();
-        discovery.TrackSensors([CpuPower(), Fan()]);
+        discovery.TrackSensors([CpuPower(), GpuPower()]);
 
         discovery.TrackSensors([CpuPower()]);        // absent 1
-        discovery.TrackSensors([CpuPower(), Fan()]); // back — the counter resets
+        discovery.TrackSensors([CpuPower(), GpuPower()]); // back — the counter resets
         discovery.TrackSensors([CpuPower()]);        // absent 1 again (not 2)
 
         Assert.Equal(2, discovery.TrackedSensors.Count);
         Assert.DoesNotContain(discovery.PendingConfigs, c => c.Payload.Length == 0);
 
         discovery.TrackSensors([CpuPower()]); // absent 2 — removal now
-        Assert.Single(discovery.PendingConfigs, c => c.Topic == FanTopic && c.Payload == "");
-        // (the original fan config is still queued too — the drain loop has not run.)
+        Assert.Single(discovery.PendingConfigs, c => c.Topic == GpuPowerTopic && c.Payload == "");
+        // (the original gpu config is still queued too — the drain loop has not run.)
     }
 
     // ---------------------------------------------------------------------
@@ -109,7 +109,7 @@ public class HaDiscoveryRemovalTests
         // One malformed sensor (blank resolved name — reachable via YAML overrides) in a
         // batch of healthy sensors: the healthy one is tracked + queued as usual, the
         // malformed one is skipped for ITSELF alone.
-        discovery.TrackSensors([CpuPower(), Fan(name: "   ")]);
+        discovery.TrackSensors([CpuPower(), GpuPower(name: "   ")]);
 
         Assert.Single(discovery.TrackedSensors, s => s.Key == CpuPowerKey);
         var config = Assert.Single(discovery.PendingConfigs);
@@ -117,7 +117,7 @@ public class HaDiscoveryRemovalTests
         Assert.NotEqual("", config.Payload); // a real config, not a removal
 
         var warning = Assert.Single(logger.Entries, e => e.Level == LogLevel.Warning);
-        Assert.Contains(FanKey, warning.Message, StringComparison.Ordinal);
+        Assert.Contains(GpuPowerKey, warning.Message, StringComparison.Ordinal);
         Assert.Contains("malformed", warning.Message, StringComparison.Ordinal);
     }
 
@@ -127,40 +127,40 @@ public class HaDiscoveryRemovalTests
         var (discovery, logger) = CreateDiscovery();
 
         // Episode 1: Warning on the first occurrence, Debug on the repeats.
-        discovery.TrackSensors([CpuPower(), Fan(name: "")]);
-        discovery.TrackSensors([CpuPower(), Fan(name: "")]);
-        discovery.TrackSensors([CpuPower(), Fan(name: "")]);
+        discovery.TrackSensors([CpuPower(), GpuPower(name: "")]);
+        discovery.TrackSensors([CpuPower(), GpuPower(name: "")]);
+        discovery.TrackSensors([CpuPower(), GpuPower(name: "")]);
 
         var warnings = logger.Entries
-            .Where(e => e.Level == LogLevel.Warning && e.Message.Contains(FanKey, StringComparison.Ordinal))
+            .Where(e => e.Level == LogLevel.Warning && e.Message.Contains(GpuPowerKey, StringComparison.Ordinal))
             .ToList();
         Assert.Single(warnings);
         Assert.Equal(2, logger.Entries.Count(
-            e => e.Level == LogLevel.Debug && e.Message.Contains(FanKey, StringComparison.Ordinal)));
+            e => e.Level == LogLevel.Debug && e.Message.Contains(GpuPowerKey, StringComparison.Ordinal)));
 
         // Recovery: the sensor is healthy again — the episode resets...
-        discovery.TrackSensors([CpuPower(), Fan()]);
+        discovery.TrackSensors([CpuPower(), GpuPower()]);
         Assert.Equal(2, discovery.TrackedSensors.Count);
 
         // ...so a NEW episode warns again (the state-change pattern, not a permanent mute).
-        discovery.TrackSensors([CpuPower(), Fan(name: "")]);
+        discovery.TrackSensors([CpuPower(), GpuPower(name: "")]);
         Assert.Equal(2, logger.Entries.Count(
-            e => e.Level == LogLevel.Warning && e.Message.Contains(FanKey, StringComparison.Ordinal)));
+            e => e.Level == LogLevel.Warning && e.Message.Contains(GpuPowerKey, StringComparison.Ordinal)));
     }
 
     [Fact]
     public void R1_MalformedWhilePresent_KeepsTheLastKnownGoodEntry()
     {
         var (discovery, logger) = CreateDiscovery();
-        discovery.TrackSensors([Fan()]); // healthy, tracked + queued
+        discovery.TrackSensors([GpuPower()]); // healthy, tracked + queued
 
         // The sensor turns malformed mid-run but is STILL PRESENT in the batch: its
         // last-known-good tracked entry survives (the reconnect re-publish keeps working),
         // and presence cancels any removal counting.
-        discovery.TrackSensors([Fan(name: "")]);
+        discovery.TrackSensors([GpuPower(name: "")]);
 
         Assert.Single(discovery.TrackedSensors);
-        Assert.Equal("Fan 1", discovery.TrackedSensors[FanKey].Name); // last-known-good inputs
+        Assert.Equal("GPU Core Power", discovery.TrackedSensors[GpuPowerKey].Name); // last-known-good inputs
         Assert.Single(discovery.PendingConfigs); // only the original config — nothing new queued
         Assert.Single(logger.Entries, e => e.Level == LogLevel.Warning); // the episode started
     }
@@ -173,7 +173,7 @@ public class HaDiscoveryRemovalTests
         // builder's fail-fast contract on BOTH fields — a blank topic level (which would
         // create an empty discovery topic node) never reaches the config builder.
         var (discovery, logger) = CreateDiscovery();
-        var emptyKeySensor = SamplingTestDoubles.Sensor("", ComponentGroup.Fans, SensorType.Fan, 1.0, "Empty Key");
+        var emptyKeySensor = SamplingTestDoubles.Sensor("", ComponentGroup.Gpu, SensorType.Power, 1.0, "Empty Key");
 
         discovery.TrackSensors([CpuPower(), emptyKeySensor]);
 

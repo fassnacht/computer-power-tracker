@@ -36,12 +36,12 @@ public class HaDiscoveryRemovalIntegrationTests
     private static HardwareSensor CpuPower() =>
         SamplingTestDoubles.Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
 
-    private static HardwareSensor Fan() =>
-        SamplingTestDoubles.Sensor("fans-0.fan1", ComponentGroup.Fans, SensorType.Fan, 1200, "Fan 1");
+    private static HardwareSensor GpuPower() =>
+        SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 285.0, "GPU Core Power");
 
     // Golden sanitized discovery topics (dots → '_' — HA's discovery-topic matcher).
     private static string CpuTopic => $"homeassistant/sensor/{HostSegment}/cpu-0_package_power0/config";
-    private static string FanTopic => $"homeassistant/sensor/{HostSegment}/fans-0_fan1/config";
+    private static string GpuPowerTopic => $"homeassistant/sensor/{HostSegment}/gpu-0_core_power/config";
 
     [Fact]
     public async Task VanishedSensor_EmptyRetainedPayloadReachesBroker_ReconnectDoesNotResurrect()
@@ -56,7 +56,7 @@ public class HaDiscoveryRemovalIntegrationTests
         // Enqueue BEFORE starting: the sensors are tracked + their configs queued while
         // the publisher is still disconnected — a deterministic baseline (the same shape
         // as the reconnect test in HaDiscoveryIntegrationTests).
-        publisher.Enqueue([CpuPower(), Fan()]);
+        publisher.Enqueue([CpuPower(), GpuPower()]);
 
         await publisher.StartAsync(CancellationToken.None);
         await discovery.StartAsync(CancellationToken.None);
@@ -65,25 +65,25 @@ public class HaDiscoveryRemovalIntegrationTests
             // Baseline: both real configs reach the broker.
             await SamplingTestDoubles.WaitUntilAsync(
                 () => broker.CapturedDiscovery.Any(m => m.Topic == CpuTopic && m.Payload.Length > 0)
-                     && broker.CapturedDiscovery.Any(m => m.Topic == FanTopic && m.Payload.Length > 0),
+                     && broker.CapturedDiscovery.Any(m => m.Topic == GpuPowerTopic && m.Payload.Length > 0),
                 timeoutMilliseconds: 5000,
                 because: "both discovery configs should reach the broker");
 
-            // The fan vanishes: two consecutive absent cycles (the grace window) confirm
+            // The gpu sensor vanishes: two consecutive absent cycles (the grace window) confirm
             // it is really gone → the removal is queued.
             publisher.Enqueue([CpuPower()]);
             publisher.Enqueue([CpuPower()]);
 
             // HA's documented removal mechanism: an EMPTY payload (retained — configs are
-            // always retained) on the fan's discovery config topic.
+            // always retained) on the gpu sensor's discovery config topic.
             await SamplingTestDoubles.WaitUntilAsync(
-                () => broker.CapturedDiscovery.Any(m => m.Topic == FanTopic && m.Payload.Length == 0 && m.Retain),
+                () => broker.CapturedDiscovery.Any(m => m.Topic == GpuPowerTopic && m.Payload.Length == 0 && m.Retain),
                 timeoutMilliseconds: 5000,
                 because: "the empty removal payload should reach the broker");
 
-            // Snapshots AFTER the removal landed: no further fan config can be in flight
-            // (the fan is no longer tracked; the reconnect has not happened yet).
-            var fanCountAfterRemoval = broker.CapturedDiscovery.Count(m => m.Topic == FanTopic);
+            // Snapshots AFTER the removal landed: no further gpu config can be in flight
+            // (the gpu sensor is no longer tracked; the reconnect has not happened yet).
+            var gpuCountAfterRemoval = broker.CapturedDiscovery.Count(m => m.Topic == GpuPowerTopic);
             var cpuCountBeforeReconnect = broker.CapturedDiscovery.Count(m => m.Topic == CpuTopic);
 
             // Reconnect: the still-tracked sensor's config is re-published ...
@@ -99,8 +99,8 @@ public class HaDiscoveryRemovalIntegrationTests
 
             // ... but the REMOVED sensor is not resurrected: its topic gained nothing
             // since the removal (the re-publish enumerates the tracked set, which no
-            // longer contains the fan).
-            Assert.Equal(fanCountAfterRemoval, broker.CapturedDiscovery.Count(m => m.Topic == FanTopic));
+            // longer contains the gpu sensor).
+            Assert.Equal(gpuCountAfterRemoval, broker.CapturedDiscovery.Count(m => m.Topic == GpuPowerTopic));
         }
         finally
         {

@@ -54,8 +54,8 @@ internal sealed class CapturingDiscoveryLogger : ILogger<HaDiscoveryPublisher>
 public class HaDiscoveryPublisherTests
 {
     private const string CpuPowerKey = "cpu-0.package_power0";
-    private const string GpuTempKey = "gpu-0.core_temp";
-    private const string FanKey = "fans-0.fan1";
+    private const string GpuPowerKey = "gpu-0.core_power";
+    private const string StoragePowerKey = "storage-0.nvme0_power";
 
     private static MqttOptions CreateMqttOptions(string deviceName = "") => new()
     {
@@ -76,8 +76,16 @@ public class HaDiscoveryPublisherTests
     private static HaDiscoveryPublisher CreateDiscovery(MqttPublisher publisher, string deviceName = "", int intervalSeconds = 10) =>
         new(publisher, CreateMqttOptions(deviceName), CreateCollectorOptions(intervalSeconds), new CapturingDiscoveryLogger(), machineHostName: "TestHost");
 
-    private static HardwareSensor Sensor(string key, SensorType type, string name) =>
-        SamplingTestDoubles.Sensor(key, type == SensorType.Power ? ComponentGroup.Cpu : ComponentGroup.Fans, type, 1.0, name);
+    // Ticket #45: every collected sensor is power — the group follows the key's prefix.
+    private static HardwareSensor Sensor(string key, string name) =>
+        SamplingTestDoubles.Sensor(
+            key,
+            key.StartsWith("gpu-", StringComparison.Ordinal) ? ComponentGroup.Gpu
+                : key.StartsWith("storage-", StringComparison.Ordinal) ? ComponentGroup.Storage
+                : ComponentGroup.Cpu,
+            SensorType.Power,
+            1.0,
+            name);
 
     [Fact]
     public void TrackSensors_ViaPublisherSeam_QueuesConfigsForNewSensorsOnly()
@@ -86,29 +94,29 @@ public class HaDiscoveryPublisherTests
         var discovery = CreateDiscovery(publisher);
 
         // First cycle: every sensor is new → one config per sensor, queued for publishing.
-        publisher.Enqueue([Sensor(CpuPowerKey, SensorType.Power, "CPU Package Power"), Sensor(GpuTempKey, SensorType.Temperature, "GPU Temp")]);
+        publisher.Enqueue([Sensor(CpuPowerKey, "CPU Package Power"), Sensor(GpuPowerKey, "GPU Core Power")]);
         Assert.Equal(2, discovery.PendingConfigCount);
         Assert.Equal(2, discovery.TrackedSensors.Count);
 
         // Repeated cycles: the same keys must NOT re-queue (the broker retains the configs;
         // re-publishing happens on connect, not per cycle).
-        publisher.Enqueue([Sensor(CpuPowerKey, SensorType.Power, "CPU Package Power"), Sensor(GpuTempKey, SensorType.Temperature, "GPU Temp")]);
+        publisher.Enqueue([Sensor(CpuPowerKey, "CPU Package Power"), Sensor(GpuPowerKey, "GPU Core Power")]);
         Assert.Equal(2, discovery.PendingConfigCount);
 
         // A new sensor joins: exactly its config is queued.
-        publisher.Enqueue([Sensor(CpuPowerKey, SensorType.Power, "CPU Package Power"), Sensor(FanKey, SensorType.Fan, "Fan 1")]);
+        publisher.Enqueue([Sensor(CpuPowerKey, "CPU Package Power"), Sensor(StoragePowerKey, "NVMe 0 Power")]);
         Assert.Equal(3, discovery.PendingConfigCount);
         Assert.Equal(3, discovery.TrackedSensors.Count);
 
         // The queued configs carry the designed topics + the resolved sensor inputs
         // (C1 review: the discovery topic's key level is sanitized, '.' → '_').
-        var fanConfig = discovery.PendingConfigs.Single(c => c.Topic == "homeassistant/sensor/testhost/fans-0_fan1/config");
-        using (var document = JsonDocument.Parse(fanConfig.Payload))
+        var storageConfig = discovery.PendingConfigs.Single(c => c.Topic == "homeassistant/sensor/testhost/storage-0_nvme0_power/config");
+        using (var document = JsonDocument.Parse(storageConfig.Payload))
         {
             var root = document.RootElement;
-            Assert.Equal("Fan 1", root.GetProperty("name").GetString());
-            Assert.Equal("cpt_testhost_fans-0.fan1", root.GetProperty("unique_id").GetString());
-            Assert.Equal("cpt/testhost/fans-0.fan1/state", root.GetProperty("state_topic").GetString());
+            Assert.Equal("NVMe 0 Power", root.GetProperty("name").GetString());
+            Assert.Equal("cpt_testhost_storage-0.nvme0_power", root.GetProperty("unique_id").GetString());
+            Assert.Equal("cpt/testhost/storage-0.nvme0_power/state", root.GetProperty("state_topic").GetString());
         }
     }
 
@@ -226,7 +234,7 @@ public class HaDiscoveryPublisherTests
 
         Assert.Equal("florianmbp.local", discovery.Context.HostSegment);
 
-        publisher.Enqueue([Sensor(CpuPowerKey, SensorType.Power, "CPU Package Power")]);
+        publisher.Enqueue([Sensor(CpuPowerKey, "CPU Package Power")]);
         var config = Assert.Single(discovery.PendingConfigs);
         Assert.Equal("homeassistant/sensor/florianmbp_local/cpu-0_package_power0/config", config.Topic);
 

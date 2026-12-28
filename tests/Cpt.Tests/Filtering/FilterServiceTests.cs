@@ -20,14 +20,14 @@ public class FilterServiceTests
     private static readonly HardwareSensor CpuPower =
         SamplingTestDoubles.Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
 
-    private static readonly HardwareSensor CpuTemp =
-        SamplingTestDoubles.Sensor("cpu-0.tmp0", ComponentGroup.Cpu, SensorType.Temperature, 55.0, "CPU Temp");
+    private static readonly HardwareSensor CpuCorePower =
+        SamplingTestDoubles.Sensor("cpu-0.core_power0", ComponentGroup.Cpu, SensorType.Power, 48.0, "CPU Core Power");
 
     private static readonly HardwareSensor GpuPower =
         SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 45.0, "GPU Core Power");
 
-    private static readonly HardwareSensor GpuTemp =
-        SamplingTestDoubles.Sensor("gpu-0.core_temp", ComponentGroup.Gpu, SensorType.Temperature, 48.0, "GPU Temp");
+    private static readonly HardwareSensor GpuPower2 =
+        SamplingTestDoubles.Sensor("gpu-1.core_power", ComponentGroup.Gpu, SensorType.Power, 52.0, "GPU Core Power");
 
     private static HardwareSensor Sensor(string key, ComponentGroup component, SensorType type, double value = 1.0, string? name = null) =>
         SamplingTestDoubles.Sensor(key, component, type, value, name);
@@ -78,25 +78,9 @@ public class FilterServiceTests
         };
 
     // ---------------------------------------------------------------------
-    // The default posture (maintainer decision: power-only) + purity
+    // Purity (ticket #45: the pre-cut "power-only default posture" test is gone —
+    // every sensor is power now, the default config simply passes them through)
     // ---------------------------------------------------------------------
-
-    [Fact]
-    public void DefaultConfig_PowerOnlyPosture_OptInEverythingElse()
-    {
-        // Maintainer decision (ticket #6 follow-up, recorded with the commit): the
-        // product is power telemetry — a config without `types` publishes Power-type
-        // sensors ONLY; temperature/fan/voltage are opt-in. The untouched-instance
-        // pass-through shape still holds for the survivors.
-        var fan = Sensor("fans-0.fan1", ComponentGroup.Fans, SensorType.Fan, 1200, "Fan 1");
-        var voltage = Sensor("voltages-0.v12", ComponentGroup.Voltages, SensorType.Voltage, 12.1, "+12V");
-        var input = new List<HardwareSensor> { CpuPower, CpuTemp, fan, voltage };
-
-        var result = FilterService.Filter(input, new CollectorOptions());
-
-        Assert.Same(CpuPower, Assert.Single(result.Sensors));
-        Assert.Empty(result.Diagnostics); // a configured drop is not a diagnostic
-    }
 
     [Fact]
     public void DefaultConfig_DedupStillApplies()
@@ -173,17 +157,17 @@ public class FilterServiceTests
     {
         var input = new List<HardwareSensor>
         {
-            Sensor("fans-0.fan1", ComponentGroup.Fans, SensorType.Fan, 1200, "Fan 1"),
+            Sensor("storage-0.nvme0_power", ComponentGroup.Storage, SensorType.Power, 4.2, "NVMe 0 Power"),
             CpuPower,
-            Sensor("voltages-0.v12", ComponentGroup.Voltages, SensorType.Voltage, 12.1, "+12V"),
-            GpuTemp,
+            Sensor("motherboard-0.power1", ComponentGroup.Motherboard, SensorType.Power, 15.0, "Board Power"),
+            GpuPower2,
         };
         var options = UnrestrictedTypes(f => f.Exclude.Add("gpu-*")); // drops only the last sensor
 
         var result = FilterService.Filter(input, options);
 
         Assert.Equal(
-            new[] { "fans-0.fan1", "cpu-0.package_power0", "voltages-0.v12" },
+            new[] { "storage-0.nvme0_power", "cpu-0.package_power0", "motherboard-0.power1" },
             result.Sensors.Select(s => s.Key));
     }
 
@@ -251,33 +235,24 @@ public class FilterServiceTests
     }
 
     // ---------------------------------------------------------------------
-    // Stage 2 — sensor-type allow-list (maintainer decision: power-only default)
+    // Stage 2 — sensor-type allow-list. Ticket #45 (power-only cut): SensorType
+    // has a single value (Power), so the axis can no longer exclude anything —
+    // these tests pin the SURVIVING mechanics (empty-list opt-out, null
+    // fallback, invalid-name tolerance) until the axis itself is removed in
+    // the ticket's follow-up commit. The pre-cut case/trim and
+    // type-exclusion-resurrection tests are gone with the multi-value enum.
     // ---------------------------------------------------------------------
-
-    [Theory]
-    [InlineData("temperature")]
-    [InlineData("TEMPERATURE")]
-    [InlineData("  Temperature  ")]
-    public void Types_NamesMatchCaseInsensitivelyAndAreTrimmed(string name)
-    {
-        var options = UnrestrictedTypes(f => f.Types.Add(name));
-
-        var result = FilterService.Filter([CpuPower, CpuTemp], options);
-
-        // The temperature sensor passes the allow-list; the power sensor does not.
-        Assert.Equal(new[] { "cpu-0.tmp0" }, result.Sensors.Select(s => s.Key));
-        Assert.Empty(result.Diagnostics);
-    }
 
     [Fact]
     public void Types_ExplicitEmptyList_IsUnrestricted()
     {
         // The documented empty-list semantics: consistent with the empty include/
-        // exclude lists — an explicit empty `types` list means NO type filtering
-        // (all types pass). This is the opt-out from the power-only default.
+        // exclude lists — an explicit empty `types` list means NO type filtering.
+        // (Post-#45 every sensor is power, so this is indistinguishable from the
+        // default — but the loader/pipeline contract must not regress.)
         var options = UnrestrictedTypes();
 
-        var result = FilterService.Filter([CpuPower, CpuTemp, GpuPower], options);
+        var result = FilterService.Filter([CpuPower, CpuCorePower, GpuPower2], options);
 
         Assert.Equal(3, result.Sensors.Count);
         Assert.Empty(result.Diagnostics);
@@ -288,12 +263,13 @@ public class FilterServiceTests
     {
         // `types` present but null (an empty YAML value — the loader normalizes it to
         // the default too) / unset: the default posture (Power only) — never
-        // "unrestricted" and never fatal.
+        // "unrestricted" and never fatal. Post-#45 every sensor is power, so the
+        // posture lets everything through; the null handling is what is pinned.
         var options = WithFilters(f => f.Types = null!);
 
-        var result = FilterService.Filter([CpuPower, CpuTemp], options);
+        var result = FilterService.Filter([CpuPower, CpuCorePower], options);
 
-        Assert.Equal(new[] { "cpu-0.package_power0" }, result.Sensors.Select(s => s.Key));
+        Assert.Equal(2, result.Sensors.Count);
         Assert.Empty(result.Diagnostics);
     }
 
@@ -303,6 +279,7 @@ public class FilterServiceTests
     [InlineData("   ")]
     [InlineData("1")]      // numeric strings are not type names
     [InlineData("watts")]
+    [InlineData("temperature")] // ticket #45: the pre-cut type names are invalid now
     public void Types_InvalidName_WarnsAndIsIgnored(string name)
     {
         // The established tolerance posture: "power" + one invalid name → power still
@@ -313,13 +290,13 @@ public class FilterServiceTests
             f.Types.Add(name);
         });
 
-        var result = FilterService.Filter([CpuPower, CpuTemp], options);
+        var result = FilterService.Filter([CpuPower, CpuCorePower], options);
 
-        Assert.Equal(new[] { "cpu-0.package_power0" }, result.Sensors.Select(s => s.Key));
+        Assert.Equal(2, result.Sensors.Count); // both are power — the allow-list passes both
         var diagnostic = Assert.Single(result.Diagnostics, d => d.Level == FilterDiagnosticLevel.Warning);
         Assert.Equal("filter:types-invalid-name:" + name.Trim(), diagnostic.ConditionKey);
         Assert.Contains("unrecognized type name", diagnostic.Message, StringComparison.Ordinal);
-        Assert.Contains("Power, Temperature, Fan, Voltage", diagnostic.Message, StringComparison.Ordinal); // the valid names
+        Assert.Contains("Power", diagnostic.Message, StringComparison.Ordinal); // the valid names (post-#45: just Power)
     }
 
     [Fact]
@@ -334,37 +311,25 @@ public class FilterServiceTests
             f.Types.Add("nonsense");
         });
 
-        var result = FilterService.Filter([CpuPower, CpuTemp], options);
-
-        Assert.Equal(new[] { "cpu-0.package_power0" }, result.Sensors.Select(s => s.Key));
-        Assert.Equal(2, result.Diagnostics.Count(d => d.Level == FilterDiagnosticLevel.Warning));
-    }
-
-    [Fact]
-    public void Types_EnabledTrueResurrectsATypeExcludedSensor()
-    {
-        // Consistent with the pattern stage: the provisional verdict — `enabled: true`
-        // re-admits a type-excluded sensor. (Toggles stay absolute — see
-        // DisabledGroup_ToggleIsAbsolute_NoOverrideResurrects.)
-        var options = WithFilters(f => f.Overrides["cpu-0.tmp0"] = Override(enabled: true)); // default [power]
-
-        var result = FilterService.Filter([CpuPower, CpuTemp], options);
+        var result = FilterService.Filter([CpuPower, CpuCorePower], options);
 
         Assert.Equal(2, result.Sensors.Count);
+        Assert.Equal(2, result.Diagnostics.Count(d => d.Level == FilterDiagnosticLevel.Warning));
     }
 
     [Fact]
     public void Types_AndGlobs_AreConjunctive()
     {
         // Stage placement (component → type → pattern → per-sensor → dedup): the stages
-        // AND together. A GPU POWER sensor passes the type stage but is dropped by the
-        // pattern stage; a CPU TEMPERATURE sensor passes the pattern stage but is
-        // dropped by the type stage (default allow-list [power]).
+        // AND together. Post-#45 the type stage passes every (power) sensor; the
+        // pattern stage is what drops the gpu sensor here.
         var options = WithFilters(f => f.Exclude.Add("gpu-*"));
 
-        var result = FilterService.Filter([CpuPower, CpuTemp, GpuPower], options);
+        var result = FilterService.Filter([CpuPower, CpuCorePower, GpuPower2], options);
 
-        Assert.Equal(new[] { "cpu-0.package_power0" }, result.Sensors.Select(s => s.Key));
+        Assert.Equal(
+            new[] { "cpu-0.package_power0", "cpu-0.core_power0" },
+            result.Sensors.Select(s => s.Key));
     }
 
     // ---------------------------------------------------------------------
@@ -387,18 +352,18 @@ public class FilterServiceTests
     {
         // A non-empty include list drops every sensor matching NO include pattern —
         // even without any exclude match.
-        var input = new List<HardwareSensor> { CpuPower, GpuTemp, CpuTemp };
-        var options = UnrestrictedTypes(f => f.Include.Add("cpu-0.tmp0"));
+        var input = new List<HardwareSensor> { CpuPower, GpuPower2, CpuCorePower };
+        var options = UnrestrictedTypes(f => f.Include.Add("cpu-0.core_power0"));
 
         var result = FilterService.Filter(input, options);
 
-        Assert.Equal(new[] { "cpu-0.tmp0" }, result.Sensors.Select(s => s.Key));
+        Assert.Equal(new[] { "cpu-0.core_power0" }, result.Sensors.Select(s => s.Key));
     }
 
     [Fact]
     public void Include_BeatsExclude_OnDualMatch()
     {
-        var input = new List<HardwareSensor> { CpuPower, CpuTemp };
+        var input = new List<HardwareSensor> { CpuPower, CpuCorePower };
         var options = UnrestrictedTypes(f =>
         {
             f.Include.Add("cpu-0.package_power0");
@@ -413,17 +378,17 @@ public class FilterServiceTests
     }
 
     [Theory]
-    [InlineData("cpu-*", "cpu-0.tmp0", true)]
-    [InlineData("cpu-*", "gpu-0.tmp0", false)]
+    [InlineData("cpu-*", "cpu-0.core_power0", true)]
+    [InlineData("cpu-*", "gpu-0.core_power0", false)]
     [InlineData("cpu-?", "cpu-0", true)]
     [InlineData("cpu-?", "cpu-00", false)] // '?' matches EXACTLY one character
     [InlineData("*power*", "cpu-0.package_power0", true)]
-    [InlineData("*.tmp0", "cpu-0.tmp0", true)]
-    [InlineData("CPU-*", "cpu-0.tmp0", false)] // case-sensitive (keys are lowercase by convention)
+    [InlineData("*.core_power0", "cpu-0.core_power0", true)]
+    [InlineData("CPU-*", "cpu-0.core_power0", false)] // case-sensitive (keys are lowercase by convention)
     [InlineData("*", "anything", true)]
     public void Exclude_GlobDialect(string pattern, string key, bool excluded)
     {
-        var sensor = Sensor(key, ComponentGroup.Cpu, SensorType.Temperature, 1.0, "Sensor");
+        var sensor = Sensor(key, ComponentGroup.Cpu, SensorType.Power, 1.0, "Sensor");
         var options = UnrestrictedTypes(f => f.Exclude.Add(pattern));
 
         var result = FilterService.Filter([sensor], options);
@@ -445,7 +410,7 @@ public class FilterServiceTests
     public void Patterns_MatchTheKey_NotTheDisplayName()
     {
         // The misleading display name must not make the sensor match a gpu pattern.
-        var mislabeled = Sensor("cpu-0.tmp0", ComponentGroup.Cpu, SensorType.Temperature, 1.0, "GPU Temp");
+        var mislabeled = Sensor("cpu-0.core_power0", ComponentGroup.Cpu, SensorType.Power, 1.0, "GPU Core Power");
         var options = UnrestrictedTypes(f => f.Exclude.Add("gpu-*"));
 
         var result = FilterService.Filter([mislabeled], options);
@@ -509,15 +474,14 @@ public class FilterServiceTests
     {
         // Review N4a: the provisional verdict covers the WHITELIST drop too — a sensor
         // matching no include pattern is re-admitted by `enabled: true` (the exclude
-        // case is EnabledTrue_BeatsTheExcludeResult, the type case is
-        // Types_EnabledTrueResurrectsATypeExcludedSensor).
+        // case is EnabledTrue_BeatsTheExcludeResult).
         var options = UnrestrictedTypes(f =>
         {
-            f.Include.Add("cpu-0.tmp0"); // whitelist: only the cpu temp sensor
+            f.Include.Add("cpu-0.core_power0"); // whitelist: only the core power sensor
             f.Overrides["cpu-0.package_power0"] = Override(enabled: true); // re-admit the power sensor
         });
 
-        var result = FilterService.Filter([CpuPower, CpuTemp], options);
+        var result = FilterService.Filter([CpuPower, CpuCorePower], options);
 
         Assert.Equal(2, result.Sensors.Count);
     }
@@ -744,27 +708,13 @@ public class FilterServiceTests
         var options = UnrestrictedTypes(f =>
         {
             f.Exclude.Add("gpu-*");
-            f.Overrides["gpu-0.core_temp"] = Override(name: "   ", topicKey: "bad/key", multiplier: -1.0);
+            f.Overrides["gpu-1.core_power"] = Override(name: "   ", topicKey: "bad/key", multiplier: -1.0);
         });
 
-        var result = FilterService.Filter([CpuPower, GpuTemp], options);
+        var result = FilterService.Filter([CpuPower, GpuPower2], options);
 
         Assert.Equal(new[] { "cpu-0.package_power0" }, result.Sensors.Select(s => s.Key));
         Assert.Empty(result.Diagnostics); // silent — the excluded sensor's overrides never resolve
-    }
-
-    [Fact]
-    public void OverridesOnTypeExcludedSensors_AreSilentlyIneffective()
-    {
-        // The same stage-order consequence for the type stage (default [power]): a
-        // temperature sensor dropped by the allow-list never reaches override
-        // resolution — its (invalid) overrides are silently ineffective.
-        var options = WithFilters(f => f.Overrides["cpu-0.tmp0"] = Override(name: "   ", topicKey: "bad/key"));
-
-        var result = FilterService.Filter([CpuPower, CpuTemp], options);
-
-        Assert.Equal(new[] { "cpu-0.package_power0" }, result.Sensors.Select(s => s.Key));
-        Assert.Empty(result.Diagnostics);
     }
 
     // ---------------------------------------------------------------------
@@ -850,25 +800,25 @@ public class FilterServiceTests
         Assert.Empty(result.Diagnostics);
     }
 
-    [Theory]
-    [InlineData(SensorType.Fan, "CPU Fan")]
-    [InlineData(SensorType.Voltage, "CPU Vcore")]
-    [InlineData(SensorType.Temperature, "CPU Package")]
-    public void Dedup_OnlyPowerSensorsQualify(SensorType type, string name)
+    [Fact]
+    public void Dedup_CpuNamedMotherboardChannel_QualifiesForTheRule()
     {
-        // The name heuristic applies to POWER channels only — a fan/voltage/temperature
-        // named "CPU ..." is a different physical quantity.
+        // Ticket #45 (power-only cut): every collected sensor is power, so D1's type
+        // guard is vacuous — the name heuristic IS the rule. A motherboard channel
+        // named "CPU ..." is suppressed as a CPU-power duplicate (the pre-cut
+        // Dedup_OnlyPowerSensorsQualify rows — fan/voltage/temperature named "CPU" —
+        // are gone with the non-power enum values; the vacuous type check itself is
+        // removed from SensorDedupRules in the ticket's follow-up commit).
         var input = new List<HardwareSensor>
         {
             CpuPower,
-            Sensor("motherboard-0.other", ComponentGroup.Motherboard, type, 1.0, name),
+            Sensor("motherboard-0.other", ComponentGroup.Motherboard, SensorType.Power, 1.0, "CPU Fan"),
         };
-        var options = UnrestrictedTypes(); // the non-power sensors must reach the dedup stage
 
-        var result = FilterService.Filter(input, options);
+        var result = FilterService.Filter(input, new CollectorOptions());
 
-        Assert.Equal(2, result.Sensors.Count);
-        Assert.Empty(result.Diagnostics);
+        Assert.Single(result.Sensors);
+        Assert.Equal("cpu-0.package_power0", result.Sensors[0].Key);
     }
 
     [Fact]
@@ -909,11 +859,11 @@ public class FilterServiceTests
     {
         // Two sensors resolving to the same MQTT topic key would produce duplicate
         // state topics / HA entities — the whole group is dropped with a warning.
-        var input = new List<HardwareSensor> { CpuTemp, GpuTemp };
+        var input = new List<HardwareSensor> { CpuCorePower, GpuPower2 };
         var options = UnrestrictedTypes(f =>
         {
-            f.Overrides["cpu-0.tmp0"] = Override(topicKey: "shared_key");
-            f.Overrides["gpu-0.core_temp"] = Override(topicKey: "shared_key");
+            f.Overrides["cpu-0.core_power0"] = Override(topicKey: "shared_key");
+            f.Overrides["gpu-1.core_power"] = Override(topicKey: "shared_key");
         });
 
         var result = FilterService.Filter(input, options);
@@ -921,21 +871,21 @@ public class FilterServiceTests
         Assert.Empty(result.Sensors);
         var diagnostic = Assert.Single(result.Diagnostics, d => d.Level == FilterDiagnosticLevel.Warning);
         Assert.Equal("filter:topic-key-collision:shared_key", diagnostic.ConditionKey);
-        Assert.Contains("cpu-0.tmp0", diagnostic.Message, StringComparison.Ordinal);
-        Assert.Contains("gpu-0.core_temp", diagnostic.Message, StringComparison.Ordinal);
+        Assert.Contains("cpu-0.core_power0", diagnostic.Message, StringComparison.Ordinal);
+        Assert.Contains("gpu-1.core_power", diagnostic.Message, StringComparison.Ordinal);
     }
 
     [Fact]
     public void TopicKeyCollision_WithARawKey_DropsBoth()
     {
         // A rename colliding with another sensor's RAW key is the same hazard.
-        var input = new List<HardwareSensor> { CpuTemp, GpuTemp };
-        var options = UnrestrictedTypes(f => f.Overrides["cpu-0.tmp0"] = Override(topicKey: "gpu-0.core_temp"));
+        var input = new List<HardwareSensor> { CpuCorePower, GpuPower2 };
+        var options = UnrestrictedTypes(f => f.Overrides["cpu-0.core_power0"] = Override(topicKey: "gpu-1.core_power"));
 
         var result = FilterService.Filter(input, options);
 
         Assert.Empty(result.Sensors);
-        Assert.Single(result.Diagnostics, d => d.ConditionKey == "filter:topic-key-collision:gpu-0.core_temp");
+        Assert.Single(result.Diagnostics, d => d.ConditionKey == "filter:topic-key-collision:gpu-1.core_power");
     }
 
     [Fact]
@@ -959,13 +909,13 @@ public class FilterServiceTests
     {
         // The collision check only fires on duplicates — a unique resolved key is fine,
         // even next to a raw key that looks similar.
-        var input = new List<HardwareSensor> { CpuTemp, GpuTemp };
-        var options = UnrestrictedTypes(f => f.Overrides["cpu-0.tmp0"] = Override(topicKey: "cpu_temperature"));
+        var input = new List<HardwareSensor> { CpuCorePower, GpuPower2 };
+        var options = UnrestrictedTypes(f => f.Overrides["cpu-0.core_power0"] = Override(topicKey: "cpu_core_power"));
 
         var result = FilterService.Filter(input, options);
 
         Assert.Equal(2, result.Sensors.Count);
-        Assert.Equal("cpu_temperature", result.Sensors[0].Key);
+        Assert.Equal("cpu_core_power", result.Sensors[0].Key);
         Assert.Empty(result.Diagnostics);
     }
 }
