@@ -43,14 +43,17 @@ namespace Cpt.Host;
 /// </para>
 /// <para>
 /// <b>Filter pipeline (ticket #6):</b> each cycle's merged set passes through
-/// <see cref="FilterService"/> (component toggles → include/exclude globs → per-sensor
-/// overrides → default dedup rules) BEFORE everything downstream — the stdout table, the
-/// per-sensor debug lines and the publisher hand-off all see the filtered set (the
-/// published set is the filtered, deduped set; Phase 5's estimation will consume it).
-/// The pipeline is pure; its diagnostics (unknown/invalid override keys and values,
-/// malformed globs, topic-key collisions, dedup suppressions) are logged here — each
-/// distinct condition key at most ONCE PER RUN (hardware varies per machine, but a
-/// condition recurring across cycles is the same condition, not a new one).
+/// <see cref="FilterService"/> (component toggles → sensor-type allow-list → include/
+/// exclude globs → per-sensor overrides → default dedup rules) BEFORE everything
+/// downstream — the stdout table, the per-sensor debug lines and the publisher hand-off
+/// all see the filtered set (the published set is the filtered, deduped set; Phase 5's
+/// estimation will consume it). The DEFAULT posture is power-only (maintainer decision):
+/// a config without <c>collector.sensor_filters.types</c> publishes Power-type sensors,
+/// temperature/fan/voltage are opt-in. The pipeline is pure; its diagnostics (unknown/
+/// invalid override keys and values, malformed globs, invalid type names, topic-key
+/// collisions, dedup suppressions) are logged here — each distinct condition key at
+/// most ONCE PER RUN (hardware varies per machine, but a condition recurring across
+/// cycles is the same condition, not a new one).
 /// </para>
 /// </summary>
 public sealed class SamplingWorker : BackgroundService
@@ -235,7 +238,22 @@ public sealed class SamplingWorker : BackgroundService
 
         if (sensors.Count == 0)
         {
-            _logger.LogInformation("Cycle {Cycle}: no sensors reported.", cycle);
+            if (outcome.Sensors.Count > 0)
+            {
+                // Review N2 (ticket #6): distinguish "the collectors reported nothing"
+                // from "the filter dropped everything" — with the power-only default
+                // (maintainer decision), a machine without power sensors (e.g. no
+                // RAPL) publishes nothing, and the log must explain why.
+                _logger.LogInformation(
+                    "Cycle {Cycle}: no sensors after filtering ({FilteredOut} filtered out).",
+                    cycle,
+                    outcome.Sensors.Count);
+            }
+            else
+            {
+                _logger.LogInformation("Cycle {Cycle}: no sensors reported.", cycle);
+            }
+
             return;
         }
 

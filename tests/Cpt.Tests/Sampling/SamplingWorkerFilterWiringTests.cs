@@ -152,8 +152,13 @@ public class SamplingWorkerFilterWiringTests
     }
 
     [Fact]
-    public async Task ExecuteAsync_EverythingFilteredOut_LogsEmptyCycleAndPublishesEmptyBatches()
+    public async Task ExecuteAsync_EverythingFilteredOut_LogsTheFilteredOutCount()
     {
+        // Review N2 (ticket #6): "the collectors reported something but the filter
+        // dropped everything" must read differently from "the collectors reported
+        // nothing" — the count explains WHY nothing was published. (The
+        // collectors-reported-nothing branch is pinned by
+        // SamplingWorkerTests.ExecuteAsync_NoSensorsReported_LogsCycleWithoutTable.)
         var collector = new StubSensorCollector("stub", CpuPower, GpuTemp);
         var publisher = new RecordingSensorPublisher();
         var logger = new CapturingLogger();
@@ -170,7 +175,11 @@ public class SamplingWorkerFilterWiringTests
         Assert.All(publisher.Batches, batch => Assert.Empty(batch));
         Assert.Contains(
             logger.Entries,
-            e => e.Level == LogLevel.Information && e.Message.Contains("no sensors reported", StringComparison.Ordinal));
+            e => e.Level == LogLevel.Information
+                && e.Message.Contains("no sensors after filtering (2 filtered out)", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            logger.Entries,
+            e => e.Message.Contains("no sensors reported", StringComparison.Ordinal)); // the OTHER branch's wording
     }
 
     [Fact]

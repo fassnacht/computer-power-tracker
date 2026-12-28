@@ -325,6 +325,7 @@ public sealed class HaDiscoveryPublisher : BackgroundService
                     _sensors.Remove(key);
                     _absentCycles.Remove(key);
                     _malformedSensorKeys.Remove(key);
+                    _requeueMalformedKeys.Remove(key); // review N1: episode-state symmetry
 
                     (removalConfigs ??= []).Add(new DiscoveryConfig(
                         HaDiscoveryConfigBuilder.DiscoveryTopic(_discoveryPrefix, _context.HostSegment, input.TopicKey),
