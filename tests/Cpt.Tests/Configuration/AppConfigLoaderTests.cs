@@ -298,6 +298,15 @@ public class AppConfigLoaderTests : IDisposable
             bogus_section:
               a: 1
             collector:
+              components:
+                memory:
+                  enabled: true
+                fans:
+                  enabled: true
+                voltages:
+                  enabled: true
+                temperatures:
+                  enabled: true
               sensor_filters:
                 exclude: ["x"]
                 exlude: typo
@@ -317,6 +326,12 @@ public class AppConfigLoaderTests : IDisposable
         // Ticket #45: the pre-cut `types:` key is inert — the established unknown-key
         // warning path drops it (never fatal), like every stale config key.
         Assert.Contains(result.Warnings, warning => warning.Contains("collector.sensor_filters.types"));
+        // Ticket #45 (review F1): the removed component groups are inert the same way —
+        // an existing config that still names them keeps loading, warned but never fatal.
+        Assert.Contains(result.Warnings, warning => warning.Contains("collector.components.memory"));
+        Assert.Contains(result.Warnings, warning => warning.Contains("collector.components.fans"));
+        Assert.Contains(result.Warnings, warning => warning.Contains("collector.components.voltages"));
+        Assert.Contains(result.Warnings, warning => warning.Contains("collector.components.temperatures"));
     }
 
     [Fact]
