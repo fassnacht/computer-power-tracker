@@ -23,9 +23,6 @@
 # Environment variables (all optional; command-line flags take precedence):
 #   CPT_VERSION       Same as --version
 #   CPT_INSTALL_DIR   Same as --prefix
-#   GITHUB_TOKEN      Optional. Sent as a bearer token when talking to GitHub
-#   GH_TOKEN          (private repositories / API rate limits). Anonymous by
-#                     default — the one-liner works without any token.
 #   CPT_FORCE_RID     TEST-ONLY override of OS/arch detection: install the given
 #                     RID (e.g. linux-x64) regardless of the host platform. Used
 #                     to exercise this script on macOS or in CI where the target
@@ -43,10 +40,6 @@ BIN_BASE="computer-power-tracker"
 work_dir=""
 staged_file=""
 sudo_cmd=""
-# Mode-600 file holding the bearer-token header (see the eager block below
-# and http_get). Created at startup when a token is set, removed by the
-# EXIT trap — the token never appears in argv.
-token_header_file=""
 
 err()  { printf 'install.sh: error: %s\n' "$*" >&2; }
 info() { printf 'install.sh: %s\n' "$*"; }
@@ -63,25 +56,8 @@ cleanup() {
       rm -f "$staged_file" >/dev/null 2>&1 || true
     fi
   fi
-  if [ -n "$token_header_file" ]; then
-    rm -f "$token_header_file" >/dev/null 2>&1 || true
-  fi
 }
 trap cleanup EXIT
-
-# Bearer-token handling (M1: keep the token out of argv — it would be
-# world-readable via ps / /proc/<pid>/cmdline). If a token is set, create the
-# mode-600 header file NOW, in the main shell: http_get calls that run inside
-# command substitutions would otherwise create it in a subshell, where the
-# variable (and thus the trap cleanup) would not reach the parent.
-active_token="${GITHUB_TOKEN:-}"
-[ -n "$active_token" ] || active_token="${GH_TOKEN:-}"
-if [ -n "$active_token" ]; then
-  token_header_file="$(mktemp "${TMPDIR:-/tmp}/cpt-auth-header.XXXXXX")" \
-    || die "could not create a temp file for the auth header"
-  chmod 600 "$token_header_file" || die "could not set mode 600 on the auth header temp file"
-  printf 'Authorization: Bearer %s' "$active_token" > "$token_header_file"
-fi
 
 usage() {
   cat <<'EOF'
@@ -102,8 +78,6 @@ Options:
 Environment (command-line flags take precedence):
   CPT_VERSION       Same as --version
   CPT_INSTALL_DIR   Same as --prefix
-  GITHUB_TOKEN / GH_TOKEN   Optional GitHub auth token (private repos / rate
-                    limits); anonymous access is the default.
 
 Examples:
   # Install the latest release
@@ -157,45 +131,21 @@ while [ "$#" -gt 0 ]; do
 done
 
 # ---------------------------------------------------------------------------
-# HTTP fetch: curl preferred, wget as fallback. Optional bearer token via
-# GITHUB_TOKEN / GH_TOKEN (only needed for private repos / API rate limits).
-#
-# Token handling: the token is NEVER passed as a command-line argument (it
-# would be world-readable via ps / /proc/<pid>/cmdline). It goes into a
-# mode-600 temp file that curl reads via `-H @file` (needs curl >= 7.55);
-# the file is removed by the EXIT trap. wget is NOT used for authenticated
-# requests: it resends custom headers across redirects (which could leak the
-# token to the CDN host) and has no netrc support — so with a token set and
-# no curl available, we fail with a clear error instead.
-# Usage: http_get <url> <destination> [accept_header]   ("-" = stdout)
+# HTTP fetch: curl preferred, wget as fallback. All requests are anonymous —
+# the repository is public.
+# Usage: http_get <url> <destination>   ("-" = stdout)
 # ---------------------------------------------------------------------------
 http_get() {
   url="$1"
   dest="$2"
-  accept="${3:-}"
-
-  # Build header options (bash 3.2-safe: empty arrays expand to nothing).
-  # The auth header (if any) lives in the mode-600 file created at startup —
-  # never as a command-line argument.
-  curl_hdr=()
-  if [ -n "$active_token" ]; then
-    curl_hdr+=(-H "@$token_header_file")
-  fi
-  if [ -n "$accept" ]; then
-    # Not sensitive — safe as a plain argument.
-    curl_hdr+=(-H "Accept: $accept")
-  fi
 
   if command -v curl >/dev/null 2>&1; then
     if [ "$dest" = "-" ]; then
-      curl -fsSL ${curl_hdr[@]+"${curl_hdr[@]}"} "$url"
+      curl -fsSL "$url"
     else
-      curl -fsSL ${curl_hdr[@]+"${curl_hdr[@]}"} -o "$dest" "$url"
+      curl -fsSL -o "$dest" "$url"
     fi
   elif command -v wget >/dev/null 2>&1; then
-    if [ -n "$active_token" ]; then
-      die "GITHUB_TOKEN/GH_TOKEN is set but only wget is available — wget cannot send the token safely (it resends custom headers across redirects, which could leak it to the CDN host, and it has no netrc support). Install curl, or unset the token to download anonymously."
-    fi
     if [ "$dest" = "-" ]; then
       wget -q -O - "$url"
     else
@@ -207,51 +157,16 @@ http_get() {
 }
 
 # ---------------------------------------------------------------------------
-# Release asset download.
-#
-# Anonymous (public repos): plain github.com download URL.
-# Authenticated (GITHUB_TOKEN / GH_TOKEN set, e.g. private repos or to avoid
-# rate limits): resolve the asset id via the releases API, then download via
-# the asset endpoint — the github.com URL does not accept bearer tokens.
+# Release asset download: plain github.com URL (public repository, anonymous).
 # ---------------------------------------------------------------------------
-tag_json_cache=""
 download_asset() {
   asset="$1"
   dest="$2"
 
-  if [ -z "$active_token" ]; then
-    url="${DOWNLOAD_BASE}/${tag}/${asset}"
-    info "downloading $url"
-    http_get "$url" "$dest" || die "failed to download $url
-  → check that release '$tag' exists and contains '$asset' (see ${RELEASES_PAGE})
-  → for private repositories set GITHUB_TOKEN (or GH_TOKEN)"
-    return 0
-  fi
-
-  if [ -z "$tag_json_cache" ]; then
-    tag_json_cache="$(http_get "https://api.github.com/repos/${REPO}/releases/tags/${tag}" -)" \
-      || die "could not fetch release info for '$tag' from the GitHub API — does release '$tag' exist? (see ${RELEASES_PAGE})"
-  fi
-
-  # Resolve the numeric asset id for $asset. GitHub's API pretty-prints the
-  # JSON (one field per line, "id" before "name" within each asset object),
-  # but commas/braces are normalized to newlines first so the parser also
-  # copes with compact JSON. No jq dependency.
-  asset_id="$(printf '%s\n' "$tag_json_cache" | tr ',{' '\n\n' | awk -v name="$asset" '
-    /"id"[[:space:]]*:[[:space:]]*[0-9]+/ {
-      match($0, /[0-9]+/)
-      last = substr($0, RSTART, RLENGTH)
-      next
-    }
-    index($0, "\"name\": \"" name "\"") || index($0, "\"name\":\"" name "\"") {
-      if (last != "") { print last; exit }
-    }
-  ')"
-  [ -n "$asset_id" ] || die "asset '$asset' not found in release '$tag' (see ${RELEASES_PAGE})"
-
-  url="https://api.github.com/repos/${REPO}/releases/assets/${asset_id}"
-  info "downloading $asset via the GitHub API (asset id ${asset_id})"
-  http_get "$url" "$dest" "application/octet-stream" || die "failed to download '$asset' from release '$tag' via the GitHub API (see ${RELEASES_PAGE})"
+  url="${DOWNLOAD_BASE}/${tag}/${asset}"
+  info "downloading $url"
+  http_get "$url" "$dest" || die "failed to download $url
+  → check that release '$tag' exists and contains '$asset' (see ${RELEASES_PAGE})"
 }
 
 # ---------------------------------------------------------------------------
@@ -355,8 +270,7 @@ if [ -z "$tag" ]; then
 fi
 if [ -z "$tag" ]; then
   info "resolving latest release from ${LATEST_API} ..."
-  json="$(http_get "$LATEST_API" -)" || die "could not query the latest release from ${LATEST_API} — check your network / GitHub status
-  → for private repositories set GITHUB_TOKEN (or GH_TOKEN)"
+  json="$(http_get "$LATEST_API" -)" || die "could not query the latest release from ${LATEST_API} — check your network / GitHub status (see ${RELEASES_PAGE})"
   # Parse "tag_name": "vX.Y.Z" without jq.
   tag="$(printf '%s\n' "$json" | awk -F'"' '/"tag_name"[[:space:]]*:/ { print $4; exit }')"
   [ -n "$tag" ] || die "could not parse tag_name from the latest-release API response"

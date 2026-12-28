@@ -83,8 +83,6 @@ curl -fsSL https://github.com/fassnacht/computer-power-tracker/releases/latest/d
 
 **Supported platforms:** `linux-x64` and `linux-arm64` (the installer above). Windows x64 works via manual download from the [Releases](https://github.com/fassnacht/computer-power-tracker/releases) page; macOS support is planned.
 
-Installing from a private fork or mirror? Set `GITHUB_TOKEN` (or `GH_TOKEN`) in the environment and the installer authenticates through the GitHub API (curl-based downloads only).
-
 ### Manual download
 
 Every release also ships prebuilt binaries plus a `SHA256SUMS.txt` covering all of them. Verify just the asset you downloaded before running it (adjust the asset name to your platform):
