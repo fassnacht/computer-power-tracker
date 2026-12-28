@@ -310,6 +310,14 @@ internal sealed class EmbeddedBroker : IAsyncDisposable
     public IReadOnlyList<CapturedMessage> CapturedAvailability =>
         Captured.Where(message => message.Topic.EndsWith("/availability", StringComparison.Ordinal)).ToList();
 
+    /// <summary>
+    /// Captured Home Assistant discovery config messages (topic ends with <c>/config</c> —
+    /// ticket #5; sensor keys are single topic levels, so this cannot collide with state
+    /// or availability topics).
+    /// </summary>
+    public IReadOnlyList<CapturedMessage> CapturedDiscovery =>
+        Captured.Where(message => message.Topic.EndsWith("/config", StringComparison.Ordinal)).ToList();
+
     /// <summary>Client disconnects as the broker observed them (snapshot).</summary>
     public IReadOnlyList<(string ClientId, MqttClientDisconnectType DisconnectType)> Disconnects
     {
