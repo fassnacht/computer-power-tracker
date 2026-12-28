@@ -30,7 +30,7 @@ public sealed class AppConfigLoader
     /// <summary>Known top-level sections and their known keys (YAML names, snake_case).</summary>
     internal static readonly Dictionary<string, string[]> KnownSectionKeys = new(StringComparer.Ordinal)
     {
-        ["mqtt"] = ["host", "port", "user", "password", "tls", "client_id", "topic_prefix", "discovery_prefix", "qos", "retain"],
+        ["mqtt"] = ["enabled", "host", "port", "user", "password", "tls", "ca_certificate", "client_id", "device_name", "topic_prefix", "discovery_prefix", "qos", "retain"],
         ["collector"] = ["interval_seconds", "fake_hardware", "components", "sensor_filters"],
         ["estimation"] = ["enabled", "vrm_efficiency", "fixed_watts"],
         ["logging"] = ["level"],

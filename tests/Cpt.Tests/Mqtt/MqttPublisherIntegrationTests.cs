@@ -1,6 +1,8 @@
+using System.Security.Cryptography.X509Certificates;
 using Cpt.Core.Configuration;
 using Cpt.Core.Sensors;
 using Cpt.Mqtt;
+using Cpt.Tests.Configuration;
 using Cpt.Tests.Sampling;
 using Microsoft.Extensions.Logging;
 using MQTTnet.Protocol;
@@ -12,9 +14,12 @@ namespace Cpt.Tests.Mqtt;
 /// Integration tests against MQTTnet's embedded broker (ticket #4): connect + publish with
 /// broker-side capture, availability (retained <c>online</c> on connect, LWT <c>offline</c>
 /// on unexpected disconnect, explicit <c>offline</c> + clean disconnect on graceful stop),
-/// reconnect with short injected backoff, and the bounded offline queue (drop-oldest,
-/// flush-on-reconnect). Also the security requirement: credentials never appear in logs.
-/// All tests use random free localhost ports and sub-second injected delays.
+/// reconnect with short injected backoff, the bounded offline queue (drop-oldest,
+/// flush-on-reconnect) and — ticket #33 — TLS broker validation via
+/// <c>mqtt.ca_certificate</c> (self-signed broker cert accepted through the trust chain,
+/// rejected by OS-default validation without it). Also the security requirement:
+/// credentials never appear in logs. All tests use random free localhost ports and
+/// sub-second injected delays.
 /// </summary>
 public class MqttPublisherIntegrationTests
 {
@@ -310,6 +315,87 @@ public class MqttPublisherIntegrationTests
         {
             await publisher.StopAsync(CancellationToken.None);
             publisher.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Tls_SelfSignedBroker_WithCaCertificate_ConnectsAndPublishes()
+    {
+        // Ticket #33 end-to-end proof against the real MQTTnet stack: the broker presents
+        // a self-signed certificate; the client trusts it because mqtt.ca_certificate
+        // feeds MQTTnet's TLS trust chain (WithTrustChain → default certificate
+        // validation handler). Without the knob this exact handshake is rejected (next
+        // test).
+        var port = MqttTestInfrastructure.GetFreeTcpPort();
+        using var temp = new TempDirectory();
+        using var certificate = MqttTestInfrastructure.CreateSelfSignedLoopbackCertificate();
+        var caPath = MqttTestInfrastructure.WriteCertificatePemFile(certificate, temp.RootPath);
+
+        var broker = await EmbeddedBroker.StartAsync(port, certificate);
+        var options = CreateOptions(port, "cpt-tls-ca-test");
+        options.Tls = true;
+        options.CaCertificate = caPath;
+        var publisher = new MqttPublisher(options, new CapturingPublisherLogger(), MqttTestInfrastructure.CreateTestTuning());
+
+        await publisher.StartAsync(CancellationToken.None);
+        try
+        {
+            publisher.Enqueue([Sensor("cpu-0.package_power0", 42.0)]);
+
+            await SamplingTestDoubles.WaitUntilAsync(
+                () => broker.CapturedStates.Count >= 1,
+                timeoutMilliseconds: 5000,
+                because: "the TLS connection (self-signed broker cert trusted via mqtt.ca_certificate) should publish");
+
+            var state = Assert.Single(broker.CapturedStates);
+            Assert.Equal("cpt/testhost/cpu-0.package_power0/state", state.Topic);
+            Assert.Equal("cpt-tls-ca-test", state.ClientId);
+        }
+        finally
+        {
+            await publisher.StopAsync(CancellationToken.None);
+            publisher.Dispose();
+            await broker.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Tls_SelfSignedBroker_WithoutCaCertificate_DoesNotConnect()
+    {
+        // The negative control: OS-default certificate validation (no ca_certificate)
+        // must reject the self-signed broker certificate — the publisher warns about the
+        // failed attempt and nothing ever reaches the broker.
+        var port = MqttTestInfrastructure.GetFreeTcpPort();
+        using var certificate = MqttTestInfrastructure.CreateSelfSignedLoopbackCertificate();
+
+        var broker = await EmbeddedBroker.StartAsync(port, certificate);
+        var logger = new CapturingPublisherLogger();
+        var options = CreateOptions(port, "cpt-tls-no-ca-test");
+        options.Tls = true; // no ca_certificate → OS-default validation
+        var publisher = new MqttPublisher(options, logger, MqttTestInfrastructure.CreateTestTuning());
+
+        await publisher.StartAsync(CancellationToken.None);
+        try
+        {
+            await SamplingTestDoubles.WaitUntilAsync(
+                () => logger.Entries.Any(e => e.Level == LogLevel.Warning && e.Message.Contains("failed", StringComparison.Ordinal)),
+                timeoutMilliseconds: 5000,
+                because: "the untrusted broker certificate should fail the connect attempt (warned once)");
+
+            // Settle window: a (wrongly) accepted connection would announce 'online'
+            // within milliseconds — the broker-side capture must stay empty.
+            await Task.Delay(250);
+
+            Assert.Empty(broker.Captured);
+            Assert.DoesNotContain(
+                logger.Entries,
+                e => e.Level == LogLevel.Information && e.Message.Contains("Connected", StringComparison.Ordinal));
+        }
+        finally
+        {
+            await publisher.StopAsync(CancellationToken.None);
+            publisher.Dispose();
+            await broker.DisposeAsync();
         }
     }
 }

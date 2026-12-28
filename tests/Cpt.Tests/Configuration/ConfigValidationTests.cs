@@ -4,7 +4,8 @@ namespace Cpt.Tests.Configuration;
 
 /// <summary>
 /// Data-annotation validation of the bound options: interval &gt;= 1,
-/// port 1-65535, non-empty client_id.
+/// port 1-65535, qos 0-2, non-empty host (ticket #33: client_id is no longer
+/// validated non-empty — empty means "derive computer-power-tracker-&lt;device identity&gt;").
 /// </summary>
 public class ConfigValidationTests : IDisposable
 {
@@ -46,12 +47,14 @@ public class ConfigValidationTests : IDisposable
     [InlineData("mqtt:\n  client_id: \"\"\n")]
     [InlineData("mqtt:\n  client_id: \"   \"\n")]
     [InlineData("mqtt:\n  client_id:\n")]
-    public void EmptyClientId_Fails(string yaml)
+    public void EmptyClientId_IsAccepted_MeansDeriveFromHostname(string yaml)
     {
-        var exception = Assert.Throws<ConfigFileException>(() => Load(yaml));
+        // Ticket #33 semantics change: client_id is no longer validated non-empty —
+        // empty/whitespace/null means "derive computer-power-tracker-<device identity>"
+        // (the derivation itself lives in MqttPublisher and is covered by its options tests).
+        var result = Load(yaml);
 
-        Assert.Equal(ConfigErrorKind.ValidationFailed, exception.Kind);
-        Assert.Contains("client_id", exception.Message);
+        Assert.True(string.IsNullOrWhiteSpace(result.Options.Mqtt.ClientId));
     }
 
     [Fact]
@@ -161,6 +164,19 @@ public class ConfigValidationTests : IDisposable
     public void EmptyHost_Fails(string yaml)
     {
         var exception = Assert.Throws<ConfigFileException>(() => Load(yaml));
+
+        Assert.Equal(ConfigErrorKind.ValidationFailed, exception.Kind);
+        Assert.Contains("mqtt.host", exception.Message);
+    }
+
+    [Fact]
+    public void EmptyHost_Fails_EvenWhenMqttDisabled()
+    {
+        // Ticket #33 design decision: mqtt.host stays validated non-empty even when
+        // publishing is off — an empty host is a typo in every mode; the off switch is
+        // mqtt.enabled: false, not a cleared host.
+        var exception = Assert.Throws<ConfigFileException>(
+            () => Load("mqtt:\n  enabled: false\n  host: \"\"\n"));
 
         Assert.Equal(ConfigErrorKind.ValidationFailed, exception.Kind);
         Assert.Contains("mqtt.host", exception.Message);

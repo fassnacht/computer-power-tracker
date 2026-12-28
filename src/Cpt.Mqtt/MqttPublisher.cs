@@ -1,3 +1,6 @@
+using System.Net;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using Cpt.Core.Configuration;
 using Cpt.Core.Sensors;
 using Microsoft.Extensions.Hosting;
@@ -36,13 +39,30 @@ namespace Cpt.Mqtt;
 /// <para>
 /// <b>Security:</b> credentials (<c>mqtt.user</c>/<c>mqtt.password</c>) are only handed to
 /// the MQTT client options — they are never logged, and no log template renders the options
-/// object or a connection string.
+/// object or a connection string. TLS broker validation uses the OS trust store by default;
+/// <c>mqtt.ca_certificate</c> (ticket #33) pins an additional CA certificate (PEM file) for
+/// self-signed / private-CA brokers — fail fast at startup when the file is missing,
+/// unreadable or invalid.
+/// </para>
+/// <para>
+/// <b>Client id (ticket #33):</b> an empty <c>mqtt.client_id</c> derives a per-device
+/// default (<c>computer-power-tracker-&lt;sanitized device identity&gt;</c>, where the
+/// identity is <c>mqtt.device_name</c> when set, else the machine hostname — the same
+/// seam as the topic host segment), so two machines sharing one broker never take over
+/// each other's sessions with an identical static id.
 /// </para>
 /// </summary>
 public sealed class MqttPublisher : BackgroundService, ISensorPublisher
 {
-    /// <summary>Fallback client id when <c>mqtt.client_id</c> is empty (config validation
-    /// normally prevents this; defensive for direct API use).</summary>
+    /// <summary>
+    /// Base name of the derived default client id (ticket #33): when <c>mqtt.client_id</c>
+    /// is empty/unset the publisher uses <c>&lt;DefaultClientId&gt;-&lt;sanitized device
+    /// identity&gt;</c> instead of a static shared id — two machines sharing one broker
+    /// would otherwise take over each other's sessions (broker-side disconnect → flap →
+    /// state-loss loop). The device identity (mqtt.device_name when set, else the machine
+    /// hostname) comes from the same injectable seam as the topic host segment
+    /// (<see cref="MqttPublisherTuning.HostName"/>), so tests stay deterministic.
+    /// </summary>
     internal const string DefaultClientId = "computer-power-tracker";
 
     private readonly ILogger<MqttPublisher> _logger;
@@ -70,12 +90,24 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
 
     /// <summary>
     /// DI constructor: everything derives from the <c>mqtt</c> config section; production
-    /// tuning defaults apply (see <see cref="MqttPublisherTuning.Default"/>).
+    /// tuning defaults apply (see <see cref="MqttPublisherTuning.Default"/>), with the
+    /// device identity resolved by <see cref="ResolveHostName"/> (ticket #33:
+    /// <c>mqtt.device_name</c> when set, else the machine hostname).
     /// </summary>
     public MqttPublisher(MqttOptions options, ILogger<MqttPublisher> logger)
-        : this(options, logger, MqttPublisherTuning.Default)
+        : this(options, logger, MqttPublisherTuning.Default with { HostName = ResolveHostName(options) })
     {
     }
+
+    /// <summary>
+    /// Device identity behind the topic host segment and the derived default client id
+    /// (ticket #33): <c>mqtt.device_name</c> when set (a friendly name — the publisher
+    /// sanitizes it exactly like a hostname), else the machine hostname. Tests pin
+    /// <see cref="MqttPublisherTuning.HostName"/> directly, so the suite stays
+    /// deterministic regardless of the machine it runs on.
+    /// </summary>
+    private static string ResolveHostName(MqttOptions options) =>
+        string.IsNullOrWhiteSpace(options.DeviceName) ? Dns.GetHostName() : options.DeviceName;
 
     /// <summary>
     /// Test seam: explicit tuning (short delays/queues) and MQTT client factory.
@@ -96,9 +128,15 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
 
         _host = options.Host;
         _port = options.Port;
-        _clientId = string.IsNullOrWhiteSpace(options.ClientId) ? DefaultClientId : options.ClientId.Trim();
         _topicPrefix = MqttTopicLayout.NormalizeTopicPrefix(options.TopicPrefix);
         _hostSegment = MqttTopicLayout.SanitizeHostSegment(tuning.HostName);
+        // Client id (ticket #33): a configured value wins (trimmed); empty/whitespace →
+        // derive the per-device default from the SAME device-identity seam as the topic
+        // host segment (mqtt.device_name when set, else the machine hostname — pinned via
+        // tuning in tests), so two machines sharing one broker never collide on the id.
+        _clientId = string.IsNullOrWhiteSpace(options.ClientId)
+            ? DefaultClientId + "-" + _hostSegment
+            : options.ClientId.Trim();
         _availabilityTopic = MqttTopicLayout.AvailabilityTopic(_topicPrefix, _hostSegment);
         _qos = MapQos(options.Qos);
         _retain = options.Retain;
@@ -501,7 +539,7 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
     /// Builds the MQTT client options from the <c>mqtt</c> config: endpoint, client id,
     /// clean session, LWT (availability topic + <c>offline</c>, retained), credentials
     /// (only when a user is configured — never logged) and TLS (OS-default certificate
-    /// validation; the config schema has no CA-certificate knob).
+    /// validation, or the <c>mqtt.ca_certificate</c> trust chain from ticket #33).
     /// </summary>
     private static MqttClientOptions BuildClientOptions(
         MqttOptions options,
@@ -534,12 +572,85 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
             builder = builder.WithCredentials(options.User, options.Password);
         }
 
+        // Ticket #33: the CA validation runs regardless of the tls flag — a configured
+        // ca_certificate without tls: true is a config error (fail fast), and a
+        // missing/unreadable/invalid file must never be silently ignored. Absent key →
+        // null trust chain → OS-default validation (unchanged behavior).
+        var trustChain = LoadCaTrustChain(options);
+
         if (options.Tls)
         {
-            builder = builder.WithTlsOptions(tls => tls.UseTls(true));
+            // MQTTnet 5's WithTrustChain feeds the default certificate-validation
+            // handler — verified end-to-end against MQTTnet 5.2.0.1603: a self-signed
+            // broker certificate is accepted when present in the trust chain, rejected
+            // by OS-default validation otherwise. The trust chain lives with the client
+            // options for the publisher's whole lifetime (every reconnect re-handshakes
+            // with it), so the certificate is deliberately not disposed here.
+            builder = builder.WithTlsOptions(tls =>
+            {
+                tls.UseTls(true);
+                if (trustChain is not null)
+                {
+                    tls.WithTrustChain(trustChain);
+                }
+            });
         }
 
         return builder.Build();
+    }
+
+    /// <summary>
+    /// Loads the configured CA certificate (<c>mqtt.ca_certificate</c>, ticket #33) into the
+    /// trust chain handed to MQTTnet's TLS options. Returns <c>null</c> when no CA is
+    /// configured (OS-default certificate validation — the unchanged pre-#33 behavior).
+    /// <para>
+    /// <b>Fail-fast design:</b> every misconfiguration aborts startup with a clear error
+    /// instead of being silently ignored — a telemetry daemon that quietly drops its CA
+    /// setting would fail much later (or worse, against the wrong trust model):
+    /// <list type="bullet">
+    /// <item><description>CA set without <c>tls: true</c> → error (the knob is meaningless
+    /// without TLS; most likely a leftover or a typo'd <c>tls</c> value).</description></item>
+    /// <item><description>File missing / unreadable / not a valid PEM certificate → error
+    /// naming the configured path.</description></item>
+    /// </list>
+    /// The publisher is only constructed when publishing is enabled, so a disabled config
+    /// (<c>enabled: false</c>) never validates the CA file at all.
+    /// </para>
+    /// </summary>
+    private static X509Certificate2Collection? LoadCaTrustChain(MqttOptions options)
+    {
+        var caPath = options.CaCertificate?.Trim();
+        if (string.IsNullOrEmpty(caPath))
+        {
+            return null; // no CA configured → OS-default validation (unchanged behavior)
+        }
+
+        if (!options.Tls)
+        {
+            throw new InvalidOperationException(
+                "mqtt.ca_certificate is set but mqtt.tls is false — the CA certificate is only used " +
+                "for TLS connections. Set mqtt.tls: true or remove mqtt.ca_certificate.");
+        }
+
+        X509Certificate2 certificate;
+        try
+        {
+            // X509CertificateLoader (the .NET 9+ replacement for the obsolete
+            // X509Certificate2 constructors) accepts PEM-encoded certificate files; a file
+            // with multiple PEM blocks yields the first certificate. The path is echoed
+            // into the message — it is a file path, not a secret, and the error is only
+            // actionable with it.
+            certificate = X509CertificateLoader.LoadCertificateFromFile(caPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CryptographicException)
+        {
+            throw new InvalidOperationException(
+                $"mqtt.ca_certificate could not be loaded from '{caPath}': {ex.Message} " +
+                "(the file must be PEM-encoded: -----BEGIN CERTIFICATE-----).",
+                ex);
+        }
+
+        return new X509Certificate2Collection(certificate);
     }
 
     private static MqttQualityOfServiceLevel MapQos(int qos) => qos switch

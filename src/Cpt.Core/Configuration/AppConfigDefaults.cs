@@ -29,12 +29,29 @@ public static class AppConfigDefaults
         # unknown keys are ignored (a warning is reported).
 
         mqtt:
+          # Master switch: false disables publishing entirely (no broker contact at all —
+          # pure stdout runs). mqtt.host must still be a non-empty value.
+          enabled: true
           host: localhost
           port: 1883
           user: ""
           password: ""
+          # Validate the broker certificate (false = plain TCP).
           tls: false
-          client_id: computer-power-tracker
+          # CA certificate for TLS broker validation: path to a PEM file with the CA
+          # certificate (self-signed / private-CA brokers). Only used with tls: true;
+          # a missing/unreadable/invalid file aborts startup. Empty = OS trust store.
+          ca_certificate: ""
+          # Empty (default) = derived from the device identity:
+          #   computer-power-tracker-<device_name or hostname>
+          # so several machines can share one broker without session collisions.
+          # Set an explicit id only when a fixed id is required (e.g. broker ACLs).
+          client_id: ""
+          # Friendly name of THIS device in topics (sanitized like a hostname): when
+          # set, it replaces the machine hostname in the topic <host> segment below
+          # and in the default client_id above. Empty (default) = machine hostname.
+          # Note: mqtt.host (above) is the BROKER address, not this device.
+          device_name: ""
           # Topic layout: <topic_prefix>/<host>/<sensor-key>/state
           topic_prefix: cpt
           # Home Assistant MQTT discovery prefix

@@ -40,8 +40,10 @@ internal sealed record MqttPublisherTuning
     public ReconnectBackoff Backoff { get; init; } = new(TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(30), 0.2);
 
     /// <summary>
-    /// Test seam: pins the machine hostname behind the topic host segment (production uses
-    /// the real <see cref="Dns.GetHostName"/> result, sanitized by <see cref="MqttTopicLayout.SanitizeHostSegment"/>).
+    /// Test seam: pins the device identity behind the topic host segment (ticket #33 —
+    /// production resolves <c>mqtt.device_name</c> when set, else the real
+    /// <see cref="Dns.GetHostName"/> result; either way the value is sanitized by
+    /// <see cref="MqttTopicLayout.SanitizeHostSegment"/>).
     /// </summary>
     public string HostName { get; init; } = Dns.GetHostName();
 }

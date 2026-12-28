@@ -61,6 +61,13 @@ logging:
 
 See [config.example.yaml](config.example.yaml) for the full schema — MQTT auth/TLS, Home Assistant discovery, per-sensor filtering & calibration, and the power-estimation loss model.
 
+### MQTT
+
+- **`enabled`** (default `true`) — master switch for publishing. `enabled: false` disables MQTT entirely: no broker contact, no connection attempts (for pure stdout runs). `host` must still be a non-empty value even when disabled — disable publishing with `enabled`, not by clearing the host.
+- **`device_name`** — friendly name for THIS device: when set, it replaces the machine hostname in the topic `<host>` segment (and in the default `client_id` below), e.g. `work-laptop` instead of `DESKTOP-ABC123`; it is sanitized like a hostname. Empty (default) = machine hostname. Naming disambiguation: `host` is the **broker** address; `device_name` is **this device's** identity in topics.
+- **`client_id`** — empty by default, which derives a per-device id `computer-power-tracker-<device_name or hostname>`: several machines can share one broker without kicking each other off (identical client ids mean broker-side session takeover). Set an explicit `client_id` only when a fixed id is required, e.g. for broker ACLs.
+- **`tls` + `ca_certificate`** — `tls: true` validates the broker certificate with the OS trust store. For self-signed or private-CA brokers, point `ca_certificate` at a PEM file containing the CA certificate; a missing, unreadable or invalid file aborts startup (fail fast — a silently ignored CA setting is worse than none). `ca_certificate` requires `tls: true`.
+
 ## Install
 
 ### Linux — one-liner installer
@@ -136,6 +143,8 @@ Download prebuilt executables from the [Releases](https://github.com/fassnacht/c
 | `<topic_prefix>/<host>/<sensor-key>/state` | sensor value | individual sensor state |
 | `homeassistant/sensor/<host>/<sensor-key>/config` | discovery JSON | Home Assistant auto-discovery (retained) |
 | `<topic_prefix>/<host>/availability` | `online`/`offline` | availability / LWT |
+
+The `<host>` segment is the sanitized device identity — `mqtt.device_name` when set, else the machine hostname — and the default `client_id` derives from the same value (see [Configuration](#configuration) above), so topics and broker sessions of several machines stay cleanly separated.
 
 Sensor keys follow the scheme `<component>-<index>.<role>` (e.g. `cpu-0.package_power0`, `gpu-0.core_power`) and are single MQTT topic levels by design: `-` and `.` are neither level separators nor wildcards, so a key never breaks the layout above or subscription filters — no sanitization needed.
 

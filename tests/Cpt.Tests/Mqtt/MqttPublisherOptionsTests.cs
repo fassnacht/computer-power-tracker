@@ -1,6 +1,9 @@
+using System.Net;
+using System.Security.Cryptography.X509Certificates;
 using Cpt.Core.Configuration;
 using Cpt.Core.Sensors;
 using Cpt.Mqtt;
+using Cpt.Tests.Configuration;
 using Cpt.Tests.Sampling;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -11,10 +14,13 @@ using MQTTnet.Protocol;
 namespace Cpt.Tests.Mqtt;
 
 /// <summary>
-/// Publisher configuration surface without a broker (ticket #4): the client options carry
-/// the LWT/availability registration, credentials, TLS and QoS mapping from the <c>mqtt</c>
-/// config; <see cref="ServiceCollectionExtensions.AddMqttPublishing"/> activates publishing
-/// only when <c>mqtt.host</c> is set (no-op publisher otherwise — zero broker contact).
+/// Publisher configuration surface without a broker (ticket #4, enablement/CA/client-id
+/// ticket #33): the client options carry the LWT/availability registration, credentials,
+/// TLS (OS-default validation or the <c>mqtt.ca_certificate</c> trust chain), QoS mapping
+/// and the derived default client id from the <c>mqtt</c> config;
+/// <see cref="ServiceCollectionExtensions.AddMqttPublishing"/> activates publishing only
+/// when <c>mqtt.enabled</c> is true (the default) and <c>mqtt.host</c> is set (no-op
+/// publisher otherwise — zero broker contact).
 /// </summary>
 public class MqttPublisherOptionsTests
 {
@@ -32,6 +38,9 @@ public class MqttPublisherOptionsTests
 
     private static MqttPublisher CreatePublisher(MqttOptions options) =>
         new(options, new CapturingPublisherLogger(), MqttTestInfrastructure.CreateTestTuning());
+
+    private static MqttPublisher CreatePublisher(MqttOptions options, MqttPublisherTuning tuning) =>
+        new(options, new CapturingPublisherLogger(), tuning);
 
     private static HardwareSensor Sensor(string key, double value) =>
         SamplingTestDoubles.Sensor(key, ComponentGroup.Cpu, SensorType.Power, value, key);
@@ -66,15 +75,67 @@ public class MqttPublisherOptionsTests
     }
 
     [Fact]
-    public void ClientId_ComesFromConfig_WithDefensiveFallback()
+    public void ClientId_ConfiguredValueWins_EmptyDerivesPerMachineDefault()
     {
+        // Configured id: used verbatim (ticket #4 behavior, unchanged).
         Assert.Equal("custom-id", CreatePublisher(CreateOptions(clientId: "custom-id")).ClientOptions.ClientId);
 
-        var empty = CreateOptions(clientId: "");
-        Assert.Equal(MqttPublisher.DefaultClientId, CreatePublisher(empty).ClientOptions.ClientId);
+        // Empty/whitespace (ticket #33): derive the per-machine default from the SAME
+        // hostname seam as the topic host segment (tuning HostName "TestHost" →
+        // sanitized "testhost") — two machines sharing one broker then never take over
+        // each other's sessions with an identical static id.
+        Assert.Equal(
+            "computer-power-tracker-testhost",
+            CreatePublisher(CreateOptions(clientId: "")).ClientOptions.ClientId);
+        Assert.Equal(
+            "computer-power-tracker-testhost",
+            CreatePublisher(CreateOptions(clientId: "   ")).ClientOptions.ClientId);
 
-        var whitespace = CreateOptions(clientId: "   ");
-        Assert.Equal(MqttPublisher.DefaultClientId, CreatePublisher(whitespace).ClientOptions.ClientId);
+        // The derivation reuses MqttTopicLayout.SanitizeHostSegment: an odd hostname is
+        // sanitized exactly like the topic host segment.
+        var oddHostname = CreatePublisher(
+            CreateOptions(clientId: ""),
+            MqttTestInfrastructure.CreateTestTuning(hostName: "My Laptop!"));
+        Assert.Equal("computer-power-tracker-my_laptop", oddHostname.ClientOptions.ClientId);
+
+        // A hostname that sanitizes to nothing falls back to the "unknown" segment.
+        var unknownHostname = CreatePublisher(
+            CreateOptions(clientId: ""),
+            MqttTestInfrastructure.CreateTestTuning(hostName: "///"));
+        Assert.Equal("computer-power-tracker-unknown", unknownHostname.ClientOptions.ClientId);
+    }
+
+    [Fact]
+    public void ProductionConstructor_DeviceName_OverridesHostnameInTopicsAndClientId()
+    {
+        // Ticket #33 (item 4): mqtt.device_name replaces the machine hostname as the
+        // topic host segment AND in the derived default client_id — sanitized exactly
+        // like a hostname (MQTTnet-topic-safe, lowercase, runs of odd characters → _).
+        var options = CreateOptions(clientId: "");
+        options.DeviceName = "Work Laptop! @Home";
+
+        var publisher = new MqttPublisher(options, new CapturingPublisherLogger()); // DI ctor = production tuning
+
+        Assert.Equal("cpt/work_laptop_home/availability", publisher.AvailabilityTopic);
+        Assert.Equal("computer-power-tracker-work_laptop_home", publisher.ClientOptions.ClientId);
+    }
+
+    [Fact]
+    public void ProductionConstructor_WithoutDeviceName_FallsBackToMachineHostname()
+    {
+        // Backward compat (ticket #33 item 4): absent/whitespace device_name → the
+        // machine hostname (sanitized) — exactly the pre-#33 topic/client-id behavior.
+        var expectedSegment = MqttTopicLayout.SanitizeHostSegment(Dns.GetHostName());
+
+        var absent = new MqttPublisher(CreateOptions(clientId: ""), new CapturingPublisherLogger());
+        Assert.Equal($"cpt/{expectedSegment}/availability", absent.AvailabilityTopic);
+        Assert.Equal($"computer-power-tracker-{expectedSegment}", absent.ClientOptions.ClientId);
+
+        var whitespace = CreateOptions(clientId: "");
+        whitespace.DeviceName = "   ";
+        var whitespacePublisher = new MqttPublisher(whitespace, new CapturingPublisherLogger());
+        Assert.Equal($"cpt/{expectedSegment}/availability", whitespacePublisher.AvailabilityTopic);
+        Assert.Equal($"computer-power-tracker-{expectedSegment}", whitespacePublisher.ClientOptions.ClientId);
     }
 
     [Fact]
@@ -101,6 +162,92 @@ public class MqttPublisherOptionsTests
         var tls = CreatePublisher(tlsOptions).ClientOptions.ChannelOptions as MqttClientTcpOptions;
         Assert.NotNull(tls);
         Assert.True(tls!.TlsOptions!.UseTls);
+    }
+
+    [Fact]
+    public void Tls_WithoutCaCertificate_UsesOsDefaultValidation()
+    {
+        // Ticket #33 backward compat: no ca_certificate → TLS as before ticket #33,
+        // OS-default certificate validation (no trust chain on the options).
+        var options = CreateOptions();
+        options.Tls = true;
+
+        var tls = CreatePublisher(options).ClientOptions.ChannelOptions as MqttClientTcpOptions;
+        Assert.NotNull(tls);
+        Assert.True(tls!.TlsOptions!.UseTls);
+        Assert.Null(tls.TlsOptions.TrustChain);
+    }
+
+    [Fact]
+    public void Tls_WithCaCertificate_WiresTheTrustChainIntoTlsOptions()
+    {
+        using var temp = new TempDirectory();
+        using var certificate = MqttTestInfrastructure.CreateSelfSignedLoopbackCertificate();
+        var caPath = MqttTestInfrastructure.WriteCertificatePemFile(certificate, temp.RootPath);
+
+        var options = CreateOptions();
+        options.Tls = true;
+        options.CaCertificate = caPath;
+
+        var tls = CreatePublisher(options).ClientOptions.ChannelOptions as MqttClientTcpOptions;
+        Assert.NotNull(tls);
+        Assert.True(tls!.TlsOptions!.UseTls);
+
+        // The configured CA lands in MQTTnet's trust chain (the knob the default
+        // certificate-validation handler consumes — verified end-to-end in the TLS
+        // integration tests).
+        var trustChain = tls.TlsOptions.TrustChain;
+        Assert.NotNull(trustChain);
+        var ca = Assert.Single(trustChain!.Cast<X509Certificate2>());
+        Assert.Equal(certificate.Thumbprint, ca.Thumbprint);
+    }
+
+    [Fact]
+    public void CaCertificate_MissingFile_FailsFastAtConstruction()
+    {
+        using var temp = new TempDirectory();
+
+        var options = CreateOptions();
+        options.Tls = true;
+        options.CaCertificate = Path.Combine(temp.RootPath, "does-not-exist.pem");
+
+        // Fail-fast design (ticket #33): a missing CA file aborts startup with a clear,
+        // actionable error instead of being silently ignored.
+        var exception = Assert.Throws<InvalidOperationException>(() => CreatePublisher(options));
+        Assert.Contains("ca_certificate", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("does-not-exist.pem", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CaCertificate_InvalidFile_FailsFastAtConstruction()
+    {
+        using var temp = new TempDirectory();
+        var caPath = Path.Combine(temp.RootPath, "not-a-certificate.pem");
+        File.WriteAllText(caPath, "this is not PEM-encoded certificate data");
+
+        var options = CreateOptions();
+        options.Tls = true;
+        options.CaCertificate = caPath;
+
+        var exception = Assert.Throws<InvalidOperationException>(() => CreatePublisher(options));
+        Assert.Contains("ca_certificate", exception.Message, StringComparison.Ordinal);
+        Assert.Contains(caPath, exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void CaCertificate_WithoutTls_FailsFastAtConstruction()
+    {
+        using var temp = new TempDirectory();
+        using var certificate = MqttTestInfrastructure.CreateSelfSignedLoopbackCertificate();
+        var caPath = MqttTestInfrastructure.WriteCertificatePemFile(certificate, temp.RootPath);
+
+        var options = CreateOptions(); // Tls stays false
+        options.CaCertificate = caPath;
+
+        // The knob is meaningless without TLS — a leftover or a typo'd tls value must be
+        // reported, not silently dropped.
+        var exception = Assert.Throws<InvalidOperationException>(() => CreatePublisher(options));
+        Assert.Contains("mqtt.tls", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -163,7 +310,7 @@ public class MqttPublisherOptionsTests
         services.AddSingleton<ILogger<MqttPublisher>>(new CapturingPublisherLogger());
 
         var options = CreateOptions();
-        options.Host = ""; // disablement semantics: mqtt.host must be non-whitespace
+        options.Host = ""; // defensive direct-API seam: config validation keeps host non-empty
         services.AddMqttPublishing(options);
 
         using var provider = services.BuildServiceProvider();
@@ -177,6 +324,48 @@ public class MqttPublisherOptionsTests
 
         // Enqueue is a harmless no-op.
         publisher.Enqueue([Sensor("cpu-0.package_power0", 1.0)]);
+    }
+
+    [Fact]
+    public void AddMqttPublishing_EnabledFalse_RegistersNoOpPublisherWithoutHostedService()
+    {
+        // Ticket #33: mqtt.enabled is the explicit off switch — even with a valid host
+        // (and even a bogus ca_certificate path, which must NOT be validated at all when
+        // disabled): no broker contact, no hosted service, no startup failure.
+        var services = new ServiceCollection();
+        services.AddSingleton<ILogger<MqttPublisher>>(new CapturingPublisherLogger());
+
+        var options = CreateOptions();
+        options.Enabled = false;
+        options.CaCertificate = "/nonexistent/ca.pem";
+        services.AddMqttPublishing(options);
+
+        using var provider = services.BuildServiceProvider();
+
+        var publisher = provider.GetRequiredService<ISensorPublisher>();
+        Assert.IsType<NullSensorPublisher>(publisher);
+        Assert.False(publisher.IsEnabled);
+        Assert.Empty(provider.GetServices<IHostedService>());
+
+        publisher.Enqueue([Sensor("cpu-0.package_power0", 1.0)]); // harmless no-op
+    }
+
+    [Fact]
+    public void AddMqttPublishing_DefaultOptions_AreEnabled_BackwardCompatible()
+    {
+        // Ticket #33 backward compat: a config (or direct MqttOptions) without the new
+        // enabled key keeps publishing exactly as before — host default "localhost" is
+        // non-empty, enabled defaults to true, so the real publisher is registered.
+        var services = new ServiceCollection();
+        services.AddSingleton<ILogger<MqttPublisher>>(new CapturingPublisherLogger());
+        services.AddMqttPublishing(new MqttOptions());
+
+        using var provider = services.BuildServiceProvider();
+
+        var publisher = provider.GetRequiredService<ISensorPublisher>();
+        Assert.IsType<MqttPublisher>(publisher);
+        Assert.True(publisher.IsEnabled);
+        Assert.Single(provider.GetServices<IHostedService>());
     }
 
     [Fact]

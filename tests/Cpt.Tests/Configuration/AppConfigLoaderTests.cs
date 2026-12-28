@@ -15,11 +15,13 @@ public class AppConfigLoaderTests : IDisposable
 
     private const string FullSchemaYaml = """
         mqtt:
+          enabled: false
           host: broker.example.com
           port: 1884
           user: cpt
           password: secret
           tls: true
+          ca_certificate: /etc/cpt/private-ca.pem
           client_id: cpt-test
           topic_prefix: cpt2
           discovery_prefix: ha
@@ -72,12 +74,15 @@ public class AppConfigLoaderTests : IDisposable
         Assert.True(File.Exists(result.ConfigPath));
 
         var options = result.Options;
+        Assert.True(options.Mqtt.Enabled); // ticket #33: no enabled key → publishing stays on (backward compat)
         Assert.Equal("localhost", options.Mqtt.Host);
         Assert.Equal(1883, options.Mqtt.Port);
         Assert.Equal("", options.Mqtt.User);
         Assert.Equal("", options.Mqtt.Password);
         Assert.False(options.Mqtt.Tls);
-        Assert.Equal("computer-power-tracker", options.Mqtt.ClientId);
+        Assert.Equal("", options.Mqtt.CaCertificate);
+        Assert.Equal("", options.Mqtt.ClientId); // empty → the publisher derives computer-power-tracker-<hostname>
+        Assert.Equal("", options.Mqtt.DeviceName); // empty → machine hostname (backward compatible)
         Assert.Equal("cpt", options.Mqtt.TopicPrefix);
         Assert.Equal("homeassistant", options.Mqtt.DiscoveryPrefix);
         Assert.Equal(1, options.Mqtt.Qos);
@@ -207,7 +212,8 @@ public class AppConfigLoaderTests : IDisposable
 
         Assert.Equal(1884, result.Options.Mqtt.Port);
         Assert.Equal("localhost", result.Options.Mqtt.Host);
-        Assert.Equal("computer-power-tracker", result.Options.Mqtt.ClientId);
+        Assert.True(result.Options.Mqtt.Enabled); // ticket #33: missing enabled key → default true
+        Assert.Equal("", result.Options.Mqtt.ClientId); // empty → derived from the hostname (MqttPublisher)
         Assert.Equal(1, result.Options.Mqtt.Qos);
         Assert.True(result.Options.Mqtt.Retain);
         Assert.Equal(5, result.Options.Collector.IntervalSeconds);
@@ -218,6 +224,45 @@ public class AppConfigLoaderTests : IDisposable
         Assert.Equal(0.9, result.Options.Estimation.VrmEfficiency);
         Assert.Equal(4, result.Options.Estimation.FixedWatts.Count);
         Assert.Equal("information", result.Options.Logging.Level);
+    }
+
+    [Fact]
+    public void Load_ConfigWithoutTicket33Keys_KeepsPreviousBehavior()
+    {
+        // Backward compat (ticket #33): a config written before the new keys exists —
+        // without enabled/ca_certificate it must behave exactly as before: publishing
+        // enabled (host default non-empty), no CA knob (OS trust store), no warnings.
+        var file = Path.Combine(_temp.RootPath, "legacy.yaml");
+        File.WriteAllText(file, """
+            mqtt:
+              host: broker
+            """);
+
+        var result = new AppConfigLoader().Load(new AppConfigLoaderOptions { CliConfigPath = file });
+
+        Assert.True(result.Options.Mqtt.Enabled);
+        Assert.Equal("", result.Options.Mqtt.CaCertificate);
+        Assert.Equal("", result.Options.Mqtt.DeviceName); // absent key → machine hostname (today's behavior)
+        Assert.Empty(result.Warnings); // enabled/ca_certificate/device_name are known keys — no spurious warnings
+    }
+
+    [Fact]
+    public void Load_Ticket33Keys_AreBound()
+    {
+        var file = Path.Combine(_temp.RootPath, "ticket33.yaml");
+        File.WriteAllText(file, """
+            mqtt:
+              enabled: false
+              ca_certificate: /etc/cpt/private-ca.pem
+              device_name: work-laptop
+            """);
+
+        var result = new AppConfigLoader().Load(new AppConfigLoaderOptions { CliConfigPath = file });
+
+        Assert.False(result.Options.Mqtt.Enabled);
+        Assert.Equal("/etc/cpt/private-ca.pem", result.Options.Mqtt.CaCertificate);
+        Assert.Equal("work-laptop", result.Options.Mqtt.DeviceName);
+        Assert.Empty(result.Warnings);
     }
 
     [Fact]
@@ -283,11 +328,15 @@ public class AppConfigLoaderTests : IDisposable
         var result = new AppConfigLoader().Load(new AppConfigLoaderOptions { CliConfigPath = file });
         var options = result.Options;
 
+        Assert.False(options.Mqtt.Enabled);
         Assert.Equal("broker.example.com", options.Mqtt.Host);
         Assert.Equal(1884, options.Mqtt.Port);
         Assert.Equal("cpt", options.Mqtt.User);
         Assert.Equal("secret", options.Mqtt.Password);
         Assert.True(options.Mqtt.Tls);
+        // The loader binds the CA path verbatim — the file itself is validated (fail
+        // fast) by MqttPublisher when publishing is enabled, not here.
+        Assert.Equal("/etc/cpt/private-ca.pem", options.Mqtt.CaCertificate);
         Assert.Equal("cpt-test", options.Mqtt.ClientId);
         Assert.Equal("cpt2", options.Mqtt.TopicPrefix);
         Assert.Equal("ha", options.Mqtt.DiscoveryPrefix);
