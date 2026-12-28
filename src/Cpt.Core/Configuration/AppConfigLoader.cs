@@ -36,7 +36,7 @@ public sealed class AppConfigLoader
         ["logging"] = ["level"],
     };
 
-    internal static readonly string[] KnownSensorFilterKeys = ["exclude", "include", "overrides"];
+    internal static readonly string[] KnownSensorFilterKeys = ["exclude", "include", "overrides", "types"];
 
     /// <summary>
     /// Loads, normalizes and validates the configuration.
@@ -265,6 +265,11 @@ public sealed class AppConfigLoader
         var filters = collector.SensorFilters ??= new SensorFilterOptions();
         filters.Exclude ??= [];
         filters.Include ??= [];
+        // `types:` present but null (empty YAML value) → the default posture
+        // (power only). An explicit empty list survives as-is (the documented
+        // "no type filtering" semantics); an absent key keeps the POCO
+        // initializer (SensorFilterOptions.DefaultTypeNames).
+        filters.Types ??= new List<string>(SensorFilterOptions.DefaultTypeNames);
         if (filters.Overrides is null)
         {
             filters.Overrides = new Dictionary<string, SensorOverrideOptions>();

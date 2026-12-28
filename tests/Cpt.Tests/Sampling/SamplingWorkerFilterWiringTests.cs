@@ -21,6 +21,9 @@ public class SamplingWorkerFilterWiringTests
     private static readonly HardwareSensor GpuTemp =
         SamplingTestDoubles.Sensor("gpu-0.core_temp", ComponentGroup.Gpu, SensorType.Temperature, 48.0, "GPU Temp");
 
+    private static readonly HardwareSensor GpuPower =
+        SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 45.0, "GPU Core Power");
+
     private static readonly HardwareSensor MbCpuPower =
         SamplingTestDoubles.Sensor("motherboard-0.power1", ComponentGroup.Motherboard, SensorType.Power, 40.0, "CPU Power");
 
@@ -38,7 +41,7 @@ public class SamplingWorkerFilterWiringTests
     [Fact]
     public async Task ExecuteAsync_DisabledGroup_FiltersTheTableAndThePublisher()
     {
-        var collector = new StubSensorCollector("stub", CpuPower, GpuTemp);
+        var collector = new StubSensorCollector("stub", CpuPower, GpuPower);
         var publisher = new RecordingSensorPublisher();
         var logger = new CapturingLogger();
         var worker = new SamplingWorker(
@@ -51,13 +54,13 @@ public class SamplingWorkerFilterWiringTests
         await worker.StopAsync(CancellationToken.None);
 
         // The publisher sees the FILTERED set — the disabled group never reaches it.
-        Assert.DoesNotContain(publisher.AllSensors, s => s.Key == "gpu-0.core_temp");
+        Assert.DoesNotContain(publisher.AllSensors, s => s.Key == "gpu-0.core_power");
         Assert.Contains(publisher.AllSensors, s => s.Key == "cpu-0.package_power0");
 
         // ...and so does the stdout table (the first cycle's table — the loop keeps
         // ticking, so later cycles add further entries).
         var information = logger.Entries.First(e => e.Level == LogLevel.Information);
-        Assert.DoesNotContain("gpu-0.core_temp", information.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("gpu-0.core_power", information.Message, StringComparison.Ordinal);
         Assert.Contains("cpu-0.package_power0", information.Message, StringComparison.Ordinal);
     }
 
@@ -171,12 +174,60 @@ public class SamplingWorkerFilterWiringTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_InvalidTypeName_WarnsExactlyOncePerRun()
+    {
+        // The types axis (maintainer decision): an invalid type name degrades to a
+        // Warning (never fatal) — and the once-per-condition-key logging policy covers
+        // it like every other filter diagnostic (the condition recurs every cycle).
+        var collector = new StubSensorCollector("stub", CpuPower, GpuTemp);
+        var logger = new CapturingLogger();
+        var options = new CollectorOptions();
+        options.SensorFilters.Types.Add("watts"); // not a SensorType name
+        var worker = new SamplingWorker([collector], TimeSpan.FromMilliseconds(30), logger, collectorOptions: options);
+
+        await worker.StartAsync(CancellationToken.None);
+        await SamplingTestDoubles.WaitUntilAsync(() => collector.ReadCount >= 3, because: "several cycles must run");
+        await worker.StopAsync(CancellationToken.None);
+
+        Assert.True(collector.ReadCount >= 3, $"expected at least 3 cycles, got {collector.ReadCount}");
+        var warnings = logger.Entries
+            .Where(e => e.Level == LogLevel.Warning && e.Message.Contains("watts", StringComparison.Ordinal))
+            .ToList();
+        Assert.Single(warnings); // once per RUN, not once per cycle
+        // The valid entry still works: power passes, temperature (opt-in) does not.
+        Assert.Contains(logger.Entries, e => e.Level == LogLevel.Information && e.Message.Contains("cpu-0.package_power0", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_DefaultConfig_PublishesPowerSensorsOnly()
+    {
+        // The maintainer decision (ticket #6 follow-up) through the worker: a config
+        // without `sensor_filters.types` publishes Power-type sensors ONLY —
+        // temperature/fan/voltage are opt-in. (D1 is untouched by the default: the
+        // stub emits no motherboard power channels here.)
+        var collector = new StubSensorCollector("stub", CpuPower, GpuPower, GpuTemp);
+        var publisher = new RecordingSensorPublisher();
+        var logger = new CapturingLogger();
+        var worker = new SamplingWorker([collector], TimeSpan.FromMilliseconds(30), logger, publisher);
+
+        await worker.StartAsync(CancellationToken.None);
+        await SamplingTestDoubles.WaitUntilAsync(
+            () => publisher.Batches.Count >= 2,
+            because: "every cycle should enqueue the filtered set");
+        await worker.StopAsync(CancellationToken.None);
+
+        Assert.Contains(publisher.AllSensors, s => s.Key == "cpu-0.package_power0"); // power: published
+        Assert.Contains(publisher.AllSensors, s => s.Key == "gpu-0.core_power");     // power: published
+        Assert.DoesNotContain(publisher.AllSensors, s => s.Key == "gpu-0.core_temp"); // temperature: opt-in
+    }
+
+    [Fact]
     public async Task PublicConstructor_UsesTheCollectorConfigFromOptions()
     {
         // The DI constructor reads collector.components / collector.sensor_filters from
         // the same IOptions snapshot as the interval — the filtered set proves it.
         var options = Options.Create(new AppOptions { Collector = WithToggles(("gpu", false)) });
-        var collector = new StubSensorCollector("stub", CpuPower, GpuTemp);
+        var collector = new StubSensorCollector("stub", CpuPower, GpuPower);
         var logger = new CapturingLogger();
         var worker = new SamplingWorker([collector], options, logger);
 
@@ -185,7 +236,7 @@ public class SamplingWorkerFilterWiringTests
         await worker.StopAsync(CancellationToken.None);
 
         var information = logger.Entries.First(e => e.Level == LogLevel.Information);
-        Assert.DoesNotContain("gpu-0.core_temp", information.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("gpu-0.core_power", information.Message, StringComparison.Ordinal);
         Assert.Contains("cpu-0.package_power0", information.Message, StringComparison.Ordinal);
     }
 }

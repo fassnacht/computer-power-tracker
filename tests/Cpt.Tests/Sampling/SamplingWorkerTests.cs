@@ -143,7 +143,12 @@ public class SamplingWorkerTests
         var collector = new StubSensorCollector("stub",
             SamplingTestDoubles.Sensor("cpu-0.tmp0", ComponentGroup.Cpu, SensorType.Temperature, -0.004, "Cold Region"));
         var logger = new CapturingLogger();
-        var worker = new SamplingWorker([collector], TimeSpan.FromSeconds(30), logger);
+        // The test is about table formatting, not filtering: the power-only default
+        // (maintainer decision, ticket #6) would drop the temperature sensor — use the
+        // documented explicit-empty `types` list (no type filtering) to let it through.
+        var options = new CollectorOptions();
+        options.SensorFilters.Types.Clear();
+        var worker = new SamplingWorker([collector], TimeSpan.FromSeconds(30), logger, collectorOptions: options);
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(

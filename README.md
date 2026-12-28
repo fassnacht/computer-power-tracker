@@ -29,7 +29,7 @@ A lightweight, portable telemetry collector that reads hardware sensor data from
 ```
 
 1. **Collect** — platform-specific collectors read every sensor value they can find (power, temperature, fan speed, voltage) from CPU, GPU, motherboard, memory, and storage.
-2. **Filter** — the YAML config lets you enable/disable component groups and individual sensors, rename them, and apply calibration factors. Default dedup rules suppress sensors measuring the same quantity from more than one source (e.g. a motherboard CPU-power channel when RAPL package power is available), so nothing is double-counted.
+2. **Filter** — the YAML config lets you enable/disable component groups and individual sensors, rename them, and apply calibration factors. By default only **power** sensors are published (the product is power telemetry — temperature/fan/voltage are opt-in via `collector.sensor_filters.types`). Default dedup rules suppress sensors measuring the same quantity from more than one source (e.g. a motherboard CPU-power channel when RAPL package power is available), so nothing is double-counted.
 3. **Estimate** — an overall power estimation combines the deduplicated sum of measured sensors with a configurable loss model (VRM efficiency + fixed watts for components without sensors, e.g. RAM, storage, fans, USB).
 4. **Publish** — all values are published to MQTT; Home Assistant discovers them automatically via the MQTT discovery convention.
 
