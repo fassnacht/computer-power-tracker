@@ -7,51 +7,49 @@ using Microsoft.Extensions.Logging;
 namespace Cpt.Collectors.Windows;
 
 /// <summary>
-/// Windows hardware sensors via LibreHardwareMonitorLib (ticket #11), read through the
-/// <see cref="IHardwareMonitor"/> seam: CPU temperatures and power (MSR/ECE where the
-/// driver allows), GPU (NVIDIA/AMD/Intel) temperatures/power/fans/voltages, motherboard
-/// temperatures/fans/voltages (the Super I/O chips LHM reports as motherboard
-/// sub-hardware), DIMM temperatures and NVMe/SATA temperatures where SMART is
-/// accessible.
+/// Windows hardware POWER sensors via LibreHardwareMonitorLib (ticket #11; power-only
+/// cut, ticket #45), read through the <see cref="IHardwareMonitor"/> seam: CPU power
+/// (MSR/ECE where the driver allows), GPU (NVIDIA/AMD/Intel) power, motherboard power
+/// (the Super I/O chips LHM reports as motherboard sub-hardware) and NVMe/SATA power
+/// where SMART is accessible.
 /// <para>
-/// <b>Hardware → component group mapping</b> (mirrors the hwmon collector's rules):
+/// <b>Hardware → component group mapping</b> (power sensors only — ticket #45 cut the
+/// temperature/fan/voltage emission; the seam keeps reporting every LHM sensor kind,
+/// the cut happens here):
 /// <list type="table">
 /// <listheader><term>LHM hardware kind / sensor</term><description>component group</description></listheader>
-/// <item><term>CPU temperature/power</term><description><c>cpu</c></description></item>
-/// <item><term>GPU temperature/power</term><description><c>gpu</c></description></item>
-/// <item><term>mainboard/Super I/O temperature/power</term><description><c>motherboard</c></description></item>
-/// <item><term>DIMM temperature</term><description><c>memory</c></description></item>
-/// <item><term>storage temperature</term><description><c>storage</c></description></item>
-/// <item><term>any fan sensor</term><description><c>fans</c> (cross-component, like hwmon)</description></item>
-/// <item><term>any voltage sensor</term><description><c>voltages</c> (cross-component, like hwmon)</description></item>
+/// <item><term>CPU power</term><description><c>cpu</c></description></item>
+/// <item><term>GPU power</term><description><c>gpu</c></description></item>
+/// <item><term>mainboard/Super I/O power</term><description><c>motherboard</c></description></item>
+/// <item><term>storage power</term><description><c>storage</c></description></item>
+/// <item><term>memory</term><description>— no power source: LHM's DIMM sensors are
+/// temperature-only, so the (now removed) memory group has nothing to contribute</description></item>
 /// </list>
-/// LHM sensor types without a counterpart in <see cref="SensorType"/> (clock, load,
-/// control, …) are not collected.
+/// All other LHM sensor kinds (temperature, fan, voltage, clock, load, control, …) are
+/// no longer collected (ticket #45: the product is power telemetry).
 /// </para>
 /// <para>
 /// <b>Keys:</b> instance indices run per component group over the hardware nodes that
 /// structurally contribute to it, sorted by their stable LHM identifier
 /// (<c>/intelcpu/0</c>, <c>/gpu-nvidia/1</c>, <c>/lpc/nct6779d/0</c>, …) — the Windows
 /// analogue of the Linux collectors' sorted-device-path order. Roles are the sanitized
-/// LHM sensor names (e.g. "GPU Hot Spot" → <c>gpu_hot_spot</c>); repeated roles on the
+/// LHM sensor names (e.g. "CPU Package" → <c>cpu_package</c>); repeated roles on the
 /// same instance get <c>…0</c>/<c>…1</c> suffixes in identifier order (SensorKeys
-/// convention). Membership and role numbering are decided by the sensors a hardware
-/// node <i>exposes</i>, not by their survival: a null-valued reading (MSR/ECE power or
-/// NVMe SMART without admin rights) keeps its node's group membership and role slot,
-/// so one cycle's read failure never shifts other sensors' keys. Nodes that fail to
-/// refresh still occupy their kind's group index; their cross-component fans/voltages
-/// slots cannot be reserved (the failed node's sensor set is unknown until the refresh
-/// succeeds), so those slots may shift when such a node recovers — the information
-/// genuinely does not exist before then.
+/// convention). Membership and role numbering are decided by the power sensors a
+/// hardware node <i>exposes</i>, not by their survival: a null-valued reading (MSR/ECE
+/// power or NVMe SMART without admin rights) keeps its node's group membership and role
+/// slot, so one cycle's read failure never shifts other sensors' keys. Nodes that fail
+/// to refresh still occupy their kind's group index (their sensor set is unknown until
+/// the refresh succeeds — the known review-m2 limit).
 /// </para>
 /// <para>
 /// <b>Resilience (ticket #11):</b> the monitor never throws; this collector turns
 /// degradation into at-most-one Debug line per condition per process (DebugOnceLogger
 /// pattern): monitor unavailable (with the reported reason — VMs/non-admin accounts),
 /// no hardware reported, per-hardware refresh failures, per-sensor missing/non-finite/
-/// negative values, and enabled-but-absent component groups. Negative non-temperature
-/// values are glitches (power/fan/voltage cannot be negative — hwmon policy); negative
-/// temperatures are legitimate (cold regions). The <c>collector.components.*</c>
+/// negative values, and enabled-but-absent component groups. Negative power values are
+/// glitches (power draw cannot be negative — ticket #45; the pre-cut temperature
+/// exception is gone with the non-power sensors). The <c>collector.components.*</c>
 /// toggles are respected per group (config is read once at startup — no hot reload).
 /// </para>
 /// <para>
@@ -67,15 +65,15 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
     public const string CollectorName = "lhm";
 
     /// <summary>
-    /// Groups whose absence is worth one Debug line when enabled but empty (the
-    /// cross-component fans/voltages groups are derived — no dedicated hardware).
+    /// Groups whose absence is worth one Debug line when enabled but empty. (Memory is
+    /// gone with ticket #45's power-only cut: LHM's DIMM sensors are temperature-only,
+    /// so no power collector can ever contribute to a memory group.)
     /// </summary>
     private static readonly ComponentGroup[] LoggedOwnGroups =
     [
         ComponentGroup.Cpu,
         ComponentGroup.Gpu,
         ComponentGroup.Motherboard,
-        ComponentGroup.Memory,
         ComponentGroup.Storage,
     ];
 
@@ -190,7 +188,7 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
                 {
                     Key = SensorKeys.Build(descriptor.Component, index, descriptor.Role),
                     Component = descriptor.Component,
-                    Type = descriptor.Type,
+                    Type = SensorType.Power, // power-only cut (ticket #45): LHM emits power sensors only
                     Value = descriptor.Value,
                     Name = descriptor.Name,
                 });
@@ -259,7 +257,6 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
                 descriptors.Add(new LhmSensorDescriptor(
                     candidate.Component,
                     roles[i],
-                    ToSensorType(candidate.Sensor.Kind),
                     value,
                     candidate.Sensor.Name));
             }
@@ -312,8 +309,9 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
 
     /// <summary>
     /// Validates one reading (ticket #11 degradation policy): missing, non-finite or
-    /// (for non-temperatures) negative values are glitches — logged once per sensor and
-    /// skipped. Negative temperatures are legitimate (cold-region sensors, hwmon policy).
+    /// negative values are glitches — logged once per sensor and skipped. Power draw
+    /// cannot be negative (ticket #45 power-only cut: the pre-cut temperature exception
+    /// is gone with the non-power sensors).
     /// </summary>
     private bool Validate(MonitorSensor sensor, out double value)
     {
@@ -340,14 +338,13 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
             return false;
         }
 
-        if (reading < 0.0 && sensor.Kind != MonitorSensorKind.Temperature)
+        if (reading < 0.0)
         {
             _debugOnce.Log(
                 $"lhm:negative:{sensor.Identifier}",
-                "LHM: skipping sensor '{Name}' ({Identifier}) — negative {Kind} value ({Value}).",
+                "LHM: skipping sensor '{Name}' ({Identifier}) — negative power value ({Value}).",
                 sensor.Name,
                 sensor.Identifier,
-                sensor.Kind.ToString().ToLowerInvariant(),
                 reading);
             return false;
         }
@@ -378,48 +375,33 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
     }
 
     private bool AnyRelevantGroupEnabled() =>
-        LoggedOwnGroups.Any(group => ComponentToggles.IsEnabled(_options, group))
-        || ComponentToggles.IsEnabled(_options, ComponentGroup.Fans)
-        || ComponentToggles.IsEnabled(_options, ComponentGroup.Voltages);
+        LoggedOwnGroups.Any(group => ComponentToggles.IsEnabled(_options, group));
 
-    /// <summary>The group a hardware kind's temperature/power sensors belong to.</summary>
+    /// <summary>The group a hardware kind's power sensors belong to. Memory has no
+    /// power source (ticket #45: LHM's DIMM sensors are temperature-only) → null.</summary>
     private static ComponentGroup? ResolveOwnGroup(MonitorHardwareKind kind) => kind switch
     {
         MonitorHardwareKind.Cpu => ComponentGroup.Cpu,
         MonitorHardwareKind.Gpu => ComponentGroup.Gpu,
         MonitorHardwareKind.Motherboard or MonitorHardwareKind.SuperIO => ComponentGroup.Motherboard,
-        MonitorHardwareKind.Memory => ComponentGroup.Memory,
         MonitorHardwareKind.Storage => ComponentGroup.Storage,
-        _ => null,
+        _ => null, // Memory and any future kind: no power sensors to collect (ticket #45)
     };
 
     /// <summary>
-    /// Component group for one sensor: fans and voltages are cross-component groups
-    /// (hwmon precedent — those groups exist exactly for that); temperature/power land
-    /// in the hardware kind's own group.
+    /// Component group for one sensor: power only (ticket #45 cut) — the sensor lands in
+    /// its hardware kind's own group; every other sensor kind (temperature, fan, voltage,
+    /// …) is no longer collected.
     /// </summary>
-    private static ComponentGroup? ResolveGroup(MonitorHardwareKind kind, MonitorSensorKind sensorKind) => sensorKind switch
-    {
-        MonitorSensorKind.Fan => ComponentGroup.Fans,
-        MonitorSensorKind.Voltage => ComponentGroup.Voltages,
-        _ => ResolveOwnGroup(kind),
-    };
+    private static ComponentGroup? ResolveGroup(MonitorHardwareKind kind, MonitorSensorKind sensorKind) =>
+        sensorKind == MonitorSensorKind.Power ? ResolveOwnGroup(kind) : null;
 
-    private static SensorType ToSensorType(MonitorSensorKind kind) => kind switch
-    {
-        MonitorSensorKind.Temperature => SensorType.Temperature,
-        MonitorSensorKind.Power => SensorType.Power,
-        MonitorSensorKind.Fan => SensorType.Fan,
-        MonitorSensorKind.Voltage => SensorType.Voltage,
-        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown sensor kind."),
-    };
-
+    /// <summary>Role fallback for sensors whose name sanitizes to nothing. Only power
+    /// sensors are collected (ticket #45); the defensive arm keeps the seam's other
+    /// kinds renderable should the cut ever be revisited.</summary>
     private static string KindSlug(MonitorSensorKind kind) => kind switch
     {
-        MonitorSensorKind.Temperature => "temperature",
         MonitorSensorKind.Power => "power",
-        MonitorSensorKind.Fan => "fan",
-        MonitorSensorKind.Voltage => "voltage",
         _ => "sensor",
     };
 
@@ -443,7 +425,8 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
     /// <summary>One toggle-enabled sensor candidate awaiting role assignment and value validation.</summary>
     private sealed record LhmSensorCandidate(ComponentGroup Component, MonitorSensor Sensor);
 
-    /// <summary>An emission-ready sensor: role/type/value/name, keyed with the node's
-    /// instance index in pass 3.</summary>
-    private sealed record LhmSensorDescriptor(ComponentGroup Component, string Role, SensorType Type, double Value, string Name);
+    /// <summary>An emission-ready sensor: role/value/name, keyed with the node's
+    /// instance index in pass 3. No type field — every collected sensor is power
+    /// (ticket #45).</summary>
+    private sealed record LhmSensorDescriptor(ComponentGroup Component, string Role, double Value, string Name);
 }

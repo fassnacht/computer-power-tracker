@@ -6,38 +6,38 @@ using Microsoft.Extensions.Logging;
 namespace Cpt.Collectors.Linux;
 
 /// <summary>
-/// Board/chip sensors from the Linux hwmon sysfs interface (ticket #3):
-/// <c>/sys/class/hwmon/hwmon*</c> — temperatures (<c>temp*_input</c>, millidegrees Celsius),
-/// fans (<c>fan*_input</c>, RPM), voltages (<c>in*_input</c>, millivolts) and power
-/// (<c>power*_input</c>, microwatts), plus computed power (<c>curr*_input</c> × the
-/// same-indexed <c>in*_input</c>) where no direct power input exists.
+/// Board/chip POWER sensors from the Linux hwmon sysfs interface (ticket #3; power-only
+/// cut, ticket #45): <c>/sys/class/hwmon/hwmon*</c> — power (<c>power*_input</c>,
+/// microwatts) plus computed power (<c>curr*_input</c> × the same-indexed <c>in*_input</c>,
+/// millivolts × milliamperes) where no direct power input exists. Temperature
+/// (<c>temp*_input</c>) and fan (<c>fan*_input</c>) files are NO LONGER sensor inputs
+/// (ticket #45: the product is power telemetry) — they are ignored like labels/alarms.
 /// <para>
-/// <b>Chip → component group mapping</b> (chip name from the device's <c>name</c> file;
-/// fans/voltages are type-driven, see the table in the class remarks below):
+/// <b>Chip → component group mapping</b> (chip name from the device's <c>name</c> file):
 /// <list type="table">
-/// <listheader><term>chip</term><description>temperature/power group</description></listheader>
-/// <item><term><c>coretemp</c>, <c>k10temp</c></term><description>CPU (Intel/AMD package temperatures)</description></item>
-/// <item><term><c>nvme*</c></term><description>Storage (drive temperatures/power)</description></item>
-/// <item><term>everything else (<c>nct6775</c>, <c>it87</c>, <c>acpitz</c>, …)</term><description>Motherboard (Super I/O / ACPI sensors)</description></item>
+/// <listheader><term>chip</term><description>power group</description></listheader>
+/// <item><term><c>nvme*</c></term><description>Storage (drive power)</description></item>
+/// <item><term>everything else (<c>nct6775</c>, <c>it87</c>, <c>coretemp</c>, …)</term><description>Motherboard (Super I/O / ACPI power channels)</description></item>
 /// <item><term><c>amdgpu</c>, <c>nvidia*</c>, <c>nouveau</c>, <c>radeon</c></term><description><b>skipped</b> — the gpu collector owns that key space (ticket #3 split); nouveau/radeon are a known gap</description></item>
 /// </list>
-/// All <c>fan*_input</c> sensors land in the Fans group and all <c>in*_input</c> sensors in
-/// the Voltages group, regardless of chip — those groups exist exactly for cross-component
-/// fans/rails (same shape as the fake collector's key space).
 /// </para>
 /// <para>
-/// <b>Keys:</b> role = the sysfs file stem (<c>temp1</c>, <c>fan1</c>, <c>in0</c>,
-/// <c>power1</c>) — deterministic and independent of user-configurable chip labels (labels
-/// are used for the display <see cref="HardwareSensor.Name"/> when present). The instance
-/// index counts the devices contributing to the <i>same component group</i> in sorted device
-/// order (e.g. two Nuvoton chips → <c>motherboard-0.temp1</c> and <c>motherboard-1.temp1</c>),
-/// so a CPU chip never inflates the motherboard instance numbers.
+/// <b>Keys:</b> role = the sysfs file stem (<c>power1</c>; computed sensors are
+/// <c>power&lt;channel&gt;</c>) — deterministic and independent of user-configurable chip
+/// labels (labels are used for the display <see cref="HardwareSensor.Name"/> when present).
+/// The instance index counts the devices contributing to the power group in sorted device
+/// order (e.g. two Nuvoton chips → <c>motherboard-0.power1</c> and
+/// <c>motherboard-1.power1</c>), so a device never inflates another group's instance
+/// numbers. A device that exposes no power-related input (only temp/fan files, say)
+/// contributes nothing and occupies no index.
 /// </para>
 /// <para>
 /// <b>Resilience:</b> all reads go through <see cref="SysFsReader"/> (never throws); a missing
-/// <c>name</c>, an unparseable value or a negative non-temperature value skips just that
-/// sensor/device with a Debug log emitted at most once per condition per process. Machines
-/// without hwmon (containers/VMs) yield zero sensors and one Debug line — no warning spam.
+/// <c>name</c>, an unparseable value or a negative power reading skips just that
+/// sensor/device with a Debug log emitted at most once per condition per process. Negative
+/// rails/currents are silently excluded from the computed-power pairing (there is no
+/// standalone voltage/current sensor to skip anymore — ticket #45). Machines without hwmon
+/// (containers/VMs) yield zero sensors and one Debug line — no warning spam.
 /// The <c>collector.components.*</c> toggles are respected per sensor group (config is read
 /// once at startup — no hot reload).
 /// </para>
@@ -56,7 +56,7 @@ public sealed class HwmonCollector : ISensorCollector
     private const string InputSuffix = "_input";
 
     /// <summary>Multiplicative scaling from sysfs units to <see cref="SensorType"/> units (shared constants, review n6).</summary>
-    private const double MilliScale = SysFsScales.Milli; // millidegrees C → °C, millivolts → V, milliamperes → A
+    private const double MilliScale = SysFsScales.Milli; // millivolts → V, milliamperes → A (computed-power pairing)
     private const double MicroScale = SysFsScales.Micro; // microwatts → W
 
     /// <summary>Chips whose sensors belong to the gpu collector's key space (see class remarks).</summary>
@@ -118,23 +118,25 @@ public sealed class HwmonCollector : ISensorCollector
 
         // Pass 2: instance index per (component group, device) — devices are counted per group
         // in sorted order, so only devices actually contributing to a group occupy an index.
-        // Membership comes from plan.Groups (stable: chip mapping + the input-file kinds the
+        // Membership comes from plan.Group (stable: the power-related input-file kinds the
         // device exposes), NOT from sensor survival — a transient per-sensor glitch must not
         // drop the device from a group for one cycle and shift the OTHER devices' indices
         // (review m1; SensorKeys: indices derive only from stable hardware identities).
         var groupIndices = new Dictionary<ComponentGroup, Dictionary<string, int>>();
         foreach (var plan in plans)
         {
-            foreach (var group in plan.Groups)
+            if (plan.Group is not { } group)
             {
-                if (!groupIndices.TryGetValue(group, out var indices))
-                {
-                    indices = new Dictionary<string, int>(StringComparer.Ordinal);
-                    groupIndices[group] = indices;
-                }
-
-                indices[plan.DeviceName] = indices.Count;
+                continue; // no power-related input exposed (ticket #45) — contributes nothing
             }
+
+            if (!groupIndices.TryGetValue(group, out var indices))
+            {
+                indices = new Dictionary<string, int>(StringComparer.Ordinal);
+                groupIndices[group] = indices;
+            }
+
+            indices[plan.DeviceName] = indices.Count;
         }
 
         var sensors = new List<HardwareSensor>();
@@ -147,7 +149,7 @@ public sealed class HwmonCollector : ISensorCollector
                 {
                     Key = SensorKeys.Build(descriptor.Component, index, descriptor.Role),
                     Component = descriptor.Component,
-                    Type = descriptor.Type,
+                    Type = SensorType.Power, // power-only cut (ticket #45): hwmon emits power sensors only
                     Value = descriptor.Value,
                     Name = descriptor.Name,
                 });
@@ -158,9 +160,10 @@ public sealed class HwmonCollector : ISensorCollector
     }
 
     /// <summary>
-    /// Reads one hwmon device: chip name, then every sensor input file it exposes. Returns
-    /// <c>null</c> when the device must be skipped entirely (no/unreadable name, GPU-owned
-    /// chip, unreadable directory) or exposes no collectible sensor.
+    /// Reads one hwmon device: chip name, then every power-related input file it exposes
+    /// (power/in/curr). Returns <c>null</c> when the device must be skipped entirely
+    /// (no/unreadable name, GPU-owned chip, unreadable directory) or exposes no
+    /// power-related input.
     /// </summary>
     private HwmonDevicePlan? BuildDevicePlan(string devicePath, string deviceName)
     {
@@ -188,26 +191,27 @@ public sealed class HwmonCollector : ISensorCollector
         }
 
         var descriptors = new List<HwmonSensorDescriptor>();
-        var groups = new HashSet<ComponentGroup>();          // stable group membership (see below)
         var voltsByChannel = new Dictionary<int, double>();  // in<N> rail volts, for current×voltage pairing
         var ampsByChannel = new Dictionary<int, double>();   // curr<N> currents, ditto
         var directPowerChannels = new HashSet<int>();       // channels with a power<N>_input
+        var group = MapPowerGroup(chip);                    // every power-relevant input lands in this group
+        var exposesPowerInputs = false;
 
         foreach (var file in files) // ordinal-sorted → stable emission order
         {
+            // Ticket #45 (power-only cut): temp*/fan* files are no longer sensor inputs —
+            // they fall through like labels/alarms/pwm. Only power-related inputs are read.
             if (!TryParseInputFile(file, out var kind, out var channel))
             {
-                continue; // labels, alarms, pwm, … — nothing in ticket #3 scope
+                continue;
             }
 
-            var group = ResolveGroup(kind, chip);
-
-            // Stable group membership: decided by the chip mapping + the input-file kinds the
-            // device exposes — NOT by sensor survival. A transient per-sensor glitch (negative
-            // fan, unparseable value) must not drop the device from a group for one cycle and
+            // Stable group membership: decided by the input-file kinds the device exposes —
+            // NOT by sensor survival. A transient per-sensor glitch (negative power,
+            // unparseable value) must not drop the device from the group for one cycle and
             // thereby shift the OTHER devices' instance indices (SensorKeys: indices derive
             // only from stable hardware identities).
-            groups.Add(group);
+            exposesPowerInputs = true;
 
             if (!ComponentToggles.IsEnabled(_options, group))
             {
@@ -226,50 +230,53 @@ public sealed class HwmonCollector : ISensorCollector
                 continue;
             }
 
-            // Role = the file stem without the "_input" suffix (temp1, fan1, in0, power1):
+            // Role = the file stem without the "_input" suffix (power1, in0, curr0):
             // deterministic and independent of user-configurable labels (labels feed Name).
             var role = file[..^InputSuffix.Length];
 
             switch (kind)
             {
-                case HwmonFileKind.Temperature:
+                case HwmonFileKind.Power:
+                    if (rawValue < 0)
+                    {
+                        // Power draw cannot be negative — a negative reading is a glitch:
+                        // skip just that sensor (debug-once).
+                        _debugOnce.Log(
+                            $"hwmon:negative:{deviceName}/{file}",
+                            "hwmon: skipping '{Device}/{File}' — negative power value ({Value}).",
+                            deviceName,
+                            file,
+                            rawValue);
+                        break;
+                    }
+
                     descriptors.Add(new HwmonSensorDescriptor(
                         Role: role,
                         Component: group,
-                        Type: SensorType.Temperature,
-                        Value: rawValue * MilliScale,
+                        Value: rawValue * MicroScale,
                         Name: ResolveName(devicePath, role, chip)));
-                    break;
-
-                case HwmonFileKind.Fan:
-                    AddNonTemperature(descriptors, deviceName, devicePath, role, chip, group, SensorType.Fan, rawValue, 1.0);
-                    break;
-
-                case HwmonFileKind.Voltage:
-                    AddNonTemperature(descriptors, deviceName, devicePath, role, chip, group, SensorType.Voltage, rawValue, MilliScale);
-                    if (rawValue >= 0)
-                    {
-                        // Only non-negative values feed the computed-power pairing (M1: a
-                        // negative rail is a glitch — AddNonTemperature already skipped and
-                        // logged the voltage sensor itself).
-                        voltsByChannel[channel] = rawValue * MilliScale;
-                    }
-                    break;
-
-                case HwmonFileKind.Power:
-                    AddNonTemperature(descriptors, deviceName, devicePath, role, chip, group, SensorType.Power, rawValue, MicroScale);
                     directPowerChannels.Add(channel);
                     break;
 
+                case HwmonFileKind.Voltage:
+                    // Rails are read for the computed-power pairing ONLY (ticket #45: no
+                    // standalone voltage sensors). A negative rail is a glitch — excluded
+                    // from the pairing (silently: there is no sensor to skip anymore).
+                    if (rawValue >= 0)
+                    {
+                        voltsByChannel[channel] = rawValue * MilliScale;
+                    }
+
+                    break;
+
                 case HwmonFileKind.Current:
+                    // Currents likewise feed only the computed-power pairing; negative
+                    // readings are glitches, excluded silently (same rationale).
                     if (rawValue >= 0)
                     {
                         ampsByChannel[channel] = rawValue * MilliScale;
                     }
-                    else
-                    {
-                        LogNegativeGlitch(deviceName, file, "current", rawValue);
-                    }
+
                     break;
             }
         }
@@ -284,92 +291,18 @@ public sealed class HwmonCollector : ISensorCollector
                 continue;
             }
 
-            var group = ResolveGroup(HwmonFileKind.Power, chip);
-            if (!ComponentToggles.IsEnabled(_options, group))
-            {
-                continue;
-            }
-
             descriptors.Add(new HwmonSensorDescriptor(
                 Role: $"power{channel.ToString(CultureInfo.InvariantCulture)}",
                 Component: group,
-                Type: SensorType.Power,
                 Value: volts * amps,
                 Name: $"{DisplayChip(chip)} power (in{channel.ToString(CultureInfo.InvariantCulture)} × curr{channel.ToString(CultureInfo.InvariantCulture)}, computed)"));
         }
 
-        // Keep the device when it exposes any collectible input kind (stable group membership)
+        // Keep the device when it exposes any power-related input (stable group membership)
         // even if every sensor glitched out this cycle — dropping it would shift the other
         // devices' indices between cycles (review m1).
-        return groups.Count > 0 ? new HwmonDevicePlan(deviceName, descriptors, groups) : null;
+        return exposesPowerInputs ? new HwmonDevicePlan(deviceName, descriptors, group) : null;
     }
-
-    private void AddNonTemperature(
-        List<HwmonSensorDescriptor> descriptors,
-        string deviceName,
-        string devicePath,
-        string role,
-        string chip,
-        ComponentGroup group,
-        SensorType type,
-        long rawValue,
-        double scale)
-    {
-        if (rawValue < 0)
-        {
-            // Power draw, fan speed and voltage cannot be negative (temperatures can — e.g.
-            // cold-region sensors); a negative reading is a glitch, skip just that sensor.
-            LogNegativeGlitch(deviceName, role + InputSuffix, type.ToString().ToLowerInvariant(), rawValue);
-            return;
-        }
-
-        descriptors.Add(new HwmonSensorDescriptor(
-            Role: role,
-            Component: group,
-            Type: type,
-            Value: rawValue * scale,
-            Name: ResolveName(devicePath, role, chip)));
-    }
-
-    /// <summary>
-    /// Debug-once log for a negative non-temperature reading (glitch). Shared by the skipped
-    /// sensor paths and the current-channel exclusion from computed power (review M1: negative
-    /// rails/currents must not leak into the V × I computation either).
-    /// </summary>
-    private void LogNegativeGlitch(string deviceName, string file, string type, long rawValue) =>
-        _debugOnce.Log(
-            $"hwmon:negative:{deviceName}/{file}",
-            "hwmon: skipping '{Device}/{File}' — negative {Type} value ({Value}).",
-            deviceName,
-            file,
-            type,
-            rawValue);
-
-    /// <summary>Display name: the chip's <c>&lt;role&gt;_label</c> when present, else "Chip role".</summary>
-    private string ResolveName(string devicePath, string role, string chip)
-    {
-        var label = _sysfs.ReadFileText(Path.Combine(devicePath, role + "_label"))?.Trim();
-        return string.IsNullOrEmpty(label)
-            ? $"{DisplayChip(chip)} {role}"
-            : label;
-    }
-
-    /// <summary>Component group for a sensor kind on a given chip (see class remarks table).</summary>
-    private static ComponentGroup ResolveGroup(HwmonFileKind kind, string chip) => kind switch
-    {
-        HwmonFileKind.Temperature => MapTemperatureGroup(chip),
-        HwmonFileKind.Fan => ComponentGroup.Fans,
-        HwmonFileKind.Voltage => ComponentGroup.Voltages,
-        _ => MapPowerGroup(chip), // Power and computed Power
-    };
-
-    private static ComponentGroup MapTemperatureGroup(string chip) =>
-        chip.Equals("coretemp", StringComparison.OrdinalIgnoreCase) ||
-        chip.Equals("k10temp", StringComparison.OrdinalIgnoreCase)
-            ? ComponentGroup.Cpu
-            : IsNvmeChip(chip)
-                ? ComponentGroup.Storage
-                : ComponentGroup.Motherboard;
 
     private static ComponentGroup MapPowerGroup(string chip) =>
         IsNvmeChip(chip) ? ComponentGroup.Storage : ComponentGroup.Motherboard;
@@ -380,14 +313,23 @@ public sealed class HwmonCollector : ISensorCollector
         GpuOwnedChipNames.Contains(chip, StringComparer.OrdinalIgnoreCase)
         || chip.StartsWith("nvidia", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Display name: the chip's <c>&lt;role&gt;_label</c> when present, else "Chip role".</summary>
+    private string ResolveName(string devicePath, string role, string chip)
+    {
+        var label = _sysfs.ReadFileText(Path.Combine(devicePath, role + "_label"))?.Trim();
+        return string.IsNullOrEmpty(label)
+            ? $"{DisplayChip(chip)} {role}"
+            : label;
+    }
+
     /// <summary>"coretemp" → "Coretemp" (first letter only; the rest is kept as-is).</summary>
     private static string DisplayChip(string chip) =>
         chip.Length == 0 ? chip : string.Concat(char.ToUpperInvariant(chip[0]), chip[1..]);
 
     /// <summary>
-    /// Classifies <c>temp1_input</c>/<c>fan2_input</c>/<c>in0_input</c>/<c>power1_input</c>/
-    /// <c>curr1_input</c> into kind + channel number; anything else (labels, alarms, …) is
-    /// not a sensor input.
+    /// Classifies <c>in0_input</c>/<c>power1_input</c>/<c>curr1_input</c> into kind + channel
+    /// number; anything else — labels, alarms, and (ticket #45: power-only cut) temperature
+    /// and fan inputs — is not a sensor input.
     /// </summary>
     private static bool TryParseInputFile(string fileName, out HwmonFileKind kind, out int channel)
     {
@@ -395,9 +337,7 @@ public sealed class HwmonCollector : ISensorCollector
         channel = -1;
 
         string prefix;
-        if (fileName.StartsWith("temp", StringComparison.Ordinal)) { prefix = "temp"; kind = HwmonFileKind.Temperature; }
-        else if (fileName.StartsWith("fan", StringComparison.Ordinal)) { prefix = "fan"; kind = HwmonFileKind.Fan; }
-        else if (fileName.StartsWith("in", StringComparison.Ordinal)) { prefix = "in"; kind = HwmonFileKind.Voltage; }
+        if (fileName.StartsWith("in", StringComparison.Ordinal)) { prefix = "in"; kind = HwmonFileKind.Voltage; }
         else if (fileName.StartsWith("power", StringComparison.Ordinal)) { prefix = "power"; kind = HwmonFileKind.Power; }
         else if (fileName.StartsWith("curr", StringComparison.Ordinal)) { prefix = "curr"; kind = HwmonFileKind.Current; }
         else return false;
@@ -414,20 +354,18 @@ public sealed class HwmonCollector : ISensorCollector
         }
 
         // Reject lookalikes: "in" must not swallow e.g. "info…", and a channel may not have
-        // leading zeros ("temp01_input" is not "temp1_input" twice over).
+        // leading zeros ("power01_input" is not "power1_input" twice over).
         return digits.Length == channel.ToString(CultureInfo.InvariantCulture).Length;
     }
 
     private enum HwmonFileKind
     {
-        Temperature,
-        Fan,
         Voltage,
         Power,
         Current,
     }
 
-    private sealed record HwmonSensorDescriptor(string Role, ComponentGroup Component, SensorType Type, double Value, string Name);
+    private sealed record HwmonSensorDescriptor(string Role, ComponentGroup Component, double Value, string Name);
 
-    private sealed record HwmonDevicePlan(string DeviceName, IReadOnlyList<HwmonSensorDescriptor> Sensors, IReadOnlySet<ComponentGroup> Groups);
+    private sealed record HwmonDevicePlan(string DeviceName, IReadOnlyList<HwmonSensorDescriptor> Sensors, ComponentGroup? Group);
 }

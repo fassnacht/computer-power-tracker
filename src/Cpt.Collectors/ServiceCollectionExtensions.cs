@@ -100,9 +100,10 @@ public static class ServiceCollectionExtensions
 
             // Known overlap (accepted, review m2 precedent from the Linux block): with
             // fake_hardware: true on a real Windows machine, the fake collector and
-            // LhmCollector claim the same cpu-*/gpu-*/fans-*/voltages-* keys — the host
-            // then warns about duplicate keys. Demo mode + real hardware is an edge case;
-            // the fake collector's key space is deliberately not renamed (see GpuCollector).
+            // LhmCollector claim the same cpu-*/gpu-*/storage-* keys (ticket #45: both are
+            // power-only now) — the host then warns about duplicate keys. Demo mode + real
+            // hardware is an edge case; the fake collector's key space is deliberately not
+            // renamed (see GpuCollector).
         }
 
         return services;

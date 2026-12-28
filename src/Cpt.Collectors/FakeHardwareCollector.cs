@@ -4,10 +4,12 @@ namespace Cpt.Collectors;
 
 /// <summary>
 /// Deterministic fake-hardware collector for demos and tests (config
-/// <c>collector.fake_hardware: true</c>). It always returns a fixed set of ~20 sensors
-/// covering every <see cref="ComponentGroup"/> and every <see cref="SensorType"/>, including
-/// edge cases (zero-valued fan/power sensors, a high-value GPU power sensor and a negative
-/// cold-region temperature sensor).
+/// <c>collector.fake_hardware: true</c>). It always returns a fixed set of power sensors —
+/// the product is POWER telemetry (ticket #45), so the fake mirrors the real product:
+/// non-power fake sensors (temperature/fan/voltage) were removed with the cut. The set
+/// covers the power-bearing component groups (cpu, gpu, storage) and keeps the edge cases
+/// that exercise the downstream formatting/pipeline: a zero-valued power sensor (inactive
+/// port) and a high-value GPU power sensor.
 /// <para>
 /// <b>Value policy:</b> each sensor has a fixed base value and a jitter amplitude. Every read
 /// jitters each value uniformly within ±jitter around its base, drawn from a seeded
@@ -25,7 +27,10 @@ namespace Cpt.Collectors;
 /// </para>
 /// <para>
 /// Component toggles and sensor filters (ticket #6) are deliberately NOT applied here —
-/// this collector always returns its full set; filtering happens downstream.
+/// this collector always returns its full set; filtering happens downstream. Note: the fake
+/// emits no motherboard power channels, so the default dedup rule D1 (CPU power: RAPL
+/// preferred over motherboard channels) never fires on fake hardware — the rule itself is
+/// covered by the filter pipeline's unit tests.
 /// </para>
 /// </summary>
 public sealed class FakeHardwareCollector : ISensorCollector
@@ -39,33 +44,13 @@ public sealed class FakeHardwareCollector : ISensorCollector
     private static readonly FakeSensorDescriptor[] SensorTable =
     [
         // CPU
-        new(ComponentGroup.Cpu, "package_power0", SensorType.Power, 62.5, 8.0, "CPU Package Power"),
-        new(ComponentGroup.Cpu, "core_power0", SensorType.Power, 48.0, 6.0, "CPU Core Power"),
-        new(ComponentGroup.Cpu, "tmp0", SensorType.Temperature, 54.0, 4.0, "CPU Temperature"),
+        new(ComponentGroup.Cpu, "package_power0", 62.5, 8.0, "CPU Package Power"),
+        new(ComponentGroup.Cpu, "core_power0", 48.0, 6.0, "CPU Core Power"),
         // GPU (core_power is the deliberate high-value edge case)
-        new(ComponentGroup.Gpu, "core_power", SensorType.Power, 285.0, 15.0, "GPU Core Power"),
-        new(ComponentGroup.Gpu, "hotspot_temperature", SensorType.Temperature, 78.0, 5.0, "GPU Hotspot Temperature"),
-        new(ComponentGroup.Gpu, "memory_temperature", SensorType.Temperature, 62.0, 4.0, "GPU Memory Temperature"),
-        // Motherboard (tmp0 is the deliberate negative-value edge case: cold-region sensor)
-        new(ComponentGroup.Motherboard, "tmp0", SensorType.Temperature, -12.0, 3.0, "Motherboard Temperature"),
-        // Memory
-        new(ComponentGroup.Memory, "temperature", SensorType.Temperature, 45.0, 3.0, "Memory Temperature"),
-        // Storage (sata0_power is the deliberate zero-value edge case)
-        new(ComponentGroup.Storage, "nvme0_temperature", SensorType.Temperature, 42.0, 4.0, "NVMe 0 Temperature"),
-        new(ComponentGroup.Storage, "nvme0_power", SensorType.Power, 4.2, 1.0, "NVMe 0 Power"),
-        new(ComponentGroup.Storage, "sata0_power", SensorType.Power, 0.0, 0.0, "SATA 0 Power"),
-        // Fans (gpu_fan0 is the second deliberate zero-value edge case: fan stopped at idle)
-        new(ComponentGroup.Fans, "cpu_fan0", SensorType.Fan, 1200.0, 150.0, "CPU Fan"),
-        new(ComponentGroup.Fans, "chassis_fan0", SensorType.Fan, 850.0, 100.0, "Chassis Fan"),
-        new(ComponentGroup.Fans, "gpu_fan0", SensorType.Fan, 0.0, 0.0, "GPU Fan"),
-        // Voltages
-        new(ComponentGroup.Voltages, "v12", SensorType.Voltage, 12.12, 0.06, "+12 V Rail"),
-        new(ComponentGroup.Voltages, "v5", SensorType.Voltage, 5.08, 0.05, "+5 V Rail"),
-        new(ComponentGroup.Voltages, "v3_3", SensorType.Voltage, 3.34, 0.03, "+3.3 V Rail"),
-        new(ComponentGroup.Voltages, "vccin", SensorType.Voltage, 1.82, 0.02, "VCCIN"),
-        new(ComponentGroup.Voltages, "cpu_core", SensorType.Voltage, 1.28, 0.04, "CPU Core Voltage"),
-        // Generic system temperatures
-        new(ComponentGroup.Temperatures, "tmp0", SensorType.Temperature, 29.0, 2.0, "System Temperature"),
+        new(ComponentGroup.Gpu, "core_power", 285.0, 15.0, "GPU Core Power"),
+        // Storage (sata0_power is the deliberate zero-value edge case: inactive port)
+        new(ComponentGroup.Storage, "nvme0_power", 4.2, 1.0, "NVMe 0 Power"),
+        new(ComponentGroup.Storage, "sata0_power", 0.0, 0.0, "SATA 0 Power"),
     ];
 
     private readonly Random _random;
@@ -103,19 +88,16 @@ public sealed class FakeHardwareCollector : ISensorCollector
         {
             foreach (var descriptor in SensorTable)
             {
-                var value = descriptor.BaseValue + (_random.NextDouble() * 2.0 - 1.0) * descriptor.Jitter;
-                if (descriptor.Type != SensorType.Temperature)
-                {
-                    // Power draw, fan speed and voltage cannot be negative; temperatures can
-                    // (cold-region sensors), so only non-temperature values are clamped.
-                    value = Math.Max(0.0, value);
-                }
+                // Power draw cannot be negative: clamp the jittered value at zero. (The
+                // pre-#45 fake also emitted negative cold-region temperatures; with the
+                // power-only cut every sensor is power and clamped.)
+                var value = Math.Max(0.0, descriptor.BaseValue + (_random.NextDouble() * 2.0 - 1.0) * descriptor.Jitter);
 
                 sensors.Add(new HardwareSensor
                 {
                     Key = SensorKeys.Build(descriptor.Component, 0, descriptor.Role),
                     Component = descriptor.Component,
-                    Type = descriptor.Type,
+                    Type = SensorType.Power,
                     Value = value,
                     Name = descriptor.Name,
                 });
@@ -128,7 +110,6 @@ public sealed class FakeHardwareCollector : ISensorCollector
     private sealed record FakeSensorDescriptor(
         ComponentGroup Component,
         string Role,
-        SensorType Type,
         double BaseValue,
         double Jitter,
         string Name);

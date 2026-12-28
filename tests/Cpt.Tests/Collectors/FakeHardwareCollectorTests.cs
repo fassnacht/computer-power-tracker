@@ -4,8 +4,9 @@ using Cpt.Core.Sensors;
 namespace Cpt.Tests.Collectors;
 
 /// <summary>
-/// Fake-hardware collector (ticket #2): fixed sensor set covering all component groups and
-/// sensor types, keys following the normalization scheme, sane values, reproducible jitter.
+/// Fake-hardware collector (ticket #2; power-only cut, ticket #45): fixed set of power
+/// sensors covering the power-bearing component groups, keys following the normalization
+/// scheme, sane values, reproducible jitter.
 /// </summary>
 public class FakeHardwareCollectorTests
 {
@@ -32,34 +33,31 @@ public class FakeHardwareCollectorTests
         var sensors = await new FakeHardwareCollector().ReadAsync();
 
         // The sensor table is fixed; pin the exact count so accidental additions/removals
-        // are noticed (n2: exact assert, not a boundary range).
-        Assert.Equal(20, sensors.Count);
+        // are noticed (n2: exact assert, not a boundary range). The pre-#45 fake had 20
+        // sensors; the power-only cut keeps the 5 power sensors.
+        Assert.Equal(5, sensors.Count);
     }
 
     [Fact]
-    public async Task ReadAsync_CoversAllComponentGroups()
+    public async Task ReadAsync_CoversThePowerBearingComponentGroups()
     {
         var sensors = await new FakeHardwareCollector().ReadAsync();
 
+        // Ticket #45: the fake mirrors the real product — power sensors only, in the
+        // groups that can carry power (cpu, gpu, storage). The fake emits no motherboard
+        // power channels (D1's rule is covered by the filter pipeline's unit tests).
         var groups = sensors.Select(s => s.Component).Distinct().ToList();
-        Assert.Equal(ComponentGroupExtensions.All.Count, groups.Count);
-        foreach (var group in ComponentGroupExtensions.All)
-        {
-            Assert.Contains(group, groups);
-        }
+        Assert.Equal(
+            new[] { ComponentGroup.Cpu, ComponentGroup.Gpu, ComponentGroup.Storage },
+            groups);
     }
 
     [Fact]
-    public async Task ReadAsync_CoversAllSensorTypes()
+    public async Task ReadAsync_EmitsPowerSensorsOnly()
     {
         var sensors = await new FakeHardwareCollector().ReadAsync();
 
-        var types = sensors.Select(s => s.Type).Distinct().ToList();
-        Assert.Equal(Enum.GetValues<SensorType>().Length, types.Count);
-        foreach (var type in Enum.GetValues<SensorType>())
-        {
-            Assert.Contains(type, types);
-        }
+        Assert.All(sensors, s => Assert.Equal(SensorType.Power, s.Type));
     }
 
     [Fact]
@@ -79,7 +77,7 @@ public class FakeHardwareCollectorTests
     }
 
     [Fact]
-    public async Task ReadAsync_ValuesAreSane_ForTheirType()
+    public async Task ReadAsync_ValuesAreSane_ForPower()
     {
         var sensors = await new FakeHardwareCollector().ReadAsync();
 
@@ -88,25 +86,10 @@ public class FakeHardwareCollectorTests
             Assert.False(double.IsNaN(sensor.Value));
             Assert.False(double.IsInfinity(sensor.Value));
 
-            if (sensor.Type == SensorType.Temperature)
-            {
-                // Temperatures may go negative (cold-region sensors); bound them loosely.
-                Assert.InRange(sensor.Value, -40.0, 120.0);
-            }
-            else
-            {
-                // Power draw, fan speed and voltage cannot be negative.
-                Assert.True(sensor.Value >= 0.0, $"{sensor.Key} is negative: {sensor.Value}");
-
-                var upperBound = sensor.Type switch
-                {
-                    SensorType.Power => 600.0,
-                    SensorType.Fan => 5000.0,
-                    SensorType.Voltage => 36.0,
-                    _ => throw new ArgumentOutOfRangeException(nameof(sensor), sensor.Type, null),
-                };
-                Assert.True(sensor.Value <= upperBound, $"{sensor.Key}={sensor.Value} exceeds {upperBound}");
-            }
+            // Power draw cannot be negative; the fake's highest value is the GPU core
+            // power (hundreds of watts), so 600 W bounds every sensor.
+            Assert.True(sensor.Value >= 0.0, $"{sensor.Key} is negative: {sensor.Value}");
+            Assert.True(sensor.Value <= 600.0, $"{sensor.Key}={sensor.Value} exceeds 600");
         }
     }
 
@@ -115,12 +98,11 @@ public class FakeHardwareCollectorTests
     {
         var sensors = await new FakeHardwareCollector().ReadAsync();
 
-        // Edge cases: at least one zero value (idle fan / inactive port), one high value
-        // (GPU core power in the hundreds of watts) and one negative temperature
-        // (cold-region motherboard sensor).
+        // Edge cases: one zero value (inactive SATA port) and one high value
+        // (GPU core power in the hundreds of watts). The pre-#45 negative cold-region
+        // temperature edge case is gone with the power-only cut.
         Assert.Contains(sensors, s => s.Value == 0.0);
-        Assert.Contains(sensors, s => s.Type == SensorType.Power && s.Value >= 200.0);
-        Assert.Contains(sensors, s => s.Type == SensorType.Temperature && s.Value < 0.0);
+        Assert.Contains(sensors, s => s.Value >= 200.0);
     }
 
     [Fact]

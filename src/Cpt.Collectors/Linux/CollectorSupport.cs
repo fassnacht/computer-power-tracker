@@ -81,7 +81,7 @@ internal static class SysFsDeviceNames
 /// <summary>Multiplicative scaling from sysfs units to <see cref="SensorType"/> units (shared between the collectors, review n6).</summary>
 internal static class SysFsScales
 {
-    /// <summary>Milli-units → base units: millidegrees C → °C, millivolts → V, milliamperes → A.</summary>
+    /// <summary>Milli-units → base units: millivolts → V, milliamperes → A (the computed-power pairing; ticket #45 cut the temperature/fan emission that also used this scale).</summary>
     public const double Milli = 1.0 / 1_000.0;
 
     /// <summary>Micro-units → base units: microwatts → W.</summary>
