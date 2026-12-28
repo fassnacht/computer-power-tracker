@@ -141,12 +141,12 @@ Download prebuilt executables from the [Releases](https://github.com/fassnacht/c
 | Topic | Payload | Purpose |
 |---|---|---|
 | `<topic_prefix>/<host>/<sensor-key>/state` | sensor value | individual sensor state |
-| `homeassistant/sensor/<host>/<sensor-key>/config` | discovery JSON | Home Assistant auto-discovery (retained) |
+| `homeassistant/sensor/<host>/<sensor-key>/config` | discovery JSON | Home Assistant auto-discovery (retained; `<host>`/`<sensor-key>` levels sanitized to `[a-zA-Z0-9_-]`, `.` → `_`) |
 | `<topic_prefix>/<host>/availability` | `online`/`offline` | availability / LWT |
 
 The `<host>` segment is the sanitized device identity — `mqtt.device_name` when set, else the machine hostname — and the default `client_id` derives from the same value (see [Configuration](#configuration) above), so topics and broker sessions of several machines stay cleanly separated.
 
-Sensor keys follow the scheme `<component>-<index>.<role>` (e.g. `cpu-0.package_power0`, `gpu-0.core_power`) and are single MQTT topic levels by design: `-` and `.` are neither level separators nor wildcards, so a key never breaks the layout above or subscription filters — no sanitization needed.
+Sensor keys follow the scheme `<component>-<index>.<role>` (e.g. `cpu-0.package_power0`, `gpu-0.core_power`) and are single MQTT topic levels by design: `-` and `.` are neither level separators nor wildcards, so a key never breaks the layout above or subscription filters. The state topic uses the raw key — Home Assistant subscribes to the exact topic string carried in the discovery payload. The discovery topic is the exception: HA's discovery topic matcher only accepts `[a-zA-Z0-9_-]` in the host/key levels and silently ignores configs on topics containing anything else, so its `<host>` and `<sensor-key>` levels are sanitized (`.` → `_`): `cpu-0.package_power0` is discovered via `homeassistant/sensor/<host>/cpu-0_package_power0/config` while its state stays on `<topic_prefix>/<host>/cpu-0.package_power0/state`. Entity unique ids (`cpt_<host>_<sensor-key>`) also keep the raw dotted key — they accept any characters and identify the entity stably.
 
 ## Contributing
 

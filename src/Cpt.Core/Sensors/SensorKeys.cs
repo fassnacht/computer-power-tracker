@@ -40,11 +40,20 @@ namespace Cpt.Core.Sensors;
 /// </para>
 /// <para>
 /// <b>MQTT/HA safety:</b> keys are safe to embed directly in MQTT topics and Home Assistant
-/// entity ids <b>as-is</b> — no mapping or sanitization function is needed. <c>-</c> and
-/// <c>.</c> are valid within a single MQTT topic level (neither is a level separator nor a
-/// wildcard, unlike <c>/</c>, <c>+</c> and <c>#</c>), so a key never injects an extra topic
-/// level into <c>&lt;topic_prefix&gt;/&lt;host&gt;/&lt;sensor-key&gt;/state</c> nor breaks
-/// subscription filters; keys are ASCII-only, so HA entity-id sanitization is deterministic.
+/// entity ids <b>as-is</b> — no mapping or sanitization function is needed for those.
+/// <c>-</c> and <c>.</c> are valid within a single MQTT topic level (neither is a level
+/// separator nor a wildcard, unlike <c>/</c>, <c>+</c> and <c>#</c>), so a key never injects
+/// an extra topic level into <c>&lt;topic_prefix&gt;/&lt;host&gt;/&lt;sensor-key&gt;/state</c>
+/// nor breaks subscription filters; keys are ASCII-only, so HA entity-id sanitization is
+/// deterministic (HA slugifies entity ids; unique ids accept any characters).
+/// <para>
+/// <b>Exception — HA discovery topics:</b> Home Assistant's MQTT discovery topic matcher
+/// only accepts <c>[a-zA-Z0-9_-]</c> in the host/key levels and SILENTLY ignores configs
+/// on topics containing anything else, so the discovery layer sanitizes the key for the
+/// DISCOVERY topic only (<c>.</c> → <c>_</c>, e.g. <c>cpu-0_package_power0</c> — see
+/// <c>Cpt.HomeAssistant.HaDiscoveryConfigBuilder</c>). The state topic and the entity
+/// unique id keep the raw key.
+/// </para>
 /// </para>
 /// </summary>
 public static class SensorKeys
@@ -91,7 +100,9 @@ public static class SensorKeys
     /// <summary>
     /// Normalizes a raw role into a key-safe slug: lowercase, <c>[a-z0-9]</c> kept, runs of
     /// any other character collapsed to a single <c>_</c>, leading/trailing <c>_</c> trimmed.
-    /// The result is always ASCII, so the resulting key is safe in MQTT topics and HA entity ids.
+    /// The result is always ASCII, so the resulting key is safe in MQTT topics and HA entity
+    /// ids (not in HA discovery topics — the discovery layer sanitizes those; see the class
+    /// remarks).
     /// </summary>
     /// <example>
     /// <c>"Package Power"</c> → <c>"package_power"</c><br/>
