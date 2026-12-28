@@ -31,26 +31,44 @@ jobs:
             os: macos-latest
             asset: computer-power-tracker-osx-arm64
     steps:
+      # A release may legitimately lack a platform asset (e.g. the hosted macOS runner
+      # capacity incident — actions/runner#4833 — evicts queued macos-latest jobs, so a
+      # release can ship without the osx binary; see the release notes). Skip such legs
+      # instead of failing the whole smoke run; the notice annotation records the skip.
+      - name: Check asset presence
+        id: asset
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qx "${{ matrix.asset }}"; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Asset '${{ matrix.asset }}' is not published for $TAG — skipping this platform's smoke test (see the release notes; e.g. the hosted macOS runner capacity incident, actions/runner#4833)."
+          fi
+
       - name: Download release asset (unix)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && steps.asset.outputs.present == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern "${{ matrix.asset }}" --dir .
 
       - name: Download release asset (windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.asset.outputs.present == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: gh release download "$env:TAG" --repo "$env:GITHUB_REPOSITORY" --pattern "${{ matrix.asset }}" --dir .
 
       - name: Make executable (unix)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && steps.asset.outputs.present == 'true'
         run: chmod +x "${{ matrix.asset }}"
 
       - name: Write fake-hardware config (unix)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && steps.asset.outputs.present == 'true'
         run: |
           mkdir -p cfg
           cat > cfg/config.yaml <<'YAML'
@@ -62,7 +80,7 @@ jobs:
           YAML
 
       - name: Write fake-hardware config (windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.asset.outputs.present == 'true'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path cfg | Out-Null
@@ -75,7 +93,7 @@ jobs:
           '@ | Set-Content -Path cfg/config.yaml -Encoding utf8
 
       - name: Run binary, assert output & graceful shutdown (unix)
-        if: runner.os != 'Windows'
+        if: runner.os != 'Windows' && steps.asset.outputs.present == 'true'
         run: |
           set -euo pipefail
           RID='${{ matrix.rid }}'
@@ -97,7 +115,7 @@ jobs:
           echo "SMOKE OK ($RID): cycles logged, sensor keys present, graceful shutdown (exit 0)"
 
       - name: Run binary, assert output (windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && steps.asset.outputs.present == 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
