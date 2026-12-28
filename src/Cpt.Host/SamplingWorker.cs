@@ -1,5 +1,6 @@
 using Cpt.Collectors;
 using Cpt.Core.Configuration;
+using Cpt.Core.Estimation;
 using Cpt.Core.Filtering;
 using Cpt.Core.Sensors;
 using Cpt.Mqtt;
@@ -36,24 +37,40 @@ namespace Cpt.Host;
 /// </para>
 /// <para>
 /// <b>MQTT publishing (ticket #4):</b> when an enabled <see cref="ISensorPublisher"/> is
-/// registered (mqtt.host configured), every cycle's FILTERED sensor set is additionally
-/// handed to it via <see cref="ISensorPublisher.Enqueue"/> — non-blocking, after the
+/// registered (mqtt.host configured), every cycle's sensor set — the FILTERED set plus the
+/// ticket #7 estimation sensor — is additionally handed to it via <see cref="ISensorPublisher.Enqueue"/> — non-blocking, after the
 /// duplicate-key guard below. Disabled configurations register a no-op publisher;
 /// stdout-only runs never contact a broker.
 /// </para>
 /// <para>
 /// <b>Filter pipeline (ticket #6):</b> each cycle's merged set passes through
-/// <see cref="FilterService"/> (component toggles → sensor-type allow-list → include/
-/// exclude globs → per-sensor overrides → default dedup rules) BEFORE everything
-/// downstream — the stdout table, the per-sensor debug lines and the publisher hand-off
-/// all see the filtered set (the published set is the filtered, deduped set; Phase 5's
-/// estimation will consume it). The DEFAULT posture is power-only (maintainer decision):
-/// a config without <c>collector.sensor_filters.types</c> publishes Power-type sensors,
-/// temperature/fan/voltage are opt-in. The pipeline is pure; its diagnostics (unknown/
-/// invalid override keys and values, malformed globs, invalid type names, topic-key
-/// collisions, dedup suppressions) are logged here — each distinct condition key at
-/// most ONCE PER RUN (hardware varies per machine, but a condition recurring across
-/// cycles is the same condition, not a new one).
+/// <see cref="FilterService"/> (component toggles → include/exclude globs →
+/// per-sensor overrides → default dedup rules) BEFORE everything downstream — the
+/// stdout table, the per-sensor debug lines and the publisher hand-off all see the
+/// filtered set (the published set is the filtered, deduped set; the ticket #7
+/// estimation consumes it). The product is POWER-ONLY (ticket #45): every sensor is
+/// Power-type, so the pipeline's former sensor-type allow-list stage was removed with
+/// the cut (a stale <c>sensor_filters.types</c> key is warned + inert at the loader).
+/// The pipeline is pure; its diagnostics (unknown/invalid override keys and values,
+/// malformed globs, topic-key collisions, dedup suppressions) are logged here — each
+/// distinct condition key at most ONCE PER RUN (hardware varies per machine, but a
+/// condition recurring across cycles is the same condition, not a new one).
+/// </para>
+/// <para>
+/// <b>Power estimation (ticket #7):</b> after the filter pipeline, the cycle feeds
+/// <see cref="PowerEstimator"/> (config <c>estimation</c>: enabled switch,
+/// <c>vrm_efficiency</c>, <c>fixed_watts</c> — read once at construction, same
+/// no-hot-reload posture): estimate = (sum of the power sensors / vrm_efficiency) +
+/// fixed watts, injected back into the cycle's set as a REGULAR sensor
+/// (<c>motherboard-0.estimated_total_power</c>, Power type → unit W, HA device class
+/// <c>power</c>, state class <c>measurement</c>) — the stdout table, the debug lines
+/// and the publisher/HA discovery all see it like any other sensor, no further
+/// wiring. The estimation INPUT is the publishable set (the filtered set minus the
+/// raw duplicate keys — a registration bug must not inflate the estimate with what
+/// the publisher drops). No power sensors → fixed watts only + a Warning diagnostic:
+/// the estimator reports conditions as data (pure/stateless), this worker owns the
+/// logging policy — each distinct condition key at most ONCE PER RUN, the same
+/// posture as the filter diagnostics.
 /// </para>
 /// </summary>
 public sealed class SamplingWorker : BackgroundService
@@ -75,6 +92,13 @@ public sealed class SamplingWorker : BackgroundService
     /// </summary>
     private readonly CollectorOptions _collectorOptions;
 
+    /// <summary>
+    /// The estimation config snapshot (ticket #7: <c>estimation.enabled</c>,
+    /// <c>vrm_efficiency</c>, <c>fixed_watts</c>), read once at construction — same
+    /// no-hot-reload posture as the interval and the filter config.
+    /// </summary>
+    private readonly EstimationOptions _estimationOptions;
+
     // Ticket #6: filter diagnostic condition keys already reported this run (the
     // once-per-condition-key logging policy — see LogFilterDiagnostics). Only the
     // sampling loop thread touches these; the lock mirrors the collectors'
@@ -82,33 +106,44 @@ public sealed class SamplingWorker : BackgroundService
     private readonly HashSet<string> _loggedFilterDiagnostics = new(StringComparer.Ordinal);
     private readonly Lock _filterDiagnosticGate = new();
 
+    // Ticket #7: estimation diagnostic condition keys already reported this run —
+    // the same once-per-condition-key policy as above (a machine without power
+    // sensors must not spam the log every cycle). See LogEstimationDiagnostics.
+    private readonly HashSet<string> _loggedEstimationDiagnostics = new(StringComparer.Ordinal);
+    private readonly Lock _estimationDiagnosticGate = new();
+
     private int _cycles;
 
     /// <summary>
     /// DI constructor: the sampling period comes from <c>collector.interval_seconds</c>
-    /// (read once — no hot reload; a restart applies changes); the filter config from
-    /// the same snapshot.
+    /// (read once — no hot reload; a restart applies changes); the filter and estimation
+    /// configs from the same snapshot.
     /// </summary>
     public SamplingWorker(
         IEnumerable<ISensorCollector> collectors,
         IOptions<AppOptions> options,
         ILogger<SamplingWorker> logger,
         ISensorPublisher? publisher = null)
-        : this(collectors, GetSamplingPeriod(options), logger, publisher, options.Value.Collector)
+        : this(collectors, GetSamplingPeriod(options), logger, publisher, options.Value.Collector, options.Value.Estimation)
     {
     }
 
     /// <summary>
     /// Test seam: explicit sampling period instead of the configured one (tests run with
     /// sub-second periods; config validation keeps production intervals ≥ 1 s). The filter
-    /// config defaults to the built-in defaults (pass-through) when not provided.
+    /// config defaults to the built-in defaults (pass-through) when not provided. The
+    /// ESTIMATION config defaults to DISABLED when not provided — the pre-ticket-#7 loop
+    /// behavior is what the existing wiring tests pin, and production always passes the
+    /// config section via the DI constructor (tests that exercise the estimation pass
+    /// <see cref="EstimationOptions"/> explicitly).
     /// </summary>
     internal SamplingWorker(
         IEnumerable<ISensorCollector> collectors,
         TimeSpan samplingPeriod,
         ILogger<SamplingWorker> logger,
         ISensorPublisher? publisher = null,
-        CollectorOptions? collectorOptions = null)
+        CollectorOptions? collectorOptions = null,
+        EstimationOptions? estimationOptions = null)
     {
         ArgumentNullException.ThrowIfNull(collectors);
         ArgumentNullException.ThrowIfNull(logger);
@@ -122,6 +157,7 @@ public sealed class SamplingWorker : BackgroundService
         _logger = logger;
         _publisher = publisher;
         _collectorOptions = collectorOptions ?? new CollectorOptions();
+        _estimationOptions = estimationOptions ?? new EstimationOptions { Enabled = false };
     }
 
     /// <inheritdoc />
@@ -178,8 +214,10 @@ public sealed class SamplingWorker : BackgroundService
     /// <summary>
     /// Runs one sampling cycle: read + merge (failures and duplicate keys warned), filter
     /// (ticket #6 — toggles/patterns/overrides/dedup, diagnostics logged once per run),
-    /// then log the cycle table at Information and per-sensor detail at Debug. Everything
-    /// downstream of the merge sees the filtered set.
+    /// estimate (ticket #7 — the estimation sensor joins the cycle's set as a regular
+    /// sensor, diagnostics logged once per run), then log the cycle table at Information
+    /// and per-sensor detail at Debug. Everything downstream of the merge sees the
+    /// filtered + estimated set.
     /// </summary>
     private async Task RunCycleAsync(CancellationToken cancellationToken)
     {
@@ -210,14 +248,41 @@ public sealed class SamplingWorker : BackgroundService
         // the FILTERED set. Pure call; the host owns the logging policy (below).
         var filterResult = FilterService.Filter(outcome.Sensors, _collectorOptions);
         LogFilterDiagnostics(filterResult.Diagnostics);
-        var sensors = filterResult.Sensors;
+        var filteredSensors = filterResult.Sensors;
+
+        // Ticket #7: the power estimation consumes the POST-FILTER set (the filter
+        // pipeline's dedup rules already removed the double-counted sensors — the
+        // ticket's "deduplicated sum"). The estimation INPUT is the PUBLISHABLE set:
+        // the filtered set minus the raw duplicate keys (two collectors claiming one
+        // key is a registration bug warned about above — the estimate must not
+        // double-count what the publisher drops). Pure call; the host owns the
+        // logging policy (below), the estimator is stateless.
+        var estimation = PowerEstimator.Estimate(
+            ForPublishing(filteredSensors, outcome.DuplicateKeys),
+            _estimationOptions);
+        LogEstimationDiagnostics(estimation.Diagnostics);
+
+        // The estimation sensor joins the cycle's set as a REGULAR sensor — the table,
+        // the debug lines and the publisher hand-off below all see it like any other
+        // sensor (no further wiring: unit W / HA device class power / state class
+        // measurement derive from its Power type).
+        IReadOnlyList<HardwareSensor> sensors;
+        if (estimation.Sensor is { } estimatedSensor)
+        {
+            sensors = [.. filteredSensors, estimatedSensor];
+        }
+        else
+        {
+            sensors = filteredSensors;
+        }
 
         // Ticket #4: hand this cycle's sensors to the publishing path (non-blocking; the
         // publisher buffers while the broker is unreachable). The duplicate-key guard applies
         // here too (carried over from the --list-sensors TODO): sensors whose key is claimed
         // by more than one collector are NOT published — the warning above is the
-        // user-facing signal. Skipped while shutting down: a cancelled cycle must not start
-        // new publish work.
+        // user-facing signal. The estimation sensor is never a duplicate key (fixed,
+        // collision-checked by the estimator), so it always survives this guard.
+        // Skipped while shutting down: a cancelled cycle must not start new publish work.
         if (_publisher is { IsEnabled: true } && !cancellationToken.IsCancellationRequested)
         {
             try
@@ -236,14 +301,18 @@ public sealed class SamplingWorker : BackgroundService
             }
         }
 
-        if (sensors.Count == 0)
+        if (filteredSensors.Count == 0)
         {
+            // Review N2 (ticket #6): distinguish "the collectors reported nothing"
+            // from "the filter dropped everything" — a machine whose sensors are
+            // ALL filtered out (e.g. an aggressive exclude glob, a disabled
+            // component group) publishes nothing, and the log must explain why.
+            // The messages describe the FILTERED set; the estimation sensor
+            // (ticket #7) is appended regardless, so the cycle table below may
+            // still carry the estimate alone (the zero-power-sensors warning
+            // explains it).
             if (outcome.Sensors.Count > 0)
             {
-                // Review N2 (ticket #6): distinguish "the collectors reported nothing"
-                // from "the filter dropped everything" — with the power-only default
-                // (maintainer decision), a machine without power sensors (e.g. no
-                // RAPL) publishes nothing, and the log must explain why.
                 _logger.LogInformation(
                     "Cycle {Cycle}: no sensors after filtering ({FilteredOut} filtered out).",
                     cycle,
@@ -254,7 +323,10 @@ public sealed class SamplingWorker : BackgroundService
                 _logger.LogInformation("Cycle {Cycle}: no sensors reported.", cycle);
             }
 
-            return;
+            if (sensors.Count == 0)
+            {
+                return; // no estimation injected: the cycle's user-visible output ends here
+            }
         }
 
         // One event per cycle: summary line + the aligned table (the sink renders the
@@ -325,13 +397,47 @@ public sealed class SamplingWorker : BackgroundService
     }
 
     /// <summary>
+    /// Ticket #7 logging policy for the estimation's diagnostics: each distinct
+    /// <see cref="EstimationDiagnostic.ConditionKey"/> is logged at most ONCE PER RUN —
+    /// the same posture as the filter diagnostics (a machine without power sensors, or
+    /// an invalid config value, recurs every cycle but must not spam the log). Every
+    /// estimation diagnostic is Warning-severity (see <see cref="EstimationDiagnostic"/>'s
+    /// remarks); the estimator stays pure (it reports conditions as data), this is
+    /// where they reach the log.
+    /// </summary>
+    private void LogEstimationDiagnostics(IReadOnlyList<EstimationDiagnostic> diagnostics)
+    {
+        foreach (var diagnostic in diagnostics)
+        {
+            bool firstOfRun;
+            lock (_estimationDiagnosticGate)
+            {
+                firstOfRun = _loggedEstimationDiagnostics.Add(diagnostic.ConditionKey);
+            }
+
+            if (!firstOfRun)
+            {
+                continue;
+            }
+
+            // The message is a ready-to-log string built by the estimator (config values
+            // like fixed-watt components and efficiency numbers are echoed — they are
+            // not secrets); the single-placeholder template keeps any braces inside it
+            // from being reinterpreted (same posture as the filter diagnostics).
+            _logger.LogWarning("{Message}", diagnostic.Message);
+        }
+    }
+
+    /// <summary>
     /// Ticket #4 duplicate-key guard for the publishing path: sensors whose key is claimed
     /// by more than one collector are dropped (same guard as <c>--list-sensors</c> via
     /// <see cref="SensorSampler.FindDuplicateKeys"/> — duplicate keys would produce duplicate
     /// MQTT topics and Home Assistant entities). The cycle warning above stays the
     /// user-facing signal; publishing simply skips the ambiguous keys. Ticket #6: the guard
     /// runs on the FILTERED set (the duplicate keys are still computed from the raw set —
-    /// a registration bug is a registration bug, filters or not).
+    /// a registration bug is a registration bug, filters or not). Ticket #7: the guard
+    /// doubles as the estimation INPUT filter — the estimate must not count what the
+    /// publisher drops.
     /// </summary>
     private static IReadOnlyList<HardwareSensor> ForPublishing(
         IReadOnlyList<HardwareSensor> sensors,
