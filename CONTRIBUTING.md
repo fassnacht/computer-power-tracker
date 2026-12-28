@@ -42,6 +42,25 @@ tests/
 
 Every push and PR runs build + test on Ubuntu and Windows ([CI workflow](.github/workflows/ci.yml)). Releases are cut automatically from `v*` tags ([release workflow](.github/workflows/release.yml)).
 
+## Release process
+
+Releases are cut automatically from version tags:
+
+1. Make sure `main` is green (CI passes) and contains everything for the release.
+2. Tag it: `git tag v0.1.0 && git push origin v0.1.0` (semver `v*`; tags with a `-` suffix such as `v0.2.0-alpha.1` are automatically marked as **pre-releases**).
+3. The **Release** workflow builds single-file self-contained binaries (`win-x64`, `linux-x64`, `osx-arm64`) plus `config.example.yaml` and publishes the GitHub Release with auto-generated notes.
+4. The **Release Smoke Test** workflow ([smoke.yml](.github/workflows/smoke.yml)) then downloads the published assets, runs each binary on its native platform with fake-hardware config (`collector.fake_hardware: true`, 1 s interval), and asserts: cycles logged, sensor keys present, graceful shutdown (exit 0 on SIGTERM; hard kill on Windows). It also runs manually via *Actions → Release Smoke Test → Run workflow* (enter a tag).
+5. Polish the release notes afterwards (highlights, quick start).
+
+Local verification before tagging (optional):
+
+```sh
+dotnet publish src/Cpt.Host -c Release -r linux-x64 --self-contained -p:PublishSingleFile=true -o publish
+printf 'collector:\n  interval_seconds: 1\n  fake_hardware: true\n' > cpt-fake.yaml
+./publish/Cpt.Host --config cpt-fake.yaml
+rm cpt-fake.yaml
+```
+
 ## License
 
 By contributing you agree that your contributions will be licensed under the [Apache-2.0 License](LICENSE).

@@ -62,7 +62,7 @@ dotnet publish src/Cpt.Host -c Release -r win-x64 --self-contained -p:PublishSin
 
 ## Releases
 
-Download prebuilt executables from the [Releases](https://github.com/fassnacht/computer-power-tracker/releases) page. Releases are produced automatically by the CI pipeline when a `v*` tag is pushed.
+Download prebuilt executables from the [Releases](https://github.com/fassnacht/computer-power-tracker/releases) page. Releases are produced automatically by the CI pipeline when a `v*` tag is pushed, and every published release is **smoke-tested on all three platforms** (the binaries are downloaded and run with fake-hardware config on native Windows/Linux/macOS runners). See [CONTRIBUTING.md](CONTRIBUTING.md#release-process) for the release process.
 
 ## Roadmap
 

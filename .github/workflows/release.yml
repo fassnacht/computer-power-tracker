@@ -70,8 +70,14 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
         run: |
-          gh release create "${{ github.ref_name }}" assets/* \
+          PRERELEASE=""
+          case "$TAG" in
+            *-*) PRERELEASE="--prerelease" ;;
+          esac
+          gh release create "$TAG" assets/* \
             --generate-notes \
-            --title "${{ github.ref_name }}" \
-            --repo "${{ github.repository }}"
+            --title "$TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            $PRERELEASE
