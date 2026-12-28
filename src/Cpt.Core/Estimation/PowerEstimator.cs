@@ -60,8 +60,12 @@ namespace Cpt.Core.Estimation;
 /// invalid fixed-watt entries contribute 0 W; a non-FINITE result (overflow, e.g. an
 /// absurd measured sum through a tiny efficiency) suppresses the sensor entirely
 /// (non-finite values must never reach the state payload — the serializer rejects
-/// them). The config loader already rejects invalid values at STARTUP (fatal); these
-/// runtime guards cover direct construction (tests, embedding).
+/// them). Loader coverage differs per knob: an invalid <c>vrm_efficiency</c> is
+/// rejected at STARTUP (fatal Range validation — the runtime efficiency guard then
+/// only covers direct construction, where the loader never runs), but the loader
+/// filters the fixed watts by KEYS only (unknown components are dropped with a
+/// warning) — the VALUES pass through untouched, so the fixed-watt guard is
+/// load-bearing in production, not dead code.
 /// </para>
 /// <para>
 /// <b>Precision/rounding:</b> the estimate is a full-precision <see cref="double"/> —

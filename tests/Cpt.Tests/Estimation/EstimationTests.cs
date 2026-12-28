@@ -336,7 +336,10 @@ public class EstimationTests
         var result = PowerEstimator.Estimate([], options);
 
         Assert.NotNull(result.Sensor);
-        Assert.Equal(0.0, result.Sensor!.Value); // also pins NOT negative zero (xunit compares via double.Equals)
+        // Zero-value posture: the guard keeps every fixed-watt entry non-negative and
+        // no power sensor contributes, so the sum cannot go negative (or negative-zero) —
+        // the estimate is exactly 0 W.
+        Assert.Equal(0.0, result.Sensor!.Value);
         Assert.Equal("estimation:no-power-sensors", Assert.Single(result.Diagnostics).ConditionKey);
     }
 

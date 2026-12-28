@@ -280,8 +280,14 @@ public sealed class SamplingWorker : BackgroundService
         // publisher buffers while the broker is unreachable). The duplicate-key guard applies
         // here too (carried over from the --list-sensors TODO): sensors whose key is claimed
         // by more than one collector are NOT published — the warning above is the
-        // user-facing signal. The estimation sensor is never a duplicate key (fixed,
-        // collision-checked by the estimator), so it always survives this guard.
+        // user-facing signal. The estimation sensor's key is fixed and collision-checked
+        // by the estimator against its INPUT, so it normally survives this guard —
+        // pathological edge: TWO collectors claiming `motherboard-0.estimated_total_power`
+        // in the RAW set put the key into duplicateKeys, which blinds the estimator's
+        // collision check (the claimants are stripped from its input) and makes this guard
+        // drop the injected estimate too. The outcome stays safe (no duplicate topic; the
+        // duplicate-key warning above already fired; the stdout table still shows the
+        // estimate) — it needs a hardware label sanitizing to the exact slug, claimed twice.
         // Skipped while shutting down: a cancelled cycle must not start new publish work.
         if (_publisher is { IsEnabled: true } && !cancellationToken.IsCancellationRequested)
         {
