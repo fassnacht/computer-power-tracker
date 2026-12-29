@@ -1,27 +1,31 @@
 using Cpt.Collectors.Linux;
+using Cpt.Collectors.Windows;
 using Cpt.Core.Configuration;
 using Cpt.Core.Sensors;
 using Cpt.Host.Diagnose;
 using Cpt.Tests.Collectors.Linux;
+using Cpt.Tests.Collectors.Windows;
 
 namespace Cpt.Tests.Diagnose;
 
 /// <summary>
-/// Mirror-drift contract tests (ticket #49): the diagnose probes under <c>Cpt.Host/Diagnose</c>
-/// mirror the collectors' power-key derivation as standalone duplicated code (the deliberate
-/// ownership-boundary trade of #46 — probes reuse only public collector seams). Duplicated
-/// logic drifts: #45's power-only cut changed <see cref="HwmonCollector"/>'s key derivation
-/// without the probe's mirror noticing (review findings D1 — hwmon group membership, and N4 —
-/// the value-conditional <c>directPowerChannels</c> rule). These tests are the mechanical
-/// drift guard: they run the REAL collectors and the REAL probes against the SAME
-/// <see cref="SysFsFixture"/> tree and diff the keys the collector PUBLISHES against the keys
-/// the probe's dry run CLAIMS it would publish. If a mirror rule drifts — the collector's
-/// group naming, index rules or pairing change without the probe's mirror following — the
-/// diff fails. The literal expectation per scenario additionally pins today's derivation, so
-/// a change that moves BOTH standalone copies in the same (wrong) direction is caught too.
+/// Mirror-drift contract tests (ticket #49; extended to the Windows LHM mirror by #60): the
+/// diagnose probes under <c>Cpt.Host/Diagnose</c> mirror the collectors' power-key derivation
+/// as standalone duplicated code (the deliberate ownership-boundary trade of #46 — probes
+/// reuse only public collector seams). Duplicated logic drifts: #45's power-only cut changed
+/// <see cref="HwmonCollector"/>'s key derivation without the probe's mirror noticing (review
+/// findings D1 — hwmon group membership, and N4 — the value-conditional
+/// <c>directPowerChannels</c> rule). These tests are the mechanical drift guard: they run the
+/// REAL collectors and the REAL probes against the SAME fake tree (<see cref="SysFsFixture"/>
+/// for the Linux collectors; one shared <see cref="FakeHardwareMonitor"/> snapshot for the
+/// Windows LHM pair) and diff the keys the collector PUBLISHES against the keys the probe's
+/// dry run CLAIMS it would publish. If a mirror rule drifts — the collector's group naming,
+/// index rules or pairing change without the probe's mirror following — the diff fails. The
+/// literal expectation per scenario additionally pins today's derivation, so a change that
+/// moves BOTH standalone copies in the same (wrong) direction is caught too.
 /// <para>
 /// Scenario matrix (scoped by #49's comments — the two natural cases where drift
-/// materialized — plus the baseline mirror surface):
+/// materialized — plus the baseline mirror surface; #60 adds the LHM mirror rows):
 /// <list type="bullet">
 /// <item><description><b>D1 counterexample</b> (hwmon membership): a temp-only device
 /// (<c>acpitz</c>) shares the hwmon tree with a power device; the flip side pins the
@@ -37,6 +41,16 @@ namespace Cpt.Tests.Diagnose;
 /// <item><description><b>GPU mirror</b>: AMD card discovery + fallback chain, cross-vendor
 /// instance continuation, index slots kept for unreadable cards and unsupported nvidia-smi
 /// rows, tool-present-but-query-failed.</description></item>
+/// <item><description><b>LHM mirror</b> (#60 — the Windows surface, the last standalone
+/// mirror without a guard): the power-only cut's membership rule (temp/fan/voltage-only nodes
+/// confer nothing — this mirror's D1-class rule), null-valued readings keeping group index
+/// AND role slot, role numbering over power candidates only (the pre-cut all-sensors
+/// assignment — this mirror's documented drift shape), occurrence suffixes + kind-slug
+/// fallback, refresh-failed nodes keeping their index, glitch values publishing nothing,
+/// identifier-sorted hardware with Super I/O + mainboard sharing the motherboard index space,
+/// the unavailable-monitor case (#36 — the WMI fallback stays identity-only, never a key)
+/// and the fabricated-zero case (#53 F1 warn-only / #56 F5 text-only flag — the keys stay
+/// on both sides).</description></item>
 /// </list>
 /// Note on the D1 fixture: #49's issue body quotes the pre-#45 expectation
 /// (acpitz + nct6775 → <c>motherboard-1.power1</c>, because temperature-only devices used to
@@ -358,5 +372,296 @@ public class MirrorContractTests
 
         var (published, dryRun) = await RunGpuAsync(fixture, nvidiaSmiStdout: null, nvidiaToolOnPath: true);
         AssertContract(published, dryRun);
+    }
+
+    // ---- LHM (Windows): LhmCollector <-> WindowsLhmProbe ----
+
+    /// <summary>
+    /// Runs the REAL collector and the REAL probe against the SAME <see cref="FakeHardwareMonitor"/>
+    /// double — the production seam both sides consume (the Windows analogue of #49's shared
+    /// sysfs tree / process runner): the collector reads the snapshot first, the probe's one-shot
+    /// read sees the same world afterwards. The WMI double carries a reportable identity — in the
+    /// open-failure case that proves the #36 fallback stays identity-only (no sensor ever enters
+    /// the key space); with the monitor open it is never queried. The probe is config-agnostic
+    /// (the dry run answers "what WOULD the collector publish"), so the collector runs with
+    /// default options — every group enabled; the contract is about key derivation, the toggles
+    /// are collector configuration behavior (pinned by the unit suites). No <see cref="ColonNameFact"/>
+    /// is needed here: the fixture is in-memory (LHM identifier paths like <c>/intelcpu/0</c>
+    /// never touch a filesystem, so the <c>:</c>-in-names Windows boundary does not apply).
+    /// </summary>
+    private static async Task<(IReadOnlyList<string> Published, IReadOnlyList<string> DryRun)> RunLhmAsync(FakeHardwareMonitor monitor)
+    {
+        var collector = new LhmCollector(
+            new CapturingLogger<LhmCollector>(),
+            new CollectorOptions(),
+            monitor,
+            new FakeWmiSystemInfo(new WmiSystemInfoSnapshot("AMD Ryzen 7 5800X", "Microsoft Windows 11 Pro")));
+        var probe = new WindowsLhmProbe(monitor);
+
+        return (PublishedKeys(await collector.ReadAsync()), DryRunKeys(await probe.ProbeAsync()));
+    }
+
+    /// <summary>
+    /// The LHM mirror's D1-class rule (membership by exposure, #45 power-only cut): a
+    /// temperature-only Super I/O node sorted BEFORE a power-exposing one must occupy no index
+    /// slot. Drift detection: if either side re-admits non-power sensors to the group membership
+    /// (the pre-#45 rule the probe originally mirrored), the power node's index shifts to
+    /// motherboard-1 on exactly one side and the diff fails; the literal pins the post-#45
+    /// agreement (<c>motherboard-0.board_power</c> — temp files confer nothing).
+    /// </summary>
+    [Fact]
+    public async Task Lhm_TempOnlyNode_OccupiesNoIndexOnBothSides()
+    {
+        var monitor = new FakeHardwareMonitor(hardware:
+        [
+            HardwareFixture.Hardware(MonitorHardwareKind.SuperIO, "/lpc/it8665e/0", "Nuviton NCT69XX",
+                HardwareFixture.Temperature("/lpc/it8665e/0/temperature/0", "Temperature", 40.0)), // sorts first — confers nothing
+            HardwareFixture.Hardware(MonitorHardwareKind.SuperIO, "/lpc/nct6797d/0", "Nuvoton NCT6797D",
+                HardwareFixture.Power("/lpc/nct6797d/0/power/0", "Board Power", 18.0)),
+        ]);
+
+        var (published, dryRun) = await RunLhmAsync(monitor);
+        AssertContract(published, dryRun, "motherboard-0.board_power");
+    }
+
+    /// <summary>
+    /// Stability rule (the mirror's answer to N4 — read success must not shift keys): a
+    /// null-valued reading (MSR/ECE power without admin) keeps its node's ROLE slot — role
+    /// numbering runs over all candidates, nulls included. Two same-named power sensors, the
+    /// first unreadable: the readable one keeps <c>…power1</c>. Drift detection: if either side
+    /// numbers roles over SURVIVING sensors only, the readable sensor becomes the bare role —
+    /// the diff fails; the literal (…power1, NOT …power) also catches a coordinated change.
+    /// </summary>
+    [Fact]
+    public async Task Lhm_NullValuedSensor_KeepsRoleSlot_BothSidesAgree()
+    {
+        var monitor = new FakeHardwareMonitor(hardware:
+        [
+            HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/amdcpu/0", "AMD Ryzen 9 7950X",
+                HardwareFixture.Power("/amdcpu/0/power/0", "CPU Package Power", null), // MSR/ECE needs admin — consumes role0
+                HardwareFixture.Power("/amdcpu/0/power/1", "CPU Package Power", 50.0)), // keeps role1
+        ]);
+
+        var (published, dryRun) = await RunLhmAsync(monitor);
+        AssertContract(published, dryRun, "cpu-0.cpu_package_power1");
+    }
+
+    /// <summary>
+    /// Stability rule, group-index half: a node whose power reading is null (the MSR/ECE-without-admin
+    /// case) keeps its group index — membership is decided by EXPOSURE, not survival. The readable
+    /// <c>/amdcpu/1</c> keeps <c>cpu-1</c>. Drift detection: if either side drops unreadable nodes
+    /// from the index space, the readable key shifts to cpu-0 — the diff fails; the literal pins
+    /// the slot-keeping agreement (the D1-class rule for the LHM mirror's index space).
+    /// </summary>
+    [Fact]
+    public async Task Lhm_UnreadableNode_KeepsGroupIndex_BothSidesAgree()
+    {
+        var monitor = new FakeHardwareMonitor(hardware:
+        [
+            HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/amdcpu/0", "AMD Ryzen 9 7950X",
+                HardwareFixture.Power("/amdcpu/0/power/0", "CPU Package Power", null)), // occupies cpu-0, publishes nothing
+            HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/amdcpu/1", "AMD Ryzen 9 7950X",
+                HardwareFixture.Power("/amdcpu/1/power/0", "CPU Package Power", 50.0)),
+        ]);
+
+        var (published, dryRun) = await RunLhmAsync(monitor);
+        AssertContract(published, dryRun, "cpu-1.cpu_package_power");
+    }
+
+    /// <summary>
+    /// Role numbering counts POWER candidates only (the post-#45 cut — this mirror's documented
+    /// drift shape: the pre-cut probe mirrored the all-sensors assignment). A same-named
+    /// temperature sensor must not consume the bare role and suffix the power sensor. Drift
+    /// detection: if either side regresses to all-sensors role numbering, the power key becomes
+    /// <c>package_power0</c> on that side — the diff fails; the literal pins the bare role.
+    /// </summary>
+    [Fact]
+    public async Task Lhm_SameNamedTemperatureSensor_DoesNotConsumeRoleSlot_BothSidesAgree()
+    {
+        var monitor = new FakeHardwareMonitor(hardware:
+        [
+            HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/intelcpu/0", "Intel Core i9-14900K",
+                HardwareFixture.Temperature("/intelcpu/0/temperature/0", "Package Power", 55.0), // same name — not a candidate
+                HardwareFixture.Power("/intelcpu/0/power/0", "Package Power", 65.0)),
+        ]);
+
+        var (published, dryRun) = await RunLhmAsync(monitor);
+        AssertContract(published, dryRun, "cpu-0.package_power");
+    }
+
+    /// <summary>
+    /// Occurrence suffixes for repeated roles, in stable sensor-identifier order (deliberately
+    /// unsorted enumeration: <c>…/power/1</c> is listed FIRST). Drift detection: a side that
+    /// stops suffixing repeated roles (bare collisions) diverges from the other; the literal
+    /// pins the numbered pair. Note the contract pins the key SET — which sensor carries which
+    /// suffix (the enumeration-order mapping) is pinned per side by the unit suites
+    /// (LhmCollectorTests / WindowsLhmProbeTests value assertions).
+    /// </summary>
+    [Fact]
+    public async Task Lhm_RepeatedPowerRoles_GetNumberedSuffixes_BothSidesAgree()
+    {
+        var monitor = new FakeHardwareMonitor(hardware:
+        [
+            HardwareFixture.Hardware(MonitorHardwareKind.SuperIO, "/lpc/it8665e/0", "Nuviton NCT69XX",
+                HardwareFixture.Power("/lpc/it8665e/0/power/1", "Power", 45.0), // enumerated first — still power1
+                HardwareFixture.Power("/lpc/it8665e/0/power/0", "Power", 40.0)),
+        ]);
+
+        var (published, dryRun) = await RunLhmAsync(monitor);
+        AssertContract(published, dryRun, "motherboard-0.power0", "motherboard-0.power1");
+    }
+
+    /// <summary>
+    /// Kind-slug fallback: sensor names that sanitize to nothing (<c>"???"</c>, empty) fall back
+    /// to the kind slug ("power" post-#45) — and the two fallback roles collide, so they get
+    /// occurrence suffixes. Drift detection: a side that drops the slug fallback (or stops
+    /// numbering the collided fallback roles) diverges — the diff fails; the literal pins the
+    /// numbered slug pair.
+    /// </summary>
+    [Fact]
+    public async Task Lhm_UnsanitizableNames_FallBackToKindSlug_BothSidesAgree()
+    {
+        var monitor = new FakeHardwareMonitor(hardware:
+        [
+            HardwareFixture.Hardware(MonitorHardwareKind.Motherboard, "/motherboard", "ASUS ROG STRIX",
+                HardwareFixture.Power("/motherboard/power/0", "???", 40.0),
+                HardwareFixture.Power("/motherboard/power/1", string.Empty, 41.0)),
+        ]);
+
+        var (published, dryRun) = await RunLhmAsync(monitor);
+        AssertContract(published, dryRun, "motherboard-0.power0", "motherboard-0.power1");
+    }
+
+    /// <summary>
+    /// Refresh-failed node keeps its group index (its sensor set is unknown until the refresh
+    /// succeeds — the known review-m2 limit): the failed GPU occupies gpu-0, the readable GPU
+    /// continues at gpu-1. Drift detection: if either side drops refresh-failed nodes from the
+    /// index space, the readable key shifts to gpu-0 — the diff fails; the literal pins the
+    /// slot-keeping agreement.
+    /// </summary>
+    [Fact]
+    public async Task Lhm_RefreshFailedNode_KeepsGroupIndex_BothSidesAgree()
+    {
+        var monitor = new FakeHardwareMonitor(hardware:
+        [
+            HardwareFixture.FailedUpdate(MonitorHardwareKind.Gpu, "/gpu-nvidia/0", "NVIDIA GeForce RTX 4090"),
+            HardwareFixture.Hardware(MonitorHardwareKind.Gpu, "/gpu-nvidia/1", "NVIDIA GeForce RTX 4080",
+                HardwareFixture.Power("/gpu-nvidia/1/power/0", "GPU Package", 180.0)),
+        ]);
+
+        var (published, dryRun) = await RunLhmAsync(monitor);
+        AssertContract(published, dryRun, "gpu-1.gpu_package");
+    }
+
+    /// <summary>
+    /// Glitch values publish nothing on either side (the collector's validation, mirrored inline
+    /// by the probe): negative power is a glitch (#45 — power-only cut, the pre-cut temperature
+    /// exception is gone), non-finite values are glitches; the healthy sibling still publishes.
+    /// Drift detection: a validation rule change on one side (negative tolerated, non-finite
+    /// passed through) publishes/claims a key the other side lacks — the diff fails; the literal
+    /// pins the surviving healthy key alone.
+    /// </summary>
+    [Fact]
+    public async Task Lhm_GlitchValues_PublishNothingOnEitherSide_HealthySurvives()
+    {
+        var monitor = new FakeHardwareMonitor(hardware:
+        [
+            HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/intelcpu/0", "Intel Core i9-14900K",
+                HardwareFixture.Power("/intelcpu/0/power/0", "Negative Power", -5.0),      // glitch — power cannot be negative
+                HardwareFixture.Power("/intelcpu/0/power/1", "NonFinite Power", double.NaN), // glitch — non-finite
+                HardwareFixture.Power("/intelcpu/0/power/2", "Valid Power", 65.0)),
+        ]);
+
+        var (published, dryRun) = await RunLhmAsync(monitor);
+        AssertContract(published, dryRun, "cpu-0.valid_power");
+    }
+
+    /// <summary>
+    /// Baseline mirror surface on one natural machine tree (deliberately unsorted hardware list):
+    /// identifier-sorted instances, per-group indices over the contributing nodes, membership by
+    /// exposure (the null-valued AMD CPU holds cpu-0 — Intel continues at cpu-1), temp/fan/voltage-
+    /// only nodes conferring nothing (#45 cut — the temp-only GPU and the fan/voltage-only Super
+    /// I/O chip take no slot), Super I/O + mainboard kinds sharing the motherboard index space,
+    /// the memory node (DIMM temperature) contributing nothing (no memory power source), and the
+    /// storage group. Drift detection: any rule change on one side (ordering, membership, group
+    /// mapping, index counting) diverges the key sets.
+    /// </summary>
+    [Fact]
+    public async Task Lhm_MixedHardwareTree_BothSidesAgree()
+    {
+        var monitor = new FakeHardwareMonitor(hardware:
+        [
+            HardwareFixture.Hardware(MonitorHardwareKind.Storage, "/nvme/0", "Samsung SSD 990 PRO",
+                HardwareFixture.Power("/nvme/0/power/0", "Composite Power", 4.5)),
+            HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/intelcpu/0", "Intel Core i9-14900K",
+                HardwareFixture.Temperature("/intelcpu/0/temperature/0", "CPU Package", 55.0),
+                HardwareFixture.Power("/intelcpu/0/power/0", "CPU Package Power", 125.0)),
+            HardwareFixture.Hardware(MonitorHardwareKind.Motherboard, "/motherboard", "ASUS ROG STRIX",
+                HardwareFixture.Power("/motherboard/power/0", "System Power", 12.0)),
+            HardwareFixture.Hardware(MonitorHardwareKind.SuperIO, "/lpc/nct6797d/0", "Nuvoton NCT6797D",
+                HardwareFixture.Power("/lpc/nct6797d/0/power/0", "Board Power", 18.0),
+                HardwareFixture.Fan("/lpc/nct6797d/0/fan/1", "System Fan #1", 900.0)),
+            HardwareFixture.Hardware(MonitorHardwareKind.Gpu, "/gpu-nvidia/1", "NVIDIA GeForce RTX 4080",
+                HardwareFixture.Power("/gpu-nvidia/1/power/0", "GPU Package", 180.0)),
+            HardwareFixture.Hardware(MonitorHardwareKind.Memory, "/memory/channelA-d", "Team Group DDR5",
+                HardwareFixture.Temperature("/memory/channelA-d/temperature/0", "Temperature", 42.0)), // no power source — nothing
+            HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/amdcpu/0", "AMD Ryzen 7 7800X3D",
+                HardwareFixture.Power("/amdcpu/0/power/0", "CPU Package Power", null)), // holds cpu-0, publishes nothing
+            HardwareFixture.Hardware(MonitorHardwareKind.Gpu, "/gpu-nvidia/0", "NVIDIA GeForce RTX 4090",
+                HardwareFixture.Temperature("/gpu-nvidia/0/temperature/7", "GPU Hot Spot", 70.0)), // temp-only — no gpu slot
+            HardwareFixture.Hardware(MonitorHardwareKind.SuperIO, "/lpc/it8665e/0", "Nuviton NCT69XX",
+                HardwareFixture.Fan("/lpc/it8665e/0/fan/0", "Chassis Fan", 1100.0),
+                HardwareFixture.Voltage("/lpc/it8665e/0/voltage/0", "+12 V", 12.1)), // fan/voltage-only — confers nothing
+        ]);
+
+        var (published, dryRun) = await RunLhmAsync(monitor);
+        AssertContract(published, dryRun,
+            "cpu-1.cpu_package_power",     // /amdcpu/0 (null power) holds cpu-0 — Intel continues at cpu-1
+            "gpu-0.gpu_package",           // /gpu-nvidia/0 exposes temperature only — no gpu slot; the RTX 4080 takes gpu-0
+            "motherboard-0.board_power",   // Super I/O + mainboard kinds share the motherboard index space …
+            "motherboard-1.system_power",  // … the fan/voltage-only chip took no slot
+            "storage-0.composite_power");  // the storage device does not inflate the other groups' indices
+    }
+
+    /// <summary>
+    /// Monitor unavailable (the VM/locked-down case — #36's surface): the collector's WMI
+    /// fallback reports basic identity ONLY (no sensor ever enters the key space) and the probe
+    /// reports the unavailable section with no sources — neither side may publish a key. Drift
+    /// detection: if either side starts claiming keys for a dead monitor (e.g. the fallback
+    /// leaking identity as sensors), the diff fails.
+    /// </summary>
+    [Fact]
+    public async Task Lhm_MonitorUnavailable_NoKeysOnEitherSide()
+    {
+        var monitor = new FakeHardwareMonitor(openSucceeds: false, unavailableReason: "AccessException: driver load denied");
+
+        var (published, dryRun) = await RunLhmAsync(monitor);
+        AssertContract(published, dryRun);
+    }
+
+    /// <summary>
+    /// Fabricated zeros (the #53 F1 / #56 F5 surface): PawnIO definitively absent — LHM
+    /// zero-fills the CPU-side reads. Today's contract: the collector PUBLISHES the fabricated
+    /// 0 W (warn-once, never suppress — F1) and the probe KEEPS the dry-run keys, flagging only
+    /// the report text (#56 F5 — suppression is F2a/upstream territory). Drift detection: a
+    /// suppression implemented on one side only, or the all-zero flag leaking into key
+    /// derivation, diverges the key sets — the diff fails; the literal pins the both-sides
+    /// agreement (the GPU key rides the unaffected user-mode path).
+    /// </summary>
+    [Fact]
+    public async Task Lhm_FabricatedZeroCpu_Ring0Absent_KeysStayOnBothSides()
+    {
+        var monitor = new FakeHardwareMonitor(
+            hardware:
+            [
+                HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/intelcpu/0", "Intel Core i9-14900K",
+                    HardwareFixture.Power("/intelcpu/0/power/0", "CPU Package Power", 0.0)), // the fabricated read
+                HardwareFixture.Hardware(MonitorHardwareKind.Gpu, "/gpu-nvidia/0", "NVIDIA GeForce RTX 4090",
+                    HardwareFixture.Power("/gpu-nvidia/0/power/0", "GPU Package", 250.0)),    // user-mode path — unaffected
+            ],
+            ring0DriverInstalled: false);
+
+        var (published, dryRun) = await RunLhmAsync(monitor);
+        AssertContract(published, dryRun, "cpu-0.cpu_package_power", "gpu-0.gpu_package");
     }
 }
