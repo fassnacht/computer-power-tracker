@@ -19,8 +19,9 @@ public enum DiagnoseSourceStatus
 
     /// <summary>
     /// The source exists but the product deliberately does not collect from it
-    /// (e.g. GPU power via the nouveau/radeon drivers — a known gap, ticket #32; or a
-    /// battery/power-supply device — informational only).
+    /// (e.g. GPU power via the nouveau driver — a known gap, ticket #32; a radeon card
+    /// is instead <see cref="PresentNotReadable"/> — its hwmon chip carries no power
+    /// channel; or a battery/power-supply device — informational only).
     /// </summary>
     PresentNotCollected,
 
