@@ -10,6 +10,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using MQTTnet.Protocol;
+using System.Reflection;
 
 namespace Cpt.Tests.EndToEnd;
 
@@ -220,7 +221,15 @@ public class EndToEndPipelineTests
         Assert.Equal("E2E Test Host", gpuConfig.Device.Name); // the pinned mqtt.device_name
         Assert.Equal("computer-power-tracker", gpuConfig.Device.Manufacturer);
         Assert.False(string.IsNullOrWhiteSpace(gpuConfig.Device.Model), "the model carries the platform family + architecture");
-        Assert.StartsWith("0.4.0", gpuConfig.Device.SwVersion, StringComparison.Ordinal); // the assembly version
+        // sw_version is the assembly's InformationalVersion (HaDiscoveryPublisher's
+        // ReadSwVersion — SDK-generated from <Version> + the source revision). DERIVED
+        // here, not hardcoded: a literal pin breaks at every version bump (the v0.6.0
+        // bump exposed exactly that — the old "0.4.0" literal had gone stale the moment
+        // the props moved past it).
+        var expectedSwVersion = typeof(HaDiscoveryPublisher).Assembly
+            .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+        Assert.False(string.IsNullOrWhiteSpace(expectedSwVersion), "the build embeds an InformationalVersion");
+        Assert.StartsWith(expectedSwVersion, gpuConfig.Device.SwVersion, StringComparison.Ordinal);
 
         // The calculated overall reaches discovery like ANY other sensor (ticket #87's
         // "no further wiring" contract — the #84 calculated identity: the RAW key in the
