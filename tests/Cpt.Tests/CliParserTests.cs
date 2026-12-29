@@ -108,6 +108,53 @@ public class CliParserTests
         Assert.Equal("/x.yaml", result.ConfigPath);
     }
 
+    public static IEnumerable<object[]> HelpWithBrokenConfigCases()
+    {
+        // Every shape of a broken --config (missing, empty, blank, inline-empty, value
+        // that looks like an option), each combined with a help flag — both argument
+        // orders, long (--help) and short (-h) form. Note: --config -h is deliberately
+        // NOT a case — the established convention only rejects "--"-prefixed config
+        // values, so a single-dash token is consumed as the path (pre-existing, out of
+        // scope for #17; there is no parse error for help to win over).
+        yield return new object[] { new[] { "--help", "--config" } };
+        yield return new object[] { new[] { "--config", "--help" } };
+        yield return new object[] { new[] { "-h", "--config" } };
+        yield return new object[] { new[] { "--help", "--config", "" } };
+        yield return new object[] { new[] { "--config", "", "--help" } };
+        yield return new object[] { new[] { "--help", "--config", "   " } };
+        yield return new object[] { new[] { "--help", "--config=" } };
+        yield return new object[] { new[] { "--config=", "--help" } };
+        yield return new object[] { new[] { "--help", "--config", "--other" } };
+    }
+
+    [Theory]
+    [MemberData(nameof(HelpWithBrokenConfigCases))]
+    public void Parse_HelpWithBrokenConfig_HelpWins(string[] args)
+    {
+        // Ticket #17: --help has the top documented precedence — it wins over a --config
+        // parse error too (before the fix, Parse returned early on the config error and
+        // dropped helpRequested). Program.cs shows the usage and exits 0 whenever
+        // HelpRequested is set, so the parser must preserve it even when --config fails.
+        var result = CliParser.Parse(args);
+
+        Assert.True(result.Success);
+        Assert.Null(result.Error);
+        Assert.True(result.HelpRequested);
+    }
+
+    [Fact]
+    public void Parse_BrokenConfigWithoutHelp_StillFails()
+    {
+        // The flip side of ticket #17: help wins only when a help flag is actually
+        // present — a broken --config alone must stay a fatal parse error.
+        var result = CliParser.Parse([CliParser.ListSensorsOption, "--config"]);
+
+        Assert.False(result.Success);
+        Assert.NotNull(result.Error);
+        Assert.Contains("--config", result.Error);
+        Assert.True(result.ListSensorsRequested);
+    }
+
     [Fact]
     public void UsageText_MentionsConfigAndEnvironmentVariable()
     {
