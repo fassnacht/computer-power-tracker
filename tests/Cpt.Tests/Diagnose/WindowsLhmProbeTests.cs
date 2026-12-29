@@ -9,8 +9,10 @@ namespace Cpt.Tests.Diagnose;
 /// power-sensor source lines and — most importantly — the dry-run key derivation that must
 /// mirror LhmCollector exactly (identifier-sorted nodes/sensors, sanitized roles with
 /// occurrence suffixes, per-group indices over contributing nodes, membership by exposure,
-/// refresh-failed nodes keeping their index). The monitor seam is faked — no real hardware,
-/// runs on every OS.
+/// refresh-failed nodes keeping their index). Plus the #53 F5 all-zero flag: a node whose
+/// every power sensor reads exactly 0.0 is flagged (suspect zero-fill, PawnIO-pointing hint,
+/// never admin-blaming) while its keys stay in the dry run. The monitor seam is faked — no
+/// real hardware, runs on every OS.
 /// </summary>
 public class WindowsLhmProbeTests
 {
@@ -259,5 +261,174 @@ public class WindowsLhmProbeTests
 
         var source = Assert.Single(section.Sources);
         Assert.Equal(["motherboard-0.cpu_power"], source.Keys);
+    }
+
+    // ---- #53 F5: all-zero groups (zero-filled reads must not read as ordinary data) ----
+
+    [Fact]
+    public void Probe_AllZeroPowerSensors_FlaggedAsSuspect_KeysStayInDryRun()
+    {
+        // The PawnIO-absent shape: every CPU-side power sensor reads exactly 0.0 (LHM
+        // zero-fills the failed reads). The report must flag the zeros — status stays
+        // Readable and the keys stay (the collector WOULD publish them; suppression is
+        // #53 F2a's decision, not this report's) — and the hint must not blame admin
+        // privileges (a readable-but-zero-filled node is not a permissions problem).
+        var monitor = new FakeHardwareMonitor(hardware:
+        [
+            HardwareFixture.Hardware(
+                MonitorHardwareKind.Cpu,
+                "/intelcpu/0",
+                "Intel Core i7-13700K",
+                HardwareFixture.Power("/intelcpu/0/power/0", "Package Power", 0.0),
+                HardwareFixture.Power("/intelcpu/0/power/1", "Core Power", 0.0)),
+            HardwareFixture.Hardware(
+                MonitorHardwareKind.Cpu,
+                "/intelcpu/1",
+                "Intel Core i9-13900K",
+                HardwareFixture.Power("/intelcpu/1/power/0", "Package Power", 65.0)),
+        ]);
+
+        var section = Probe(monitor);
+
+        Assert.Equal(2, section.Sources.Count);
+        var zeroed = section.Sources[0]; // identifier order: /intelcpu/0 first
+        Assert.Equal(DiagnoseSourceStatus.Readable, zeroed.Status); // still readable — the values came through
+        Assert.Equal(["cpu-0.package_power", "cpu-0.core_power"], zeroed.Keys); // keys stay (dry-run honesty)
+        Assert.Contains("exactly 0.0", zeroed.Detail);
+        Assert.Contains("PawnIO", zeroed.Detail);
+        Assert.Contains("suspect", zeroed.Detail);
+        Assert.DoesNotContain("admin", zeroed.Detail!, StringComparison.OrdinalIgnoreCase); // no wrong blame
+        Assert.DoesNotContain("privileges", zeroed.Detail!, StringComparison.OrdinalIgnoreCase);
+
+        var normal = section.Sources[1];
+        Assert.Equal("1 power sensor(s) readable.", normal.Detail); // the healthy node is untouched
+
+        // The one-line verdict carries the flag too — no skimming past fabricated zeros.
+        Assert.Contains("2 readable (1 all-zero — suspect zero-filled readings)", section.Verdict);
+    }
+
+    [Fact]
+    public void Probe_AllZeroCpu_Ring0DriverDefinitivelyAbsent_DefinitiveFabricationHint()
+    {
+        // Detection says the PawnIO driver is definitively ABSENT (the only actionable
+        // signal value) and the node is CPU-side: the wording may state the fabrication
+        // definitively — mirroring the collector's warn-once warning (#53 F1).
+        var monitor = new FakeHardwareMonitor(
+            hardware:
+            [
+                HardwareFixture.Hardware(
+                    MonitorHardwareKind.Cpu,
+                    "/intelcpu/0",
+                    "Intel Core i7-13700K",
+                    HardwareFixture.Power("/intelcpu/0/power/0", "Package Power", 0.0)),
+            ],
+            ring0DriverInstalled: false);
+
+        var section = Probe(monitor);
+
+        var source = Assert.Single(section.Sources);
+        Assert.Equal(DiagnoseSourceStatus.Readable, source.Status);
+        Assert.Equal(["cpu-0.package_power"], source.Keys);
+        Assert.Contains("not installed", source.Detail);
+        Assert.Contains("fabricated", source.Detail);
+        Assert.Contains("pawnio.eu", source.Detail); // the remedy, not a permissions guess
+    }
+
+    [Fact]
+    public void Probe_AllZeroCpu_Ring0DriverInstalled_WordingStaysSuspect()
+    {
+        // The driver is reported INSTALLED (or detection is unknown): never claim the
+        // fabrication definitively — the zeros might be genuine (or the driver could be
+        // installed-but-blocked, which must not silently drop sensors either).
+        var monitor = new FakeHardwareMonitor(
+            hardware:
+            [
+                HardwareFixture.Hardware(
+                    MonitorHardwareKind.Cpu,
+                    "/intelcpu/0",
+                    "Intel Core i7-13700K",
+                    HardwareFixture.Power("/intelcpu/0/power/0", "Package Power", 0.0)),
+            ],
+            ring0DriverInstalled: true);
+
+        var section = Probe(monitor);
+
+        var source = Assert.Single(section.Sources);
+        Assert.Contains("suspect", source.Detail);
+        Assert.DoesNotContain("not installed", source.Detail);
+        Assert.DoesNotContain("fabricated", source.Detail);
+    }
+
+    [Fact]
+    public void Probe_SomeNonZeroPower_NotFlagged()
+    {
+        // One non-zero reading breaks the all-zero shape — the group is NOT flagged.
+        var monitor = new FakeHardwareMonitor(hardware:
+        [
+            HardwareFixture.Hardware(
+                MonitorHardwareKind.Cpu,
+                "/intelcpu/0",
+                "Intel Core i7-13700K",
+                HardwareFixture.Power("/intelcpu/0/power/0", "Package Power", 0.0),
+                HardwareFixture.Power("/intelcpu/0/power/1", "Core Power", 65.0)),
+        ]);
+
+        var section = Probe(monitor);
+
+        var source = Assert.Single(section.Sources);
+        Assert.Equal(DiagnoseSourceStatus.Readable, source.Status);
+        Assert.Equal("2 power sensor(s) readable.", source.Detail);
+        Assert.DoesNotContain("all-zero", section.Verdict);
+    }
+
+    [Fact]
+    public void Probe_ZeroAndNullPower_MixedNodeIsNotAllZero()
+    {
+        // Strict reading of "all sensors read exactly 0.0": the null-valued sensor did not
+        // READ 0.0 — the node is not all-zero (its zero key still publishes as ordinary;
+        // flagged for review in #56's report — the issue's definition is taken literally).
+        var monitor = new FakeHardwareMonitor(hardware:
+        [
+            HardwareFixture.Hardware(
+                MonitorHardwareKind.Cpu,
+                "/intelcpu/0",
+                "Intel Core i7-13700K",
+                HardwareFixture.Power("/intelcpu/0/power/0", "Package Power", 0.0),
+                HardwareFixture.Power("/intelcpu/0/power/1", "Core Power", null)),
+        ]);
+
+        var section = Probe(monitor);
+
+        var source = Assert.Single(section.Sources);
+        Assert.Equal(DiagnoseSourceStatus.Readable, source.Status);
+        Assert.Equal(["cpu-0.package_power"], source.Keys);
+        Assert.Equal("1 power sensor(s) readable.", source.Detail);
+        Assert.DoesNotContain("all-zero", section.Verdict);
+    }
+
+    [Fact]
+    public void Probe_AllZeroNonCpuNode_Ring0DriverAbsent_StaysSuspect()
+    {
+        // GPU power rides the user-mode ADL/NVAPI paths — PawnIO's absence does not
+        // fabricate GPU readings (the same scoping as the collector's warn-once warning),
+        // so the definitive fabrication claim is CPU-only; the GPU line stays "suspect".
+        var monitor = new FakeHardwareMonitor(
+            hardware:
+            [
+                HardwareFixture.Hardware(
+                    MonitorHardwareKind.Gpu,
+                    "/gpu-nvidia/0",
+                    "NVIDIA GeForce RTX 4070",
+                    HardwareFixture.Power("/gpu-nvidia/0/power/0", "GPU Power", 0.0)),
+            ],
+            ring0DriverInstalled: false);
+
+        var section = Probe(monitor);
+
+        var source = Assert.Single(section.Sources);
+        Assert.Equal(DiagnoseSourceStatus.Readable, source.Status);
+        Assert.Contains("suspect", source.Detail);
+        Assert.DoesNotContain("fabricated", source.Detail);
+        Assert.DoesNotContain("not installed", source.Detail);
     }
 }

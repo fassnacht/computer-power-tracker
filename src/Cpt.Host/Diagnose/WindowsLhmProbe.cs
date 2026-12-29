@@ -30,6 +30,16 @@ namespace Cpt.Host.Diagnose;
 /// cut lives in the collectors). The monitor seam is opened/closed by this probe (diagnose
 /// is one-shot — the handles are released right after the read).
 /// </para>
+/// <para>
+/// <b>All-zero groups (ticket #53 F5):</b> a node whose every power sensor reads exactly
+/// 0.0 is flagged in its detail line (and counted in the verdict) instead of being presented
+/// as ordinary readable data — the shape of a zero-filled read failure (LHM reports 0 W for
+/// reads that failed; the known case is an absent PawnIO ring0 driver, which fabricates
+/// CPU-side readings). The dry-run keys stay (diagnostic quality, not behavior: the
+/// collector would publish them today — suppression is the plausibility guard's decision,
+/// #53 F2a). The flag never blames admin privileges: a readable-but-zero-filled node is not
+/// a permissions problem.
+/// </para>
 /// </summary>
 public sealed class WindowsLhmProbe : IDiagnoseProbe
 {
@@ -124,6 +134,10 @@ public sealed class WindowsLhmProbe : IDiagnoseProbe
         var sources = new List<DiagnoseSource>();
         var powerNodes = 0;
         var readableNodes = 0;
+        var allZeroNodes = 0;
+        // #53 F5: the PawnIO signal is read once per probe — per the seam contract only a
+        // definitive FALSE is actionable (true = installed, null = unknown/not-applicable).
+        var ring0DefinitivelyAbsent = _monitor.Ring0DriverInstalled == false;
         foreach (var plan in plans)
         {
             if (plan.PowerSensors.Count == 0 && !plan.UpdateFailed)
@@ -161,13 +175,26 @@ public sealed class WindowsLhmProbe : IDiagnoseProbe
                 keys.Add(SensorKeys.Build(targetGroup, groupIndices[targetGroup][plan.Position], sensor.Role));
             }
 
+            // #53 F5: every exposed power sensor reads exactly 0.0 — the shape of a
+            // zero-filled read failure, not an ordinary measurement (see ZeroFilledDetail).
+            // Strict reading of the issue's definition: a null/glitching sensor did not
+            // "read exactly 0.0", so a mixed node is not all-zero.
+            var allZero = plan.PowerSensors.All(sensor => sensor.Sensor.Value is { } reading && reading == 0.0);
+
             if (keys.Count > 0)
             {
                 readableNodes++;
+                if (allZero)
+                {
+                    allZeroNodes++;
+                }
+
                 sources.Add(new DiagnoseSource(
                     NodeLabel(plan.Node),
                     DiagnoseSourceStatus.Readable,
-                    $"{keys.Count.ToString(CultureInfo.InvariantCulture)} power sensor(s) readable.",
+                    allZero
+                        ? ZeroFilledDetail(plan.Node.Kind, keys.Count, ring0DefinitivelyAbsent)
+                        : $"{keys.Count.ToString(CultureInfo.InvariantCulture)} power sensor(s) readable.",
                     keys));
             }
             else
@@ -181,9 +208,46 @@ public sealed class WindowsLhmProbe : IDiagnoseProbe
             }
         }
 
+        // #53 F5: the verdict carries the all-zero count too — the one-line summary must
+        // not present fabricated zeros as ordinary readable data even when skimmed.
+        var allZeroNote = allZeroNodes > 0
+            ? $" ({allZeroNodes.ToString(CultureInfo.InvariantCulture)} all-zero — suspect zero-filled readings)"
+            : string.Empty;
         var verdict = $"LibreHardwareMonitor opened — {hardware.Count.ToString(CultureInfo.InvariantCulture)} hardware node(s) reported, " +
-            $"{powerNodes.ToString(CultureInfo.InvariantCulture)} expose power sensors, {readableNodes.ToString(CultureInfo.InvariantCulture)} readable.";
+            $"{powerNodes.ToString(CultureInfo.InvariantCulture)} expose power sensors, {readableNodes.ToString(CultureInfo.InvariantCulture)} readable{allZeroNote}.";
         return new DiagnoseSection(SectionTitle, verdict, sources);
+    }
+
+    /// <summary>
+    /// The detail line for a node whose every power sensor reads exactly 0.0 (ticket #53
+    /// F5). Such a node is suspicious, not ordinary readable data: LHM zero-fills failed
+    /// reads — the known case being an absent PawnIO ring0 driver, which makes every
+    /// CPU-side reading come back as a fabricated 0 W. The dry-run keys stay (the collector
+    /// would publish them — suppression is the plausibility guard's decision, #53 F2a);
+    /// the flag lives in the report text.
+    /// <para>
+    /// Wording is definitive ONLY when detection says the driver is definitively absent
+    /// (<c>Ring0DriverInstalled == false</c> — the only actionable signal value per the
+    /// seam contract) AND the node is CPU-side: GPU power rides the user-mode ADL/NVAPI
+    /// paths, which PawnIO's absence does not affect (the same scoping as the collector's
+    /// warn-once warning). Otherwise the wording stays at "suspect" — the zeros could also
+    /// be genuine. The hint never blames admin privileges: a readable-but-zero-filled node
+    /// is not a permissions problem (the issue's second ask).
+    /// </para>
+    /// </summary>
+    private static string ZeroFilledDetail(MonitorHardwareKind kind, int readableCount, bool ring0DefinitivelyAbsent)
+    {
+        var count = readableCount.ToString(CultureInfo.InvariantCulture);
+        if (kind == MonitorHardwareKind.Cpu && ring0DefinitivelyAbsent)
+        {
+            return $"all {count} power sensor(s) read exactly 0.0 W — the readings are fabricated, not measured: " +
+                "the PawnIO ring0 driver is not installed, and LHM zero-fills failed CPU-side reads. " +
+                "Install PawnIO (https://pawnio.eu) or run the LibreHardwareMonitor GUI once to be prompted.";
+        }
+
+        return $"all {count} power sensor(s) read exactly 0.0 W — suspect zero-filled readings, not measured 0 W: " +
+            "a failed read can surface as 0 W instead of failing (a known case is an absent PawnIO ring0 " +
+            "driver, which zero-fills CPU-side reads). Verify with the LibreHardwareMonitor GUI.";
     }
 
     /// <summary>
