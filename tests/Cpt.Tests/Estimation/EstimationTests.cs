@@ -65,7 +65,7 @@ public class EstimationTests
     [InlineData(1.0)]   // the neutral valid edge: no losses, measured passes through
     [InlineData(0.5)]   // 50% VRM efficiency doubles the measured contribution
     [InlineData(0.000001)] // the loader's minimum edge — honored (the estimator is
-                          // permissive within (0, 1]; the LOADER is the strict layer)
+                           // permissive within (0, 1]; the LOADER is the strict layer)
     public void Estimate_ValidEfficiencyBoundaries_AppliedExactly(double efficiency)
     {
         var options = new EstimationOptions { VrmEfficiency = efficiency };
