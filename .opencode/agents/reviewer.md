@@ -1,6 +1,7 @@
 ---
 description: Read-only code review for computer-power-tracker — reviews diffs/changes and reports findings by severity
 mode: subagent
+model: local/qwen4-35b-a3b---NVFP4-3x262k-basalt#medium
 permissions:
   - action: edit
     resource: "*"
