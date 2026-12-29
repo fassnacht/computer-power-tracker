@@ -156,12 +156,14 @@ estimation:
   #
   # The formula's input is the PUBLISHABLE set (the collector.sensor_filters pipeline
   # output minus duplicate-key sensors — the formula must not feed on what the
-  # publisher drops). ALL-OR-NOTHING: until EVERY part resolves (a mapping exists AND
-  # its key is present among the machine's sensors), NO overall is published — never
-  # zero-filled, never fabricated. Each unresolved part warns (recurring conditions
-  # back off; the advice differs per variant: unmapped → add an alias;
-  # mapped-but-absent → check hardware/config). A non-finite result is suppressed +
-  # warned (non-finite values never reach the state payload).
+  # publisher drops). CPU-GATED (#116): cpu_power is the MANDATORY part — until it
+  # resolves (a mapping exists AND its key is present among the machine's sensors),
+  # NO overall is published. Every other part is OPTIONAL: an unresolved optional
+  # part is EXCLUDED from the measured sum (contributes 0 W) and never blocks — it
+  # warns once (recurring conditions back off; the advice differs per variant:
+  # unmapped → add an alias to include it; mapped-but-absent → check
+  # hardware/config). Never zero-filled, never fabricated. A non-finite result is
+  # suppressed + warned (non-finite values never reach the state payload).
   # Master switch: false publishes no overall at all (silently — a disabled engine
   # is a decision, not a warning condition).
   enabled: true
@@ -210,11 +212,11 @@ aliases: {}
 # ∪ {calculated sensors}: the sensors the `aliases` section maps + the formula's
 # overall (calculated.system.overall). Raw UNALIASED hardware sensors are OFF by
 # default and can be turned back on later — `hardware: true` below. A fresh install
-# WITHOUT aliases publishes NOTHING, though: the formula is ALL-OR-NOTHING (#53) and
-# its parts are fed 1:1 by aliased sensors, so without aliases the engine never
-# resolves — no overall, and no aliased sensors either. The gate is purely
-# downstream: the filter pipeline, the plausibility guard and the formula engine all
-# see the pre-gate sets.
+# WITHOUT aliases publishes NOTHING, though: the formula REQUIRES the mandatory
+# cpu_power part (#116) and its parts are fed 1:1 by aliased sensors, so without
+# aliases the engine never resolves — no overall, and no aliased sensors either.
+# The gate is purely downstream: the filter pipeline, the plausibility guard and
+# the formula engine all see the pre-gate sets.
 publish:
   # Raw (unaliased) hardware sensors — OFF by default. true publishes them. This
   # toggle governs the RAW sensors ONLY: aliased ones ride the `aliases` toggle

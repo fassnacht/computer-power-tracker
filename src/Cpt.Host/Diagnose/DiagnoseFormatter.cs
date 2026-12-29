@@ -24,9 +24,11 @@ public static class DiagnoseFormatter
         Not measured: the overall power draw is a fixed formula — the ONE sensor mapped to
         each formula part (the aliases config) divided by the VRM efficiency, plus fixed
         watts for components without sensors (RAM, storage, fans, USB) — published as
-        calculated.system.overall only when every part resolves (#87). This diagnosis is
-        config-free by design (#46): no alias resolution is shown here, and no estimated
-        values are part of this report — --list-sensors shows the full alias view.
+        calculated.system.overall once the mandatory cpu_power part resolves (#87/#116 —
+        an unresolved OPTIONAL part is excluded from the sum instead of blocking). This
+        diagnosis is config-free by design (#46): no alias resolution is shown here, and
+        no estimated values are part of this report — --list-sensors shows the full
+        alias view.
         Note: this diagnosis verifies readability only; it reports no sample values.
         The dry-run keys assume the default collector.components toggles — non-default
         toggles can suppress individual keys.

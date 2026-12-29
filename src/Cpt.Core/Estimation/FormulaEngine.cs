@@ -28,7 +28,10 @@ namespace Cpt.Core.Estimation;
 /// sensor mapped to it, or nothing when unresolved. Under 1:1 the user owns the
 /// mapping choice — the engine never sums multiple sensors into one part, and the
 /// estimate is deliberately NOT value-identical to the retired sum-all estimate (the
-/// replacement is a deliberate breaking change, #87).</description></item>
+/// replacement is a deliberate breaking change, #87). #116 (cpu-gated overall):
+/// the measured sum carries only the RESOLVED parts — an unresolved OPTIONAL part
+/// (e.g. <c>gpu_power</c>) drops out of the sum (contributes 0 W) instead of
+/// blocking; the formula above is the fully-resolved case.</description></item>
 /// <item><description><b>VRM efficiency — division, not multiplication:</b> the
 /// measured parts pass through the efficiency (the sensors measure the power the
 /// components receive AFTER the voltage-regulator losses, so the wall draw is the
@@ -47,18 +50,24 @@ namespace Cpt.Core.Estimation;
 /// </list>
 /// </para>
 /// <para>
-/// <b>Unresolved handling — decisions, not behavior:</b> a part is unresolved when
-/// (a) no key is mapped to it (<see cref="SensorAliasPartState.Unmapped"/>) or (b) its
-/// mapped key is absent on this machine (<see cref="SensorAliasPartState.MappedAbsent"/>
-/// — a config written for one machine can run on another; a runtime data condition,
-/// deliberately NOT a config error). ANY unresolved part means NO overall value
-/// (all-or-nothing: a partial formula would fabricate a total the inputs do not
-/// support). The engine never zero-fills (#53: a fabricated 0 W is worse than
-/// silence) and returns a <see cref="FormulaPartDecision"/> per part — the two
-/// unresolved variants are distinguished exactly, so #87 can tell "no sensor mapped
-/// to part X (add an alias)" from "mapped key Y is absent (check hardware/config)".
-/// The engine decides and reports; turning decisions into warn-once + diagnose
-/// behavior is #87 (the engine never warns).
+/// <b>Unresolved handling — cpu gates, optional parts are excluded (#116):</b> a
+/// part is unresolved when (a) no key is mapped to it
+/// (<see cref="SensorAliasPartState.Unmapped"/>) or (b) its mapped key is absent on
+/// this machine (<see cref="SensorAliasPartState.MappedAbsent"/> — a config written
+/// for one machine can run on another; a runtime data condition, deliberately NOT a
+/// config error). <c>cpu_power</c> is the MANDATORY part
+/// (<see cref="SensorAliases.RequiredParts"/>): an unresolved cpu_power means NO
+/// overall value — the machine's baseline draw is missing and a total without it
+/// would be a fabrication (#53). Every other part is OPTIONAL: an unresolved
+/// optional part is EXCLUDED from the measured sum (contributes 0 W — "what isn't
+/// mapped isn't used" stays true, it just no longer blocks) and its decision
+/// carries <see cref="FormulaPartDecision.Excluded"/>. The engine never zero-fills
+/// a decision VALUE (#53: a fabricated 0 W is worse than silence — the exclusion
+/// is a SUM decision, not a value) and returns a <see cref="FormulaPartDecision"/>
+/// per part — the two unresolved variants are distinguished exactly, so #87 can
+/// tell "no sensor mapped to part X (add an alias)" from "mapped key Y is absent
+/// (check hardware/config)". The engine decides and reports; turning decisions
+/// into warn-once + diagnose behavior is #87 (the engine never warns).
 /// </para>
 /// <para>
 /// <b>Value source contract:</b> for a <see cref="SensorAliasPartState.MappedPresent"/>
@@ -121,8 +130,9 @@ public static class FormulaEngine
     /// watts); treated as read-only.
     /// </param>
     /// <returns>
-    /// The overall value (or <see langword="null"/> — unresolved or disabled) + the
-    /// per-part decisions (see <see cref="FormulaEngineResult"/>).
+    /// The overall value (or <see langword="null"/> — a REQUIRED part unresolved
+    /// (#116) or disabled) + the per-part decisions (see
+    /// <see cref="FormulaEngineResult"/>).
     /// </returns>
     /// <exception cref="ArgumentException">
     /// <paramref name="options"/>'s <c>VrmEfficiency</c> is not a finite number in
@@ -151,7 +161,7 @@ public static class FormulaEngine
 
         var decisions = new List<FormulaPartDecision>(resolutions.Count);
         var measuredWatts = 0.0;
-        var allResolved = true;
+        var requiredResolved = true;
 
         foreach (var resolution in resolutions)
         {
@@ -165,23 +175,32 @@ public static class FormulaEngine
                 // MappedPresent decision; the pattern match just reads it.)
                 measuredWatts += partWatts;
             }
-            else
+            else if (SensorAliases.RequiredParts.Contains(resolution.Part))
             {
-                allResolved = false;
+                // #116 cpu gating: an unresolved MANDATORY part (cpu_power) blocks
+                // the whole estimate — the machine's baseline draw is missing.
+                requiredResolved = false;
             }
+
+            // An unresolved OPTIONAL part needs no branch here: it is simply absent
+            // from the measured sum (contributes 0 W — excluded, #116), and
+            // ResolvePart already marked the decision Excluded.
         }
 
-        if (!allResolved)
+        if (!requiredResolved)
         {
-            // All-or-nothing: ANY unresolved part (no mapping OR mapped-but-absent)
-            // means no overall value — never zero-filled, never fabricated (#53).
-            // The decisions carry the distinction for #87's warnings.
+            // #116 cpu gating: a REQUIRED part unresolved (no mapping OR
+            // mapped-but-absent) means no overall value — never zero-filled, never
+            // fabricated (#53). The decisions carry the distinction for #87's
+            // warnings. (Optional parts never land here — they are excluded.)
             return new FormulaEngineResult(null, decisions);
         }
 
-        // Every part resolved: (cpu_power + gpu_power) / efficiency + fixed watts.
-        // The parts summed in decision order (KnownParts via the resolver —
-        // deterministic); the fixed watts are NOT VRM-converted.
+        // Required parts resolved: (resolved measured parts) / efficiency + fixed
+        // watts. Unresolved OPTIONAL parts are excluded from the measured sum
+        // (#116 — they contribute nothing). The parts summed in decision order
+        // (KnownParts via the resolver — deterministic); the fixed watts are NOT
+        // VRM-converted.
         var fixedWatts = SumFixedWatts(options.FixedWatts);
         return new FormulaEngineResult(measuredWatts / efficiency + fixedWatts, decisions);
     }
@@ -190,7 +209,10 @@ public static class FormulaEngine
     /// Turns one resolution row into a decision: a MappedPresent part reads its ONE
     /// mapped sensor's value; an unresolved part (no mapping OR mapped-but-absent)
     /// carries the variant + the configured key (when there is one) and NO value —
-    /// the engine never zero-fills (#53).
+    /// the engine never zero-fills (#53). #116: an unresolved OPTIONAL part is also
+    /// marked <see cref="FormulaPartDecision.Excluded"/> (excluded from the measured
+    /// sum); an unresolved REQUIRED part (cpu_power) is not — it blocks the whole
+    /// estimate instead.
     /// </summary>
     private static FormulaPartDecision ResolvePart(
         SensorAliasPartResolution resolution,
@@ -198,7 +220,8 @@ public static class FormulaEngine
     {
         if (resolution.State != SensorAliasPartState.MappedPresent)
         {
-            return new FormulaPartDecision(resolution.Part, resolution.State, resolution.MappedKey, null);
+            var excluded = !SensorAliases.RequiredParts.Contains(resolution.Part);
+            return new FormulaPartDecision(resolution.Part, resolution.State, resolution.MappedKey, null, excluded);
         }
 
         // MappedPresent: the resolver guaranteed the key is among the published set —
@@ -216,7 +239,7 @@ public static class FormulaEngine
                 "same sensor set (one cycle's publishable set); this is a wiring contract violation.");
         }
 
-        return new FormulaPartDecision(resolution.Part, resolution.State, resolution.MappedKey, sensor.Value);
+        return new FormulaPartDecision(resolution.Part, resolution.State, resolution.MappedKey, sensor.Value, false);
     }
 
     /// <summary>

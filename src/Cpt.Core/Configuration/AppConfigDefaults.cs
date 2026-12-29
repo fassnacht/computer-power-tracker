@@ -165,12 +165,14 @@ public static class AppConfigDefaults
           # knob is specifically the VRM's efficiency).
           #
           # The formula's input is the PUBLISHABLE set (the sensor_filters pipeline
-          # output minus duplicate-key sensors). ALL-OR-NOTHING: until EVERY part
-          # resolves (a mapping exists AND its key is present among the machine's
-          # sensors), NO overall is published — never zero-filled, never fabricated.
-          # Each unresolved part warns (the advice differs per variant: unmapped →
-          # add an alias; mapped-but-absent → check hardware/config). A non-finite
-          # result is suppressed + warned.
+          # output minus duplicate-key sensors). CPU-GATED (#116): cpu_power is the
+          # MANDATORY part — until it resolves (a mapping exists AND its key is
+          # present among the machine's sensors), NO overall is published. Every
+          # other part is OPTIONAL: an unresolved optional part is EXCLUDED from
+          # the measured sum (contributes 0 W) and never blocks — it warns once
+          # (the advice differs per variant: unmapped → add an alias to include
+          # it; mapped-but-absent → check hardware/config). Never zero-filled,
+          # never fabricated. A non-finite result is suppressed + warned.
           # Master switch: false publishes no overall at all (silently — a disabled
           # engine is a decision, not a warning condition).
           enabled: true

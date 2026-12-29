@@ -75,19 +75,23 @@ namespace Cpt.Host;
 /// the publisher drops) and evaluates the fixed formula (<see cref="FormulaEngine"/>,
 /// #86; config <c>estimation</c>: enabled switch, <c>vrm_efficiency</c>,
 /// <c>fixed_watts</c> — read once at construction, same no-hot-reload posture). The
-/// engine consumes BOTH from ONE cycle's set (its value-source contract). Every part
-/// resolved → the overall is injected as a REGULAR sensor
+/// engine consumes BOTH from ONE cycle's set (its value-source contract). #116
+/// (cpu-gated overall): <c>cpu_power</c> is the MANDATORY part — once IT resolves,
+/// the overall is injected as a REGULAR sensor
 /// (<c>calculated.system.overall</c> — the #84 calculated contract; Power type →
 /// unit W, HA device class <c>power</c>, state class <c>measurement</c>, kind
 /// <see cref="SensorKind.Calculated"/>) — the stdout table, the debug lines and the
-/// publisher/HA discovery all see it like any other sensor, no further wiring. ANY
-/// part unresolved → publish NOTHING (no overall, no zero-fill, no fabrication —
-/// #53) + warn-once per part through the #19 gate, the two advice variants
-/// distinguished (no-mapping: add an alias; mapped-but-absent: check
-/// hardware/config); a non-finite result is suppressed + warned (non-finite values
-/// must never reach the state payload). Invalid fixed-watt entries and a topic-key
-/// collision with the overall key are warned ONCE PER RUN (the same posture as the
-/// filter diagnostics). The retired sum-all estimator (#87): the old
+/// publisher/HA discovery all see it like any other sensor, no further wiring. An
+/// unresolved OPTIONAL part (e.g. <c>gpu_power</c>) never blocks: it is EXCLUDED
+/// from the measured sum (contributes 0 W) and warns once through the #19 gate.
+/// The mandatory part unresolved → publish NOTHING (no overall, no zero-fill, no
+/// fabrication — #53) + a blocking warning; every warning's advice is distinguished
+/// by state (no-mapping: add an alias; mapped-but-absent: check
+/// hardware/config) and by #116's gating (required: NOT published; optional:
+/// computed WITHOUT it); a non-finite result is suppressed + warned (non-finite
+/// values must never reach the state payload). Invalid fixed-watt entries and a
+/// topic-key collision with the overall key are warned ONCE PER RUN (the same
+/// posture as the filter diagnostics). The retired sum-all estimator (#87): the old
 /// <c>motherboard-0.estimated_total_power</c> is GONE — this sensor replaces it
 /// (breaking, no migration; the meaning changed from "sum of all power sensors" to
 /// "fixed formula over the ONE mapped sensor per part").
@@ -181,12 +185,16 @@ public sealed class SamplingWorker : BackgroundService
     private readonly Lock _estimationDiagnosticGate = new();
 
     // Ticket #87: the #19 gate for the formula engine's UNRESOLVED-PART warnings —
-    // one condition per unresolved part (part + state + the configured key): a part
-    // that resolves stops being a condition (forgotten — a later absence re-surfaces
-    // fresh); a changed condition (e.g. a different mapped key) warns on its own.
-    // The two advice variants are distinguished by the state: Unmapped → "add an
-    // alias", MappedAbsent → "check hardware/config" (ticket #87, #53 discipline).
-    private readonly RepeatWarningGate<(string Part, SensorAliasPartState State, string? MappedKey)> _unresolvedPartWarnings = new();
+    // one condition per unresolved part (part + state + the configured key + #116's
+    // required/optional flag): a part that resolves stops being a condition
+    // (forgotten — a later absence re-surfaces fresh); a changed condition (e.g. a
+    // different mapped key) warns on its own. The advice is distinguished by the
+    // state — Unmapped → "add an alias", MappedAbsent → "check hardware/config"
+    // (ticket #87, #53 discipline) — and by #116's gating: a REQUIRED part (cpu_power)
+    // unresolved blocks the overall ("NOT published"), an unresolved OPTIONAL part
+    // is excluded from the sum ("computed WITHOUT it"). The flag is deterministic
+    // per part (required/optional is fixed in code), so it never splits a condition.
+    private readonly RepeatWarningGate<(string Part, SensorAliasPartState State, string? MappedKey, bool Excluded)> _unresolvedPartWarnings = new();
 
     // Ticket #87: the #19 gate for the non-finite-result condition (obligation of
     // the #86 review): the engine can return a non-finite overall (a non-finite
@@ -368,9 +376,10 @@ public sealed class SamplingWorker : BackgroundService
     /// Runs one sampling cycle: read + merge (failures and duplicate keys warned, deduped
     /// and backed off per ticket #19), filter
     /// (ticket #6 — toggles/patterns/overrides/dedup, diagnostics logged once per run),
-    /// formula engine (tickets #86/#87 — the cycle's publishable set feeds alias resolution
-    /// + the fixed formula; the overall joins the set as a regular sensor when every part
-    /// resolved, unresolved parts warn-once, the rest of the conditions follow their
+    /// formula engine (tickets #86/#87/#116 — the cycle's publishable set feeds alias resolution
+    /// + the fixed formula; the overall joins the set as a regular sensor once the
+    /// mandatory cpu_power part resolves — unresolved optional parts are excluded
+    /// from the sum and warn-once, the rest of the conditions follow their
     /// established postures), then log the cycle table at Information
     /// and per-sensor detail at Debug. Everything downstream of the merge sees the
     /// filtered + calculated set.
@@ -491,11 +500,15 @@ public sealed class SamplingWorker : BackgroundService
             publishableSensors.Select(sensor => sensor.Key).ToList());
         var formula = FormulaEngine.Evaluate(resolutions, publishableSensors, _estimationOptions);
 
-        // Unresolved parts → the two advice variants through the #19 gate (warn-once per
+        // Unresolved parts → the advice variants through the #19 gate (warn-once per
         // part condition, re-reported with the suppressed count after the backoff; a part
         // that resolves stops being a condition and is forgotten — a later absence
-        // re-surfaces fresh). Disabled estimation yields EMPTY decisions — a decision,
-        // not a condition to warn about (#7's switch posture), so the gate sees nothing.
+        // re-surfaces fresh). #116: the consequence named in the advice follows the
+        // gating — a REQUIRED part (cpu_power) unresolved → the overall is NOT
+        // published; an OPTIONAL part unresolved → the overall is computed WITHOUT it
+        // (excluded from the sum). Disabled estimation yields EMPTY decisions — a
+        // decision, not a condition to warn about (#7's switch posture), so the gate
+        // sees nothing.
         WarnUnresolvedParts(formula.Decisions);
 
         // Invalid fixed-watt entries (the loader filters fixed watts by KEYS only — the
@@ -514,8 +527,10 @@ public sealed class SamplingWorker : BackgroundService
         // it like any other sensor, via publish.calculated).
         //
         // Failure posture (#53 discipline — no zero-fill, no fabrication):
-        //   • ANY part unresolved (OverallWatts null) → publish NOTHING (the warnings
-        //     above are the user-facing signal);
+        //   • a REQUIRED part unresolved (#116 — OverallWatts null) → publish NOTHING
+        //     (the warnings above are the user-facing signal); an unresolved OPTIONAL
+        //     part never lands here — it is excluded from the measured sum and the
+        //     overall publishes without it;
         //   • non-finite result → suppress the sensor for this cycle + warn (the #19
         //     gate; non-finite values must never reach the state payload — the serializer
         //     rejects them; obligation of the #86 review: the engine can produce +∞ via a
@@ -549,7 +564,8 @@ public sealed class SamplingWorker : BackgroundService
         }
         else
         {
-            // Unresolved (decisions carry the per-part reasons) or disabled — publish nothing.
+            // A required part unresolved (#116 — decisions carry the per-part reasons)
+            // or disabled — publish nothing. Optional parts never block (excluded).
             sensors = filteredSensors;
         }
 
@@ -750,12 +766,17 @@ public sealed class SamplingWorker : BackgroundService
 
     /// <summary>
     /// Ticket #87: the unresolved-part warnings through the #19 gate — one condition per
-    /// unresolved part (part + state + the configured key), so a part that resolves stops
-    /// being a condition (forgotten — a later absence re-surfaces fresh) and the two advice
-    /// variants stay distinct: UNMAPPED → "no sensor mapped to part X (add an alias)";
-    /// MAPPED-ABSENT → "mapped key Y is absent on this machine (check hardware/config)"
-    /// (the ticket's non-negotiable #53 distinction — the engine's
-    /// <see cref="FormulaPartDecision"/> carries exactly it). First occurrence logs
+    /// unresolved part (part + state + the configured key + #116's required/optional
+    /// flag), so a part that resolves stops being a condition (forgotten — a later
+    /// absence re-surfaces fresh). The advice has TWO independent distinctions: the
+    /// STATE carries #87's non-negotiable #53 distinction — UNMAPPED → "no sensor mapped
+    /// to part X (add an alias)" vs MAPPED-ABSENT → "mapped key Y is absent on this
+    /// machine (check hardware/config)" (the engine's <see cref="FormulaPartDecision"/>
+    /// carries exactly it) — and #116's gating carries the CONSEQUENCE: a REQUIRED part
+    /// (cpu_power) unresolved BLOCKS the overall ("until the part resolves, the overall
+    /// estimate ... is NOT published"), an unresolved OPTIONAL part is EXCLUDED from the
+    /// measured sum ("the overall estimate ... is computed WITHOUT the part — it
+    /// contributes 0 W"; add an alias to include it). First occurrence logs
     /// immediately; identical repeats are suppressed and re-reported with the count after
     /// the #19 backoff (the gate's established treatment of recurring runtime conditions).
     /// </summary>
@@ -763,22 +784,29 @@ public sealed class SamplingWorker : BackgroundService
     {
         var conditions = decisions
             .Where(decision => decision.State != SensorAliasPartState.MappedPresent)
-            .Select(decision => (decision.Part, decision.State, decision.MappedKey))
+            .Select(decision => (decision.Part, decision.State, decision.MappedKey, decision.Excluded))
             .ToList();
 
         foreach (var due in _unresolvedPartWarnings.Process(conditions))
         {
-            var (part, state, mappedKey) = due.Key;
+            var (part, state, mappedKey, excluded) = due.Key;
+            var consequence = excluded
+                ? $"the overall estimate ({OverallSensorKey}) is computed WITHOUT the part (it contributes 0 W)"
+                : $"until the part resolves, the overall estimate ({OverallSensorKey}) is NOT published";
             var advice = state switch
             {
-                SensorAliasPartState.Unmapped =>
-                    $"No sensor is mapped to formula part '{part}' (add an alias — config section 'aliases', " +
-                    $"e.g. '<sensor-key>: {part}'); until EVERY part resolves, the overall estimate " +
-                    $"({OverallSensorKey}) is NOT published.",
-                SensorAliasPartState.MappedAbsent =>
-                    $"Mapped sensor key '{mappedKey}' for formula part '{part}' is absent on this machine " +
-                    "(check the hardware — is the sensor expected? — or the config — is the alias key " +
-                    $"correct?); until EVERY part resolves, the overall estimate ({OverallSensorKey}) is NOT published.",
+                SensorAliasPartState.Unmapped => excluded
+                    ? $"No sensor is mapped to formula part '{part}' (add an alias — config section 'aliases', " +
+                      $"e.g. '<sensor-key>: {part}'); {consequence}."
+                    : $"No sensor is mapped to formula part '{part}' — the MANDATORY formula part (#116); add an " +
+                      $"alias (config section 'aliases', e.g. '<sensor-key>: {part}'); {consequence}.",
+                SensorAliasPartState.MappedAbsent => excluded
+                    ? $"Mapped sensor key '{mappedKey}' for formula part '{part}' is absent on this machine " +
+                      "(check the hardware — is the sensor expected? — or the config — is the alias key " +
+                      $"correct?); {consequence}."
+                    : $"Mapped sensor key '{mappedKey}' for formula part '{part}' — the MANDATORY formula part " +
+                      "(#116) — is absent on this machine (check the hardware — is the sensor expected? — or the " +
+                      $"config — is the alias key correct?); {consequence}.",
                 _ => state.ToString(),
             };
 
