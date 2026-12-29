@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using LibreHardwareMonitor.Hardware;
+using LibreHardwareMonitor.PawnIo;
 
 namespace Cpt.Collectors.Windows;
 
@@ -127,6 +128,23 @@ public sealed class LhmHardwareMonitor : IHardwareMonitor
         _unavailableReason = null;
     }
 
+    /// <inheritdoc />
+    public bool? Ring0DriverInstalled
+    {
+        get
+        {
+            // Off-Windows the LHM assembly cannot load (class remarks) — the driver-health
+            // signal is not applicable there, and the collector must not warn on a
+            // non-Windows host (null = unknown/not-applicable → no warning).
+            if (!OperatingSystem.IsWindows())
+            {
+                return null;
+            }
+
+            return Ring0DriverInstalledWindows();
+        }
+    }
+
     // ---- Windows-only paths below: the ONLY members that reference LHM types.
     // They are called exclusively after the OperatingSystem.IsWindows() gate, so a
     // non-Windows process never JIT-compiles them (and never resolves the LHM types).
@@ -167,6 +185,24 @@ public sealed class LhmHardwareMonitor : IHardwareMonitor
             // vendor APIs may refuse to load. Report the reason; never throw.
             Fail($"{ex.GetType().Name}: {ex.Message}");
             return false;
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool? Ring0DriverInstalledWindows()
+    {
+        try
+        {
+            // LHM's registry-based install check (the PawnIO uninstall entry's
+            // DisplayVersion; cached in PawnIo's static constructor — verified against
+            // the bundled 0.9.6 package). The registry read can throw (and a throwing
+            // static constructor poisons the type for the whole process), so the seam
+            // contract's never-throws rule degrades every failure to unknown (null).
+            return PawnIo.IsInstalled;
+        }
+        catch (Exception)
+        {
+            return null;
         }
     }
 

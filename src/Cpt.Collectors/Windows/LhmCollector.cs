@@ -51,6 +51,10 @@ namespace Cpt.Collectors.Windows;
 /// glitches (power draw cannot be negative — ticket #45; the pre-cut temperature
 /// exception is gone with the non-power sensors). The <c>collector.components.*</c>
 /// toggles are respected per group (config is read once at startup — no hot reload).
+/// Driver health (ticket #53): when the PawnIO ring0 driver — LibreHardwareMonitor's
+/// ring0 dependency for CPU-side sensors — is definitively absent while cpu hardware is
+/// collected, one Warning line (once per process) explains the fabricated-0 W consequence
+/// and the install remedy; warn-only, sensors are never suppressed.
 /// </para>
 /// <para>
 /// <b>Thread safety:</b> <see cref="ReadAsync"/> assumes sequential callers — the host's
@@ -78,6 +82,7 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
     ];
 
     private readonly DebugOnceLogger _debugOnce;
+    private readonly WarningOnceLogger _warningOnce;
     private readonly CollectorOptions _options;
     private readonly IHardwareMonitor _monitor;
     private bool _disposed;
@@ -92,6 +97,7 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
         ArgumentNullException.ThrowIfNull(monitor);
 
         _debugOnce = new DebugOnceLogger(logger);
+        _warningOnce = new WarningOnceLogger(logger);
         _options = options;
         _monitor = monitor;
     }
@@ -136,6 +142,10 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
                 "LHM: the hardware monitor reported no supported hardware — no sensors collected.");
             return Task.FromResult<IReadOnlyList<HardwareSensor>>([]);
         }
+
+        // Ticket #53: check the PawnIO driver health BEFORE the fabricated-0 W CPU
+        // readings flow downstream (warn-only — the sensors are published either way).
+        WarnIfRing0DriverAbsent(hardware);
 
         // Stable instance order: sorted by the hardware's stable identifier (topology),
         // never by enumeration side effects (SensorKeys scheme).
@@ -372,6 +382,33 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
                 "LHM: no {Group} sensors contributed this cycle — the hardware is absent or reports nothing collectible (common on a VM).",
                 group.ToKey());
         }
+    }
+
+    /// <summary>
+    /// Ticket #53 (F1): LibreHardwareMonitor ≥ 0.9.5 reads CPU-side sensors (AMD Zen
+    /// MSR/SMN, Intel MSR) through the PawnIO ring0 kernel driver — when the driver is
+    /// definitively absent, LHM zero-fills those reads and CPT would publish fabricated
+    /// 0 W CPU power as real measurements (the estimation counts them too). Warn once
+    /// per process — at Warning level, the operator must see it without debug logging —
+    /// when detection says ABSENT and the cpu group is enabled with CPU hardware present:
+    /// gpu power rides the user-mode ADL/NVAPI paths and is unaffected by PawnIO's absence,
+    /// so the warning is scoped to the group whose readings the missing driver fabricates.
+    /// WARN-ONLY: sensors are never suppressed here — an installed-but-blocked driver must
+    /// not silently drop sensors (plausibility guarding is F2a/upstream territory), and
+    /// detection uncertainty (<c>null</c> = unknown/not-applicable) never warns.
+    /// </summary>
+    private void WarnIfRing0DriverAbsent(IReadOnlyList<MonitorHardware> hardware)
+    {
+        if (_monitor.Ring0DriverInstalled != false
+            || !ComponentToggles.IsEnabled(_options, ComponentGroup.Cpu)
+            || !hardware.Any(node => node.Kind == MonitorHardwareKind.Cpu))
+        {
+            return;
+        }
+
+        _warningOnce.Log(
+            "lhm:pawnio-absent",
+            "LHM: the PawnIO ring0 driver is not installed — CPU power readings will be 0 W or unavailable (LibreHardwareMonitor reads CPU-side sensors through it). Install PawnIO (https://pawnio.eu) or run the LibreHardwareMonitor GUI once to be prompted; GPU power is unaffected.");
     }
 
     private bool AnyRelevantGroupEnabled() =>

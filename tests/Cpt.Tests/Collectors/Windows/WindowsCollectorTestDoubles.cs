@@ -28,18 +28,28 @@ internal sealed class FakeHardwareMonitor : IHardwareMonitor
     /// <param name="openSucceeds">Whether <see cref="Open"/> succeeds (false = the VM/non-admin case).</param>
     /// <param name="unavailableReason">Reason reported when the open fails.</param>
     /// <param name="hardware">The snapshot <see cref="Read"/> returns while open.</param>
+    /// <param name="ring0DriverInstalled">The injected PawnIO driver-health signal (ticket #53); default <c>null</c> = unknown/not-applicable, so tests that do not care are unaffected.</param>
     public FakeHardwareMonitor(
         bool openSucceeds = true,
         string? unavailableReason = null,
-        IReadOnlyList<MonitorHardware>? hardware = null)
+        IReadOnlyList<MonitorHardware>? hardware = null,
+        bool? ring0DriverInstalled = null)
     {
         _openSucceeds = openSucceeds;
         _unavailableReason = unavailableReason;
         Hardware = hardware ?? [];
+        Ring0DriverInstalled = ring0DriverInstalled;
     }
 
     /// <summary>The snapshot <see cref="Read"/> returns while open — tests swap it between cycles.</summary>
     public IReadOnlyList<MonitorHardware> Hardware { get; set; }
+
+    /// <summary>
+    /// The injected PawnIO driver-health signal (ticket #53): <c>false</c> = definitively
+    /// absent (the collector warns once per process), <c>true</c> = installed, <c>null</c> =
+    /// unknown/not-applicable (no warning). Tests flip it between cycles.
+    /// </summary>
+    public bool? Ring0DriverInstalled { get; set; }
 
     /// <summary>Number of <see cref="Open"/> calls (the collector may call it every cycle; the outcome is stable).</summary>
     public int OpenCalls { get; private set; }

@@ -57,6 +57,21 @@ public interface IHardwareMonitor
     /// returns empty and <see cref="Open"/> may be attempted again. Never throws.
     /// </summary>
     void Close();
+
+    /// <summary>
+    /// Whether the PawnIO ring0 driver is installed (ticket #53): LibreHardwareMonitor
+    /// ≥ 0.9.5 reads CPU-side sensors (AMD Zen MSR/SMN, Intel MSR — power and more)
+    /// through this kernel driver, and zero-fills the reads when it is absent — CPU
+    /// power would then be published as a fabricated 0. <c>true</c> = installed,
+    /// <c>false</c> = definitively absent, <c>null</c> = unknown or not applicable
+    /// (off-Windows, or the detection failed) — consumers must treat only
+    /// <c>false</c> as actionable and never warn on <c>null</c>. The signal is only
+    /// as good as the underlying check (LHM reads the PawnIO uninstall registry
+    /// entry): "installed" does not guarantee the driver loads (Secure Boot/HVCI can
+    /// block it) — and that case must never cause sensor suppression. Follows the
+    /// interface contract: never throws; a failing detection degrades to <c>null</c>.
+    /// </summary>
+    bool? Ring0DriverInstalled { get; }
 }
 
 /// <summary>
