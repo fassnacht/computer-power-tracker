@@ -4,7 +4,8 @@ namespace Cpt.Tests;
 
 /// <summary>
 /// Command-line parsing (ticket #1 scope: --config plus -h/--help;
-/// ticket #2 adds --list-sensors; ticket #46 adds --diagnose).
+/// ticket #2 adds --list-sensors; ticket #46 adds --diagnose;
+/// ticket #98 adds --version).
 /// </summary>
 public class CliParserTests
 {
@@ -266,6 +267,101 @@ public class CliParserTests
     {
         Assert.Contains("--diagnose", CliParser.UsageText);
         Assert.Contains("Exit code", CliParser.UsageText);
-        Assert.Contains("--help wins over --diagnose", CliParser.UsageText);
+        // Ticket #98: the precedence chain now starts at --version.
+        Assert.Contains("--help wins over --version", CliParser.UsageText);
+    }
+
+    [Fact]
+    public void Parse_VersionFlag_IsRecognized()
+    {
+        var result = CliParser.Parse([CliParser.VersionOption]);
+
+        Assert.True(result.Success);
+        Assert.True(result.VersionRequested);
+        Assert.False(result.HelpRequested);
+        Assert.False(result.DiagnoseRequested);
+        Assert.False(result.ListSensorsRequested);
+        Assert.Null(result.ConfigPath);
+        Assert.Empty(result.Warnings);
+    }
+
+    [Fact]
+    public void Parse_VersionWithConfig_BothAreParsed()
+    {
+        var result = CliParser.Parse([CliParser.VersionOption, "--config", "/x.yaml"]);
+
+        Assert.True(result.Success);
+        Assert.True(result.VersionRequested);
+        Assert.Equal("/x.yaml", result.ConfigPath);
+    }
+
+    [Fact]
+    public void Parse_VersionWithHelp_BothFlagsAreParsedIndependently()
+    {
+        // The parser reports both flags; which one takes precedence (--help wins) is a
+        // Program.cs decision and not covered by these parser tests.
+        var result = CliParser.Parse(["--help", CliParser.VersionOption]);
+
+        Assert.True(result.Success);
+        Assert.True(result.HelpRequested);
+        Assert.True(result.VersionRequested);
+    }
+
+    public static IEnumerable<object[]> VersionWithBrokenConfigCases()
+    {
+        // Ticket #98: --version is checked right after --help — it wins over a broken
+        // --config too (the #17 help discipline, applied to the cheapest one-shot), in
+        // both argument orders.
+        yield return new object[] { new[] { "--version", "--config" } };
+        yield return new object[] { new[] { "--config", "--version" } };
+        yield return new object[] { new[] { "--version", "--config", "" } };
+        yield return new object[] { new[] { "--config", "", "--version" } };
+        yield return new object[] { new[] { "--version", "--config", "--other" } };
+    }
+
+    [Theory]
+    [MemberData(nameof(VersionWithBrokenConfigCases))]
+    public void Parse_VersionWithBrokenConfig_VersionWins(string[] args)
+    {
+        var result = CliParser.Parse(args);
+
+        Assert.True(result.Success);
+        Assert.Null(result.Error);
+        Assert.True(result.VersionRequested);
+    }
+
+    [Fact]
+    public void Parse_BrokenConfigWithoutVersion_StillFails()
+    {
+        // The flip side of ticket #98: --version wins only when the flag is actually
+        // present — a broken --config next to --diagnose stays a fatal parse error.
+        var result = CliParser.Parse([CliParser.DiagnoseOption, "--config"]);
+
+        Assert.False(result.Success);
+        Assert.NotNull(result.Error);
+        Assert.Contains("--config", result.Error);
+        Assert.False(result.VersionRequested);
+    }
+
+    [Theory]
+    [InlineData("-v")]
+    [InlineData("--vers")]
+    [InlineData("--version=true")]
+    public void Parse_NearMissOfVersion_WarnsButDoesNotEnable(string unknown)
+    {
+        // Ticket #98: minimal surface — NO -v alias, no inline-value form; near-misses
+        // stay unrecognized options (warned, ignored).
+        var result = CliParser.Parse([unknown]);
+
+        Assert.True(result.Success);
+        Assert.False(result.VersionRequested);
+        Assert.Contains(result.Warnings, warning => warning.Contains(unknown));
+    }
+
+    [Fact]
+    public void UsageText_MentionsVersion()
+    {
+        Assert.Contains("--version", CliParser.UsageText);
+        Assert.Contains("Exit code: 0", CliParser.UsageText);
     }
 }

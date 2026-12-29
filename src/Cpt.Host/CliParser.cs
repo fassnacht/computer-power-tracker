@@ -9,6 +9,9 @@ public sealed record CliParseResult
     /// <summary>True when <c>-h</c>/<c>--help</c> was requested.</summary>
     public bool HelpRequested { get; init; }
 
+    /// <summary>True when <c>--version</c> was requested (print the application version and exit — ticket #98).</summary>
+    public bool VersionRequested { get; init; }
+
     /// <summary>True when <c>--list-sensors</c> was requested (dump sensors and exit).</summary>
     public bool ListSensorsRequested { get; init; }
 
@@ -28,9 +31,11 @@ public sealed record CliParseResult
 /// <summary>
 /// Minimal command-line parsing for the host. Ticket #1 added <c>--config</c>
 /// (plus <c>-h</c>/<c>--help</c>); ticket #2 added <c>--list-sensors</c>; ticket #46 added
-/// <c>--diagnose</c>. Further options land with their own tickets. Ticket #17: <c>--help</c>
-/// has the top precedence — it wins over <c>--diagnose</c>, <c>--list-sensors</c> and over
-/// any parse error (including a broken <c>--config</c>).
+/// <c>--diagnose</c>; ticket #98 added <c>--version</c>. Further options land with their own
+/// tickets. Ticket #17: <c>--help</c> has the top precedence — it wins over <c>--version</c>,
+/// <c>--diagnose</c>, <c>--list-sensors</c> and over any parse error (including a broken
+/// <c>--config</c>). Ticket #98: <c>--version</c> wins over <c>--diagnose</c>,
+/// <c>--list-sensors</c> and over a parse error too (the config-free one-shot discipline).
 /// </summary>
 public static class CliParser
 {
@@ -42,6 +47,9 @@ public static class CliParser
 
     /// <summary>The option that prints the one-shot power-source capability report and exits (ticket #46).</summary>
     public const string DiagnoseOption = "--diagnose";
+
+    /// <summary>The option that prints the application version and exits (ticket #98). No <c>-v</c> alias — minimal surface.</summary>
+    public const string VersionOption = "--version";
 
     private const string HelpOptionShort = "-h";
     private const string HelpOptionLong = "--help";
@@ -73,10 +81,17 @@ public static class CliParser
                             source is found, 1 when none is (the report is always written to
                             stdout — the code is a script-friendly signal, not a failure of
                             the diagnosis).
+          --version         Print the application version ('computer-power-tracker <version>')
+                            and exit. The version is the host assembly's informational version
+                            — the SAME string the Home Assistant discovery payload reports
+                            (local/CI builds carry a '+<source-revision>' suffix). Like --help
+                            and --diagnose it reads no configuration, contacts no broker and
+                            starts no sampling loop, so it also works with a missing or broken
+                            config. Exit code: 0.
           -h, --help        Show this help and exit.
 
-        When several one-shot modes are combined, --help wins over --diagnose, which wins
-        over --list-sensors.
+        When several one-shot modes are combined, --help wins over --version, which wins
+        over --diagnose, which wins over --list-sensors.
         """;
 
     public static CliParseResult Parse(string[] args)
@@ -87,6 +102,7 @@ public static class CliParser
         var helpRequested = false;
         var listSensorsRequested = false;
         var diagnoseRequested = false;
+        var versionRequested = false;
         string? error = null;
         var warnings = new List<string>();
 
@@ -105,6 +121,10 @@ public static class CliParser
             else if (arg == DiagnoseOption)
             {
                 diagnoseRequested = true;
+            }
+            else if (arg == VersionOption)
+            {
+                versionRequested = true;
             }
             else if (arg == ConfigOption)
             {
@@ -150,6 +170,24 @@ public static class CliParser
             {
                 ConfigPath = configPath,
                 HelpRequested = true,
+                VersionRequested = versionRequested,
+                ListSensorsRequested = listSensorsRequested,
+                DiagnoseRequested = diagnoseRequested,
+                Warnings = warnings,
+            };
+        }
+
+        // Ticket #98: --version is the cheapest one-shot (print a string, exit 0) — it wins
+        // over --diagnose, --list-sensors and over a --config parse error too, mirroring the
+        // --help discipline above: asking the binary "which build is this?" must never be
+        // swallowed by a broken argument. Program.cs prints the version line and exits 0
+        // whenever VersionRequested is set.
+        if (versionRequested)
+        {
+            return new CliParseResult
+            {
+                ConfigPath = configPath,
+                VersionRequested = true,
                 ListSensorsRequested = listSensorsRequested,
                 DiagnoseRequested = diagnoseRequested,
                 Warnings = warnings,
@@ -160,6 +198,7 @@ public static class CliParser
         {
             ConfigPath = configPath,
             HelpRequested = helpRequested,
+            VersionRequested = versionRequested,
             ListSensorsRequested = listSensorsRequested,
             DiagnoseRequested = diagnoseRequested,
             Warnings = warnings,

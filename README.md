@@ -80,8 +80,8 @@ Sources checked:
   CPU-side sensors additionally need the PawnIO ring0 driver — see
   [Windows requirements](#windows-cpu-power-sensors-need-the-pawnio-driver).
 
-When several one-shot modes are combined, `--help` wins over `--diagnose`, which wins over
-`--list-sensors`.
+When several one-shot modes are combined, `--help` wins over `--version`, which wins over
+`--diagnose`, which wins over `--list-sensors`.
 
 ## Known limitations
 
@@ -216,9 +216,10 @@ Every second the log shows one cycle: the ALIASED fake sensors (`cpu-0.package_p
 | `--config <path>` | Load the configuration from `<path>` instead of the default location (precedence: `--config` > `CPT_CONFIG_PATH` > default). |
 | `--list-sensors` | Print all currently discovered sensors as a table (key, component group, type, kind, value, unit, name) and exit. Works with `collector.fake_hardware`; a failing collector is warned about and skipped, duplicate keys across collectors are flagged. It bypasses the sampling loop — and with it filtering, the formula wire-up and the publish gate — so it is the quickest "is my hardware visible at all?" check (every discovered sensor is listed, publish defaults or not; the KIND column names each sensor's origin). Below the table, the alias-resolution section (see `aliases:` in `config.example.yaml`) shows which sensor feeds which formula part, which mapped keys are absent on this machine and which sensors exist but are not mapped — display only, no warnings. |
 | `--diagnose` | One-shot power-source capability report — see [Diagnose](#diagnose-what-can-this-machine-monitor) above. |
+| `--version` | Print `computer-power-tracker <version>` and exit. The version is the host assembly's informational version — the same string the Home Assistant discovery payload reports (local/CI builds carry a `+<source-revision>` suffix). Config-free like `--help` and `--diagnose`: no config load, no broker contact, no sampling loop — works with a missing or broken config. Exit code: 0. |
 | `-h`, `--help` | Show usage and exit. |
 
-When several one-shot modes are combined, `--help` wins over `--diagnose`, which wins over `--list-sensors`. Unrecognized arguments are ignored with a warning.
+When several one-shot modes are combined, `--help` wins over `--version`, which wins over `--diagnose`, which wins over `--list-sensors`. Unrecognized arguments are ignored with a warning.
 
 ## Install
 
