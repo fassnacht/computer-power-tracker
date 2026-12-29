@@ -15,6 +15,13 @@ public sealed class AppOptions
     /// <summary>Total power estimation settings (loss model).</summary>
     public EstimationOptions Estimation { get; set; } = new();
 
+    /// <summary>
+    /// Sensor aliases (YAML section <c>aliases</c>, ticket #83): maps existing hardware
+    /// sensors — by exact sensor key — to fixed formula parts, strictly 1:1 (see
+    /// <see cref="SensorAliases"/>). Empty = no aliases configured.
+    /// </summary>
+    public Dictionary<string, string> Aliases { get; set; } = new(StringComparer.Ordinal);
+
     /// <summary>Logging settings.</summary>
     public LoggingOptions Logging { get; set; } = new();
 
@@ -30,6 +37,7 @@ public sealed class AppOptions
         Mqtt = source.Mqtt;
         Collector = source.Collector;
         Estimation = source.Estimation;
+        Aliases = source.Aliases;
         Logging = source.Logging;
     }
 }

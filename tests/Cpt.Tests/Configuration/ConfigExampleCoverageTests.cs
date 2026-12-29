@@ -45,6 +45,13 @@ public class ConfigExampleCoverageTests
     /// would therefore fail the unknown-key direction on a LEGITIMATE edit — extend
     /// this method first.
     /// </para>
+    /// <para>
+    /// The same applies to the top-level <c>aliases</c> section (ticket #83): its keys
+    /// are sensor keys (free-form data, not fixed config option names), so the set
+    /// models only the section itself. Uncommenting the alias example in
+    /// config.example.yaml would add <c>aliases.&lt;sensor-key&gt;</c> paths the set does
+    /// not model — extend this method first (or keep the example commented).
+    /// </para>
     /// </summary>
     private static HashSet<string> BuildKnownPaths()
     {
@@ -212,6 +219,9 @@ public class ConfigExampleCoverageTests
             Assert.True(parsed.Estimation.FixedWatts.ContainsKey(component), $"fixed_watts.{component} missing from the example.");
             Assert.Equal(watts, parsed.Estimation.FixedWatts[component]);
         }
+
+        // aliases (ticket #83) — the example/template carry no aliases; empty is the default.
+        Assert.Empty(parsed.Aliases);
 
         // logging.
         Assert.Equal(defaults.Logging.Level, parsed.Logging.Level);

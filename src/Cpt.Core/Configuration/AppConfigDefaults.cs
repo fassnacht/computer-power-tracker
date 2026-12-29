@@ -175,6 +175,18 @@ public static class AppConfigDefaults
             fans: 4
             usb_peripherals: 2
 
+        # Sensor aliases: map existing hardware sensors — by exact sensor key — to fixed
+        # formula parts (cpu_power, gpu_power), strictly 1:1 — no summing: one key maps to
+        # at most one part, and one part is fed by at most one key. The formula itself is
+        # fixed in code; an alias only picks WHICH sensor feeds each part. A key this
+        # machine does not have is not a config error (runtime condition). Empty = no
+        # aliases configured.
+        # Example:
+        # aliases:
+        #   cpu-0.package_power0: cpu_power
+        #   gpu-0.gpu_package_power0: gpu_power
+        aliases: {}
+
         logging:
           # serilog levels (case-insensitive): verbose | debug | information | warning | error | fatal
           level: information

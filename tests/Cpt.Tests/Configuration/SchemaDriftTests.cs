@@ -40,6 +40,16 @@ public class SchemaDriftTests
     }
 
     [Fact]
+    public void AliasesSection_IsFreeForm_HasNoFixedSubKeys()
+    {
+        // Ticket #83: `aliases` is a free-form map (sensor keys → formula parts), not a
+        // POCO-backed section — so it has no fixed known sub-keys and no case in
+        // SectionKeys_MatchPocoPropertyNames. Its keys are validated by the alias rules
+        // (1:1, allowed parts), not by the known-key tables.
+        Assert.Empty(AppConfigLoader.KnownSectionKeys["aliases"]);
+    }
+
+    [Fact]
     public void SensorFilterKeys_MatchPocoPropertyNames()
     {
         Assert.Equal(
