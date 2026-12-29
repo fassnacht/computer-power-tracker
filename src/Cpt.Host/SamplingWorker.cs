@@ -626,9 +626,10 @@ public sealed class SamplingWorker : BackgroundService
             // ALL filtered out (e.g. an aggressive exclude glob, a disabled
             // component group) publishes nothing, and the log must explain why.
             // The messages describe the FILTERED set; the overall sensor (ticket
-            // #87) is appended only when every formula part resolved — which an
-            // EMPTY publishable set can never deliver — so an empty filtered set
-            // means no overall either (the unresolved-part warnings explain it).
+            // #87) is appended only once the mandatory cpu_power part resolved
+            // (#116) — which an EMPTY publishable set can never deliver — so an
+            // empty filtered set means no overall either (the unresolved-part
+            // warnings explain it).
             if (outcome.Sensors.Count > 0)
             {
                 _logger.LogInformation(
