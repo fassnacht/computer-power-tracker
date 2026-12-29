@@ -57,6 +57,16 @@ namespace Cpt.Collectors.Windows;
 /// and the install remedy; warn-only, sensors are never suppressed.
 /// </para>
 /// <para>
+/// <b>WMI fallback (ticket #36):</b> when the monitor cannot open AT ALL (the
+/// <c>lhm:unavailable</c> case — VMs, locked-down systems, Secure Boot restrictions),
+/// the collector would hand the operator nothing; the fallback asks WMI for the basic
+/// identity (CPU model, OS name — seam: <see cref="IWmiSystemInfo"/>) and logs it once
+/// per process at Information level, visible at the default log level. Identity only —
+/// no sensors are published (WMI has no power source; the product is power-only), the
+/// trigger is the <c>Open()</c> failure ONLY (the "opens fine, reads 0" PawnIO case is
+/// #53's driver-health warning, not this), and a WMI failure degrades silently.
+/// </para>
+/// <para>
 /// <b>Thread safety:</b> <see cref="ReadAsync"/> assumes sequential callers — the host's
 /// single sampling loop drives all collectors. LHM's <c>Update()</c>/reads run
 /// synchronously on that thread (bounded hardware I/O, the same cadence the LHM GUI
@@ -83,23 +93,30 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
 
     private readonly DebugOnceLogger _debugOnce;
     private readonly WarningOnceLogger _warningOnce;
+    private readonly ILogger<LhmCollector> _logger;
     private readonly CollectorOptions _options;
     private readonly IHardwareMonitor _monitor;
+    private readonly IWmiSystemInfo _wmiSystemInfo;
+    private bool _wmiFallbackAttempted;
     private bool _disposed;
 
     /// <param name="logger">Collector diagnostics (debug-once policy; see class remarks).</param>
     /// <param name="options">Config snapshot; the per-group component toggles are consulted.</param>
     /// <param name="monitor">Hardware monitor seam (tests inject a fake; production is the Windows-gated <see cref="LhmHardwareMonitor"/>).</param>
-    public LhmCollector(ILogger<LhmCollector> logger, CollectorOptions options, IHardwareMonitor monitor)
+    /// <param name="wmiSystemInfo">WMI basic-system-info seam for the ticket #36 fallback (tests inject a fake; production is the OS-gated <see cref="WmiSystemInfo"/>).</param>
+    public LhmCollector(ILogger<LhmCollector> logger, CollectorOptions options, IHardwareMonitor monitor, IWmiSystemInfo wmiSystemInfo)
     {
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(monitor);
+        ArgumentNullException.ThrowIfNull(wmiSystemInfo);
 
         _debugOnce = new DebugOnceLogger(logger);
         _warningOnce = new WarningOnceLogger(logger);
+        _logger = logger;
         _options = options;
         _monitor = monitor;
+        _wmiSystemInfo = wmiSystemInfo;
     }
 
     /// <inheritdoc />
@@ -131,6 +148,9 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
                 "lhm:unavailable",
                 "LHM: hardware monitor unavailable — {Reason}. No Windows hardware sensors will be collected.",
                 _monitor.UnavailableReason ?? "unknown reason");
+
+            // Ticket #36: the WMI fallback — basic system info instead of nothing.
+            LogWmiFallbackSystemInfoOnce();
             return Task.FromResult<IReadOnlyList<HardwareSensor>>([]);
         }
 
@@ -409,6 +429,64 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
         _warningOnce.Log(
             "lhm:pawnio-absent",
             "LHM: the PawnIO ring0 driver is not installed — CPU power readings will be 0 W or unavailable (LibreHardwareMonitor reads CPU-side sensors through it). Install PawnIO (https://pawnio.eu) or run the LibreHardwareMonitor GUI once to be prompted; GPU power is unaffected.");
+    }
+
+    /// <summary>
+    /// Ticket #36: the WMI fallback for basic system info. When the LHM monitor cannot
+    /// open at all (the <c>lhm:unavailable</c> case — VMs, locked-down systems, Secure
+    /// Boot restrictions), the collector would otherwise hand the operator nothing; this
+    /// asks WMI for the basic identity (CPU model, OS name — seam: <see cref="IWmiSystemInfo"/>)
+    /// and logs it ONCE per process at Information level — visible at the default log
+    /// level, where the Debug <c>lhm:unavailable</c> line is not.
+    /// <para>
+    /// Scope boundaries (ticket #36 + the #53 scope note): identity ONLY — the fallback
+    /// publishes NO sensors. WMI has no CPU power source and the product is power-only
+    /// (#45), so there is no honest telemetry to fall back to; identity is not a sensor
+    /// value either. Publishing nothing keeps the key space free of collisions with the
+    /// LHM collector and leaves the estimate untouched. The trigger is the <c>Open()</c>
+    /// failure ONLY — the "opens fine, reads 0" failure mode (absent PawnIO driver, #53)
+    /// is the driver-health warning's territory, not this.
+    /// </para>
+    /// <para>
+    /// Degradation: the seam never throws; a WMI failure (or a non-Windows host) degrades
+    /// to <c>null</c> — then this logs NOTHING extra (the Debug <c>lhm:unavailable</c>
+    /// line remains the only report), and a partially reported identity logs only the
+    /// reported parts (never a fabricated value). The query runs at most once per
+    /// process, outcome included: the identity is static and a WMI failure is persistent
+    /// (the same no-retry rationale as the monitor's failed open).
+    /// </para>
+    /// </summary>
+    private void LogWmiFallbackSystemInfoOnce()
+    {
+        if (_wmiFallbackAttempted)
+        {
+            return;
+        }
+
+        _wmiFallbackAttempted = true;
+
+        var snapshot = _wmiSystemInfo.Read(); // never throws; null = WMI unavailable
+        if (snapshot is not { } info
+            || (string.IsNullOrWhiteSpace(info.CpuModel) && string.IsNullOrWhiteSpace(info.OsName)))
+        {
+            return; // degrade silently — nothing honest to report
+        }
+
+        var parts = new List<string>(2);
+        if (!string.IsNullOrWhiteSpace(info.CpuModel))
+        {
+            parts.Add($"CPU '{info.CpuModel.Trim()}'");
+        }
+
+        if (!string.IsNullOrWhiteSpace(info.OsName))
+        {
+            parts.Add($"operating system '{info.OsName.Trim()}'");
+        }
+
+        _logger.LogInformation(
+            "LHM: hardware monitor unavailable — {Reason}. Basic system info via the WMI fallback: {SystemInfo}. No Windows hardware sensors will be collected.",
+            _monitor.UnavailableReason ?? "unknown reason",
+            string.Join(", ", parts));
     }
 
     private bool AnyRelevantGroupEnabled() =>

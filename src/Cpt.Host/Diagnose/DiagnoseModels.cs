@@ -115,8 +115,8 @@ public sealed record BatteryStatus(BatteryProbeOutcome Outcome, string? Detail);
 /// <see cref="OperatingSystem.IsWindows"/> gate.
 /// <para>
 /// Scope note: the probe answers "is a battery present?" as INFORMATION — the product does
-/// not collect battery sensors. A WMI-based fallback for basic system info when the LHM
-/// driver cannot load is future work (ticket #36).
+/// not collect battery sensors. The WMI-based fallback for when the LHM driver cannot load
+/// (ticket #36) provides basic system info — CPU model and OS name — not battery data.
 /// </para>
 /// </summary>
 public interface IBatteryStatusProbe

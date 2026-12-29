@@ -96,6 +96,14 @@ public static class ServiceCollectionExtensions
             // only opening/reading the monitor touches real hardware.
             services.TryAddSingleton(collectorOptions);
             services.TryAddSingleton<IHardwareMonitor>(_ => new LhmHardwareMonitor());
+
+            // Ticket #36: the WMI fallback seam for basic system info — consulted only when
+            // the LHM monitor above cannot open (the lhm:unavailable case). Like the LHM
+            // monitor, the production implementation's constructor is WMI-free (all
+            // System.Management access sits behind its OperatingSystem.IsWindows gate +
+            // [MethodImpl(NoInlining)] methods), so resolving it is safe on every OS too.
+            services.TryAddSingleton<IWmiSystemInfo>(_ => new WmiSystemInfo());
+
             services.TryAddEnumerable(ServiceDescriptor.Singleton<ISensorCollector, LhmCollector>());
 
             // Known overlap (accepted, review m2 precedent from the Linux block): with

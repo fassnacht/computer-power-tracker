@@ -13,22 +13,30 @@ namespace Cpt.Tests.Collectors.Windows;
 /// stable-instance-index rules (read success must not shift keys), the graceful
 /// degradation policy (unavailable monitor, missing/non-finite/negative values, failed
 /// hardware refreshes — each logged once at Debug), the component toggles, the debug-once
-/// logging policy and the PawnIO driver-health warning (ticket #53 — once per process at
-/// Warning level, warn-only). No real hardware is touched on any OS.
+/// logging policy, the PawnIO driver-health warning (ticket #53 — once per process at
+/// Warning level, warn-only) and the WMI basic-system-info fallback (ticket #36 — once
+/// per process at Information level when the monitor cannot open, never a sensor).
+/// No real hardware (and no real WMI) is touched on any OS.
 /// </summary>
 public class LhmCollectorTests
 {
     private static (LhmCollector Collector, CapturingLogger<LhmCollector> Logger) Create(
         IHardwareMonitor monitor,
-        CollectorOptions? options = null)
+        CollectorOptions? options = null,
+        IWmiSystemInfo? wmiSystemInfo = null)
     {
         var logger = new CapturingLogger<LhmCollector>();
-        var collector = new LhmCollector(logger, options ?? new CollectorOptions(), monitor);
+        // Default fake: WMI unavailable (null snapshot) — tests that do not exercise the
+        // ticket #36 fallback keep the pre-fallback behavior (no extra log line).
+        var collector = new LhmCollector(logger, options ?? new CollectorOptions(), monitor, wmiSystemInfo ?? new FakeWmiSystemInfo());
         return (collector, logger);
     }
 
     private static IReadOnlyList<(LogLevel Level, string Message)> DebugEntries(CapturingLogger<LhmCollector> logger) =>
         logger.Entries.Where(entry => entry.Level == LogLevel.Debug).ToList();
+
+    private static IReadOnlyList<(LogLevel Level, string Message)> InfoEntries(CapturingLogger<LhmCollector> logger) =>
+        logger.Entries.Where(entry => entry.Level == LogLevel.Information).ToList();
 
     private static IReadOnlyList<(LogLevel Level, string Message)> WarnEntries(CapturingLogger<LhmCollector> logger) =>
         logger.Entries.Where(entry => entry.Level == LogLevel.Warning).ToList();
@@ -516,6 +524,120 @@ public class LhmCollectorTests
         await collector.ReadAsync(); // absent again → still silent (dedup by condition key)
 
         Assert.Single(WarnEntries(logger));
+    }
+
+    // ---- WMI fallback for basic system info (ticket #36) — via the fake seam, no WMI call.
+
+    [Fact]
+    public async Task ReadAsync_MonitorUnavailable_LogsWmiFallbackSystemInfoOnce()
+    {
+        // The ticket's core scenario: the LHM driver stack cannot load (VM/locked-down),
+        // so the collector would hand the operator nothing — the fallback answers with
+        // the basic identity from WMI instead. One Information line per process (two
+        // cycles) carrying the monitor's reason + CPU model + OS name, and NO sensors:
+        // the fallback never enters the key space, so it cannot collide with the LHM
+        // collector's keys (acceptance criterion).
+        var monitor = new FakeHardwareMonitor(openSucceeds: false, unavailableReason: "AccessException: driver load denied");
+        var wmi = new FakeWmiSystemInfo(new WmiSystemInfoSnapshot("AMD Ryzen 7 5800X", "Microsoft Windows 11 Pro"));
+        var (collector, logger) = Create(monitor, wmiSystemInfo: wmi);
+
+        Assert.Empty(await collector.ReadAsync());
+        Assert.Empty(await collector.ReadAsync());
+
+        var info = Assert.Single(InfoEntries(logger)); // once per process — visible at the default log level
+        Assert.Contains("driver load denied", info.Message, StringComparison.Ordinal);
+        Assert.Contains("AMD Ryzen 7 5800X", info.Message, StringComparison.Ordinal);
+        Assert.Contains("Microsoft Windows 11 Pro", info.Message, StringComparison.Ordinal);
+        Assert.Equal(1, wmi.ReadCalls); // queried once — identity is static, a WMI failure is persistent
+    }
+
+    [Fact]
+    public async Task ReadAsync_MonitorUnavailable_WmiUnavailable_DegradesSilently()
+    {
+        // Graceful degradation when WMI itself is inaccessible (the seam's null): the
+        // fallback adds NOTHING — not a line, not a fabricated value. The Debug
+        // lhm:unavailable line remains the only report (its assertions live in
+        // ReadAsync_MonitorUnavailable_ReturnsEmpty_AndLogsReasonOnce).
+        var monitor = new FakeHardwareMonitor(openSucceeds: false, unavailableReason: "AccessException: driver load denied");
+        var wmi = new FakeWmiSystemInfo(); // null = WMI unavailable
+        var (collector, logger) = Create(monitor, wmiSystemInfo: wmi);
+
+        Assert.Empty(await collector.ReadAsync());
+        Assert.Empty(await collector.ReadAsync());
+
+        Assert.Empty(InfoEntries(logger));
+        Assert.Empty(WarnEntries(logger));
+        Assert.Equal(1, wmi.ReadCalls); // the failed query is not retried per cycle
+    }
+
+    [Fact]
+    public async Task ReadAsync_MonitorUnavailable_PartialSystemInfo_LogsOnlyWhatWmiReported()
+    {
+        // A partially reported identity logs the reported parts — and never the missing
+        // ones (the never-fabricate invariant applies to identity too).
+        var (cpuOnly, cpuOnlyLogger) = Create(
+            new FakeHardwareMonitor(openSucceeds: false),
+            wmiSystemInfo: new FakeWmiSystemInfo(new WmiSystemInfoSnapshot("Intel Core i9-14900K", null)));
+        Assert.Empty(await cpuOnly.ReadAsync());
+        var cpuOnlyInfo = Assert.Single(InfoEntries(cpuOnlyLogger));
+        Assert.Contains("Intel Core i9-14900K", cpuOnlyInfo.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("operating system", cpuOnlyInfo.Message, StringComparison.Ordinal);
+
+        var (osOnly, osOnlyLogger) = Create(
+            new FakeHardwareMonitor(openSucceeds: false),
+            wmiSystemInfo: new FakeWmiSystemInfo(new WmiSystemInfoSnapshot(null, "Microsoft Windows 11 Pro")));
+        Assert.Empty(await osOnly.ReadAsync());
+        var osOnlyInfo = Assert.Single(InfoEntries(osOnlyLogger));
+        Assert.Contains("Microsoft Windows 11 Pro", osOnlyInfo.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("CPU", osOnlyInfo.Message, StringComparison.Ordinal);
+
+        // Neither piece usable (empty/whitespace — a misbehaving source): nothing at all.
+        var (empty, emptyLogger) = Create(
+            new FakeHardwareMonitor(openSucceeds: false),
+            wmiSystemInfo: new FakeWmiSystemInfo(new WmiSystemInfoSnapshot(string.Empty, "   ")));
+        Assert.Empty(await empty.ReadAsync());
+        Assert.Empty(InfoEntries(emptyLogger));
+    }
+
+    [Fact]
+    public async Task ReadAsync_MonitorAvailable_NeverQueriesWmi()
+    {
+        // Fallback NOT parallel (ticket #36): WMI is consulted ONLY when the LHM
+        // monitor cannot open — with the monitor working, the fallback stays out.
+        var monitor = new FakeHardwareMonitor(hardware:
+        [
+            HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/intelcpu/0", "Intel Core i9-14900K",
+                HardwareFixture.Power("/intelcpu/0/power/0", "CPU Package Power", 55.0)),
+        ]);
+        var wmi = new FakeWmiSystemInfo(new WmiSystemInfoSnapshot("AMD Ryzen 7 5800X", "Microsoft Windows 11 Pro"));
+        var (collector, logger) = Create(monitor, wmiSystemInfo: wmi);
+
+        Assert.Single(await collector.ReadAsync());
+
+        Assert.Equal(0, wmi.ReadCalls);
+        Assert.Empty(InfoEntries(logger));
+    }
+
+    [Fact]
+    public async Task ReadAsync_AllRelevantTogglesDisabled_FallbackNeverRuns()
+    {
+        // Level-1 toggles gate everything: with no relevant group enabled the collector
+        // does not even open the monitor — so the WMI fallback is never consulted either.
+        var monitor = new FakeHardwareMonitor(openSucceeds: false);
+        var wmi = new FakeWmiSystemInfo(new WmiSystemInfoSnapshot("AMD Ryzen 7 5800X", "Microsoft Windows 11 Pro"));
+        var options = WithDisabledGroups(
+            ComponentGroup.Cpu,
+            ComponentGroup.Gpu,
+            ComponentGroup.Motherboard,
+            ComponentGroup.Storage);
+        var (collector, logger) = Create(monitor, options, wmi);
+
+        Assert.Empty(await collector.ReadAsync());
+
+        Assert.Equal(0, monitor.OpenCalls);
+        Assert.Equal(0, wmi.ReadCalls);
+        Assert.Empty(InfoEntries(logger));
+        Assert.Empty(DebugEntries(logger));
     }
 
     [Fact]

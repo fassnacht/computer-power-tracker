@@ -10,9 +10,10 @@ namespace Cpt.Tests.Collectors.Windows;
 /// (<c>AddSensorCollectors(options, linux: …, windows: …)</c>): the flags replace
 /// <see cref="OperatingSystem.IsWindows"/> so the Windows path is verifiable on any OS.
 /// Resolving the registration on a non-Windows machine is safe by design: the
-/// production <see cref="LhmHardwareMonitor"/> constructor is LHM-free (all
-/// LibreHardwareMonitorLib access sits behind its OS gate), so no LHM assembly is ever
-/// loaded here. The public overload's real-platform behavior is covered by
+/// production <see cref="LhmHardwareMonitor"/> and (ticket #36) <see cref="WmiSystemInfo"/>
+/// constructors are free of their platform dependencies (all LibreHardwareMonitorLib /
+/// System.Management access sits behind the respective OS gates), so no platform assembly
+/// is ever loaded here. The public overload's real-platform behavior is covered by
 /// <see cref="Collectors.CollectorRegistrationTests"/>.
 /// </summary>
 public class WindowsCollectorRegistrationTests
@@ -56,6 +57,13 @@ public class WindowsCollectorRegistrationTests
         var monitor = provider.GetRequiredService<IHardwareMonitor>();
         Assert.IsType<LhmHardwareMonitor>(monitor);
         Assert.Same(monitor, provider.GetRequiredService<IHardwareMonitor>()); // singleton
+
+        // Ticket #36: the WMI fallback seam registers alongside — same safety rationale
+        // (the production implementation's constructor is WMI-free: all System.Management
+        // access sits behind its OS gate), so resolving it is safe on any OS too.
+        var wmi = provider.GetRequiredService<IWmiSystemInfo>();
+        Assert.IsType<WmiSystemInfo>(wmi);
+        Assert.Same(wmi, provider.GetRequiredService<IWmiSystemInfo>()); // singleton
     }
 
     [Fact]

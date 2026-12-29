@@ -5,9 +5,9 @@ namespace Cpt.Host.Diagnose;
 /// <summary>
 /// Battery presence section for the Windows diagnose report (ticket #46 — informational):
 /// maps an <see cref="IBatteryStatusProbe"/> result into the report model. The product does
-/// not collect battery sensors; a WMI-based fallback for basic system info when the LHM
-/// driver cannot load is future work (ticket #36) — the report says so instead of pretending
-/// the gap is a defect.
+/// not collect battery sensors — the WMI-based fallback for when the LHM driver cannot load
+/// (ticket #36) provides basic system info (CPU model, OS name), not battery data; the report
+/// says so instead of pretending the gap is a defect.
 /// </summary>
 public sealed class WindowsBatteryProbe : IDiagnoseProbe
 {
@@ -34,7 +34,7 @@ public sealed class WindowsBatteryProbe : IDiagnoseProbe
             BatteryProbeOutcome.Present => new DiagnoseSource(
                 "battery",
                 DiagnoseSourceStatus.PresentNotCollected,
-                $"{Describe(status.Detail)} not collected (informational only — a WMI-based system-info fallback is planned, #36).",
+                $"{Describe(status.Detail)} not collected (informational only — the WMI system-info fallback (#36) covers CPU/OS identity, not batteries).",
                 []),
             BatteryProbeOutcome.Absent => new DiagnoseSource(
                 "battery",

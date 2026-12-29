@@ -16,6 +16,18 @@
          OperatingSystem.IsWindows() gate in LhmHardwareMonitor (never on a code path
          that a non-Windows process JITs). -->
     <PackageReference Include="LibreHardwareMonitorLib" Version="0.9.6" />
+    <!-- Ticket #36: WMI fallback for basic system info when the LHM driver cannot
+         load (VMs, locked-down systems — the Computer.Open() failure case).
+         Platform shape (verified against the 10.0.16 nupkg + empirically on the
+         macOS dev host): the package ships a managed assembly for every TFM — it
+         LOADS on every platform — but its WMI implementation is Windows-only
+         (runtimes/win-*; a query off-Windows throws PlatformNotSupportedException),
+         so all System.Management type access lives behind the
+         OperatingSystem.IsWindows() gate + [MethodImpl(NoInlining)] in WmiSystemInfo
+         (the LhmHardwareMonitor pattern, ticket #11) — a non-Windows process never
+         attempts the Windows-only API. Version aligned with the
+         Microsoft.Extensions.* packages above. -->
+    <PackageReference Include="System.Management" Version="10.0.16" />
   </ItemGroup>
 
   <PropertyGroup>

@@ -9,7 +9,10 @@ namespace Cpt.Tests.Collectors.Windows;
 /// approach as the Linux/sampling doubles. The capturing logger is reused from the
 /// Linux test doubles (same assembly). Unit tests never touch real hardware: the
 /// production <see cref="LhmHardwareMonitor"/> is exercised only by its own contract
-/// tests (see <see cref="LhmHardwareMonitorTests"/>).
+/// tests (see <see cref="LhmHardwareMonitorTests"/>). Ticket #36 adds the
+/// <see cref="FakeWmiSystemInfo"/> double for the WMI fallback — likewise no real WMI
+/// is touched on any OS (the acceptance criterion: the fallback is testable via the
+/// seam on CI).
 /// </summary>
 
 /// <summary>
@@ -83,6 +86,34 @@ internal sealed class FakeHardwareMonitor : IHardwareMonitor
     {
         CloseCalls++;
         _open = false;
+    }
+}
+
+/// <summary>
+/// Programmable <see cref="IWmiSystemInfo"/> for the ticket #36 WMI-fallback tests:
+/// the snapshot (or <c>null</c> = WMI unavailable, the degrade-silently case) is
+/// injected; the read count lets tests pin the once-per-process query policy. The
+/// fake implements the seam contract (never throws) — no real WMI is touched on any
+/// OS (acceptance criterion: tests via seam/fake).
+/// </summary>
+internal sealed class FakeWmiSystemInfo : IWmiSystemInfo
+{
+    private readonly WmiSystemInfoSnapshot? _snapshot;
+
+    /// <param name="snapshot">The snapshot <see cref="Read"/> returns; default <c>null</c> = WMI unavailable.</param>
+    public FakeWmiSystemInfo(WmiSystemInfoSnapshot? snapshot = null)
+    {
+        _snapshot = snapshot;
+    }
+
+    /// <summary>Number of <see cref="Read"/> calls (the collector queries at most once per process, outcome included).</summary>
+    public int ReadCalls { get; private set; }
+
+    /// <inheritdoc />
+    public WmiSystemInfoSnapshot? Read()
+    {
+        ReadCalls++;
+        return _snapshot;
     }
 }
 
