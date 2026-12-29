@@ -71,6 +71,13 @@ collector:
   # silent 0 unless CPT runs elevated (run it as administrator; service mode, future
   # #13, runs as SYSTEM and is unaffected).
 
+  # macOS: CPU/GPU power sensors are read through powermetrics, which must be invoked
+  # as the superuser (a non-root run exits with "must be invoked as the superuser").
+  # Without elevation CPT collects no macOS hardware sensors and warns once per
+  # process — run it elevated (e.g. sudo); the planned service mode (#13) runs as a
+  # root LaunchDaemon and is unaffected. Battery/power-supply sensors are deliberately
+  # not collected (the #46 product decision — see the README's macOS section).
+
   # Level 1: component groups (coarse on/off). Groups missing from the config default
   # to enabled; a disabled group is absolute — no sensor-filter override can re-admit
   # its sensors.
