@@ -68,8 +68,8 @@ collector:
   # PawnIO from https://pawnio.eu or run the LibreHardwareMonitor GUI once to be
   # prompted; GPU power is unaffected. Elevation: the PawnIO device denies opens from
   # non-elevated processes — even with the driver installed, CPU-side sensors read a
-  # silent 0 unless CPT runs elevated (run it as administrator; service mode, future
-  # #13, runs as SYSTEM and is unaffected).
+  # silent 0 unless CPT runs elevated (run it as administrator; service mode (#13)
+  # runs as SYSTEM and is unaffected).
 
   # Level 1: component groups (coarse on/off). Groups missing from the config default
   # to enabled; a disabled group is absolute — no sensor-filter override can re-admit

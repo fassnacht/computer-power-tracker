@@ -1,0 +1,60 @@
+# computer-power-tracker — systemd USER service template (ticket #13).
+#
+# The documented default is a USER service (systemd --user): the collectors are read-only
+# sysfs reads (RAPL/powercap, hwmon) that need no root, and the default config path
+# (~/.config/computer-power-tracker/config.yaml) resolves from $HOME naturally. Full
+# rationale, the boot-time-start (linger) note and the system-service alternative:
+# docs/service-installation.md.
+#
+# Install (the full flow, incl. the binary symlink this unit expects:
+# docs/service-installation.md):
+#
+#   # the suffix-less binary name (install.sh installs computer-power-tracker-<rid>):
+#   ln -sfn /usr/local/bin/computer-power-tracker-linux-x64 ~/.local/bin/computer-power-tracker
+#   mkdir -p ~/.config/systemd/user
+#   cp packaging/systemd/computer-power-tracker.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now computer-power-tracker.service
+#
+# Boot-time start WITHOUT logging in (user services otherwise run only inside your login
+# session):
+#
+#   sudo loginctl enable-linger "$USER"
+#
+# Verify:
+#
+#   systemctl --user status computer-power-tracker.service
+#   journalctl --user-unit computer-power-tracker.service -f
+#
+# Stop semantics: systemd stops the unit with SIGTERM — the generic host shuts down
+# gracefully (sampling loop stops, the MQTT publisher announces 'offline' and disconnects,
+# exit code 0), the same path as Ctrl+C in a console run. Restart=on-failure retries a
+# failed start (a broken config aborts with a non-zero exit — RestartSec keeps the retry
+# rate sane; the error is visible in the journal on every attempt). The start-rate cap
+# below limits those retries: a permanently broken config stops after 5 failed attempts
+# within 60 s instead of retrying forever and spamming the journal.
+
+[Unit]
+Description=Computer Power Tracker — hardware power telemetry to MQTT
+Documentation=https://github.com/fassnacht/computer-power-tracker
+# Retry cap for Restart=on-failure below: after 5 failed starts within 60 s systemd
+# stops retrying — a permanently broken config must not spam the journal forever.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+# Type=exec: the unit counts as started once the executable has been exec'd (no
+# sd_notify protocol involved — the MQTT publisher's connect retry loop makes broker
+# reachability at start a non-issue; connection attempts retry with backoff).
+Type=exec
+# %h = the user's home directory (resolved by systemd --user). This is the STABLE,
+# suffix-less name — install.sh installs computer-power-tracker-<rid>, so the setup
+# creates a symlink at this path first (docs/service-installation.md, step 1).
+# Adjust for a system-wide install, e.g.:
+#   ExecStart=/usr/local/bin/computer-power-tracker
+ExecStart=%h/.local/bin/computer-power-tracker
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

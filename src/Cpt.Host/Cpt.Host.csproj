@@ -16,6 +16,11 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
+    <!-- Ticket #13: Windows service lifetime (AddWindowsService in Program.cs). Version
+         aligned with Microsoft.Extensions.Hosting above; the package pulls
+         Microsoft.Extensions.Logging.EventLog + System.ServiceProcess.ServiceController at
+         the same version. Context-aware: a no-op outside a Windows service context. -->
+    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
     <PackageReference Include="Serilog" Version="4.4.2" />
     <!-- Pinned to 10.0.0: 11.x requires Microsoft.Extensions.Hosting.Abstractions 11.x,
          while the host targets Microsoft.Extensions.Hosting 10.x. -->

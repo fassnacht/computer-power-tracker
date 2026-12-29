@@ -21,7 +21,10 @@ using Serilog;
 // retained discovery configs for every published sensor and re-publishes them on every
 // (re)connect — always-on when publishing is enabled, no separate flag. Ticket #46: the
 // --diagnose one-shot capability report (config-free, read-only — see the branch below).
-// Ticket #98: the --version one-shot (config-free — see the branch below).
+// Ticket #98: the --version one-shot (config-free — see the branch below). Ticket #13:
+// service installation — the host builder wires the Windows service lifetime (context-aware,
+// see AddWindowsService below); the Linux side is a systemd unit template
+// (packaging/systemd/ — instructions: docs/service-installation.md).
 
 var cli = CliParser.Parse(args);
 
@@ -98,6 +101,20 @@ foreach (var warning in config.Warnings)
 }
 
 var builder = Host.CreateApplicationBuilder(args);
+
+// Ticket #13: service installation — Windows service lifetime. AddWindowsService()
+// (Microsoft.Extensions.Hosting.WindowsServices) is CONTEXT-AWARE: it activates only when
+// the process is hosted by the Service Control Manager (a Windows service); every other
+// context — console runs on any OS, including CI — is a no-op, so the default
+// ConsoleLifetime (Ctrl+C / SIGTERM graceful shutdown) is untouched (pinned by
+// WindowsServiceWiringTests). When active it replaces the lifetime with
+// WindowsServiceLifetime: an SCM stop/shutdown drives the SAME graceful host stop SIGTERM
+// drives — sampling loop stops, the MQTT publisher announces 'offline' and disconnects,
+// Serilog flushes (bounded by the host shutdown timeout, HostOptions.ShutdownTimeout).
+// Registration order matters: the default ConsoleLifetime is registered while the builder
+// is created; this later registration is the one IHostLifetime resolution picks up.
+// Full platform instructions: docs/service-installation.md.
+builder.Services.AddWindowsService();
 
 builder.Services.AddSingleton(config);
 builder.Services.AddOptions<AppOptions>()
