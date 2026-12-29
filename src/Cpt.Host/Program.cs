@@ -175,6 +175,13 @@ if (cli.ListSensorsRequested)
     // Stable output order regardless of collector registration order.
     sensors.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
     Console.WriteLine(SensorTableFormatter.Format(sensors));
+
+    // Ticket #85: alias visibility — the mapping is INSPECTABLE here (what maps where,
+    // mapped keys absent on this machine, sensors that exist but are not mapped).
+    // Display only: no warnings, no log side effects — the single warn-once channel for
+    // unresolved keys is #87 (the #79 no-contradictory-advice discipline).
+    Console.WriteLine();
+    Console.WriteLine(SensorAliasFormatter.Format(config.Options.Aliases, sensors));
     return 0;
 }
 

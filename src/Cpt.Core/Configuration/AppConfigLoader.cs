@@ -426,6 +426,18 @@ public sealed class AppConfigLoader
         // Allowed part names: every target must be one of the fixed formula parts.
         foreach (var (key, part) in aliases.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
+            // Ticket #85 (carry-over from the #83 review): a null/empty part value —
+            // e.g. a YAML key with no value — fails closed, but "unknown part ''" is
+            // cryptic next to the #67 wording standard: name the actual defect (no
+            // part value at all) instead.
+            if (string.IsNullOrEmpty(part))
+            {
+                errors.Add(
+                    $"aliases key '{key}' maps to no part value — " +
+                    $"expected one of: {string.Join(", ", SensorAliases.KnownParts)}.");
+                continue;
+            }
+
             if (!SensorAliases.KnownParts.Contains(part))
             {
                 errors.Add(
@@ -436,7 +448,10 @@ public sealed class AppConfigLoader
 
         // One part ← one key: no summing. A part mapped by more than one sensor key
         // violates the 1:1 rule — the user picks the one sensor that represents the part.
+        // Null/empty part values are reported as "no part value" above — they are not
+        // parts, so they never take part in the 1:1 grouping (no cryptic "part ''").
         foreach (var group in aliases
+                     .Where(pair => !string.IsNullOrEmpty(pair.Value))
                      .GroupBy(pair => pair.Value, StringComparer.Ordinal)
                      .Where(group => group.Count() > 1)
                      .OrderBy(group => group.Key, StringComparer.Ordinal))

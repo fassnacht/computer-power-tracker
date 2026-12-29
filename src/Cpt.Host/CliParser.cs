@@ -60,7 +60,10 @@ public static class CliParser
           --list-sensors    Print all currently discovered sensors (key, component group,
                             type, value, unit, name) as a table and exit. Works with
                             collector.fake_hardware enabled; without any registered hardware
-                            collector a hint is printed instead.
+                            collector a hint is printed instead. Below the table, an
+                            alias-resolution section shows which sensor feeds which formula
+                            part, which mapped keys are absent on this machine and which
+                            sensors exist but are not mapped — display only, no warnings.
           --diagnose        One-shot report of the power sources this machine can actually
                             monitor: per source — exists? readable? why not? — plus the sensor
                             keys the collectors would publish (power only, dry run) and a
