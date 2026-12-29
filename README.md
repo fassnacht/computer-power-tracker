@@ -69,7 +69,8 @@ Sources checked:
   presence (informational).
 - **Windows:** LibreHardwareMonitor availability (with the reported reason when it cannot
   load — VMs and non-admin accounts are the common cases), per-node power sensors, and
-  battery presence (informational; a WMI-based system-info fallback is planned, #36).
+  battery presence (informational; the WMI system-info fallback (#36) for the
+  LHM-cannot-load case is identity-only — CPU model and OS name, no battery data).
   CPU-side sensors additionally need the PawnIO ring0 driver — see
   [Windows requirements](#windows-cpu-power-sensors-need-the-pawnio-driver).
 

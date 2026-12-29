@@ -108,7 +108,7 @@ public class WindowsBatteryProbeTests
         if (outcome == BatteryProbeOutcome.Present)
         {
             Assert.Contains("charging, 87%, on AC power", source.Detail);
-            Assert.Contains("#36", source.Detail); // the WMI-fallback future is noted, not invented
+            Assert.Contains("#36", source.Detail); // the WMI system-info fallback (ticket #36) is referenced, not invented
         }
     }
 
