@@ -13,17 +13,25 @@ namespace Cpt.Tests.Sampling;
 /// </summary>
 internal static class SamplingTestDoubles
 {
-    /// <summary>Builds a sensor with the given key/metadata (value formatting is not asserted).</summary>
+    /// <summary>
+    /// Builds a sensor with the given key/metadata (value formatting is not asserted).
+    /// <paramref name="kind"/> defaults to <see cref="SensorKind.Hardware"/> (the
+    /// collector-produced posture — every collector sensor is hardware); ticket #88 tests
+    /// pass <see cref="SensorKind.Calculated"/> / <see cref="SensorKind.Estimated"/>
+    /// explicitly.
+    /// </summary>
     public static HardwareSensor Sensor(
         string key,
         ComponentGroup component,
         SensorType type,
         double value = 1.0,
-        string? name = null) => new()
+        string? name = null,
+        SensorKind kind = SensorKind.Hardware) => new()
         {
             Key = key,
             Component = component,
             Type = type,
+            Kind = kind,
             Value = value,
             Name = name ?? key,
         };

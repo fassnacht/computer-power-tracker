@@ -29,9 +29,9 @@ A lightweight, portable telemetry collector that reads hardware **power** data (
 ```
 
 1. **Collect** — platform-specific collectors read every power sensor they can find (CPU package/core, GPU, motherboard and storage power channels) from CPU, GPU, motherboard, and storage. The product is power telemetry: temperature/fan/voltage collection was cut (ticket #45) — power is the only collected quantity.
-2. **Filter** — the YAML config lets you enable/disable component groups and individual sensors, rename them, and apply calibration factors. Every collected sensor is a **power** sensor, so the default config publishes everything it collects. Default dedup rules suppress sensors measuring the same quantity from more than one source (e.g. a motherboard CPU-power channel when RAPL package power is available), so nothing is double-counted.
+2. **Filter** — the YAML config lets you enable/disable component groups and individual sensors, rename them, and apply calibration factors. Every collected sensor is a **power** sensor. Default dedup rules suppress sensors measuring the same quantity from more than one source (e.g. a motherboard CPU-power channel when RAPL package power is available), so nothing is double-counted.
 3. **Estimate** — the overall power draw is a **fixed formula in code**: the ONE sensor you map to each formula part (`aliases` config: `cpu_power`, `gpu_power`) is summed 1:1 (no summing across sensors), divided by the configurable VRM efficiency, plus configurable fixed watts for components without sensors (e.g. RAM, storage, fans, USB). Until every part resolves, no overall is published — unresolved parts warn instead of fabricating values.
-4. **Publish** — all values are published to MQTT; Home Assistant discovers them automatically via the MQTT discovery convention.
+4. **Publish** — the `publish` config section decides what reaches the output (default: the aliased hardware sensors + the calculated overall — see [Publish defaults](#publish-defaults) below); everything in the publish set goes to MQTT, and Home Assistant discovers it automatically via the MQTT discovery convention.
 
 ## Diagnose: what can this machine monitor?
 
@@ -131,7 +131,7 @@ logging:
   level: information
 ```
 
-The annotated [config.example.yaml](config.example.yaml) is the full schema reference: every option with its default, validation range and pitfalls — MQTT auth/TLS, sampling, component toggles, per-sensor filtering & calibration, the power-estimation formula & loss model, the sensor aliases and logging. A drift-guarded test keeps its option coverage and default values in sync with the code — coverage or default-value drift fails the build.
+The annotated [config.example.yaml](config.example.yaml) is the full schema reference: every option with its default, validation range and pitfalls — MQTT auth/TLS, sampling, component toggles, per-sensor filtering & calibration, the power-estimation formula & loss model, the sensor aliases, the publish defaults and logging. A drift-guarded test keeps its option coverage and default values in sync with the code — coverage or default-value drift fails the build.
 
 ### MQTT
 
@@ -169,9 +169,21 @@ The `aliases` section maps existing hardware sensors — by **exact sensor key**
 
 The mapping is validated at config load (an unknown part name or a part mapped by two keys is a config error — no silent typos); whether a mapped key actually **exists on this machine** is deliberately not a load concern — a config written for one machine can run on another, and an unresolved key is a runtime condition: the formula wire-up warns about it (see above) and `--list-sensors` shows the alias-resolution view. Empty/missing = no aliases configured; every part stays unmapped (no overall published). One caveat on the inspection view: `--list-sensors` resolves aliases against the RAW discovered keys (it bypasses the filter pipeline), while the runtime formula resolves the PUBLISHABLE set (post-filter, `topic_key` overrides folded in) — at an override/filter edge touching a mapped sensor the two views can differ, and the runtime view is the load-bearing one (its failure is loud: a warning + no overall).
 
+### Publish defaults
+
+The `publish` section is the gate between the cycle's sensor set and everything downstream — the stdout table, the per-sensor debug lines, the MQTT state topics and the Home Assistant discovery configs. The **default publish set** is **{aliased hardware sensors} ∪ {calculated sensors}**: the sensors the `aliases` section maps, plus the formula's overall (`calculated.system.overall`). Raw **unaliased** hardware sensors are **off by default** (a fresh install without aliases publishes the overall only, once estimation resolves) and can be turned back on later:
+
+- **`hardware`** (default `false`) — publish the raw (unaliased) hardware sensors. The toggle governs the RAW sensors ONLY: a sensor the alias map claims is decided by `aliases` alone, so `hardware: true` never double-publishes the aliased ones.
+- **`aliases`** (default `true`) — publish the hardware sensors mapped in the `aliases` section (aliasing never renames or removes a sensor; this only decides whether the aliased readings publish).
+- **`calculated`** (default `true`) — publish the calculated sensors (the formula's overall).
+
+There is deliberately **no `estimated:` toggle**: the estimated fixed watts feed the formula only — they are never published as individual sensors. The gate is purely **downstream**: the filter pipeline, the plausibility guard and the formula engine all see the pre-gate sets (the formula's input contract is unchanged). When the gate empties a cycle (sensors survived filtering but none publishes), the log says so instead of printing an unexplained empty table. **Breaking change (#88, no migration):** pre-#88, the default config published every collected sensor — with the default publish set now narrower, a config without aliases/calculated consumers should opt the raw sensors in explicitly (`publish: hardware: true`). Flipping the toggles takes a restart (no hot reload) and does NOT delete previously published sensors from Home Assistant: removal is per-run, so the new run never tracks the old entities — their retained discovery configs linger and the entities go unavailable via `expire_after` once the state topics go stale (clear them manually if you want them gone).
+
+Every published sensor also carries its **kind** — the origin taxonomy (`hardware` / `calculated` / `estimated`) — across the surfaces: the aligned table and the `--list-sensors` output gained a KIND column, the per-sensor debug lines name it, the state payload has a `kind` field, and the HA discovery configs carry a `kind` attribute (a CPT-specific extension — HA ignores unknown discovery keys; see [Home Assistant discovery](#home-assistant-discovery) below).
+
 ### Logging
 
-- **`level`** (default `information`) — one of `verbose`, `debug`, `information`, `warning`, `error`, `fatal` (case-insensitive). Every sampling cycle logs one Information event — a short summary plus the aligned sensor table; `debug` additionally logs every sensor as an individual line.
+- **`level`** (default `information`) — one of `verbose`, `debug`, `information`, `warning`, `error`, `fatal` (case-insensitive). Every sampling cycle logs one Information event — a short summary plus the aligned sensor table; `debug` additionally logs every published sensor as an individual line (key, value, unit, component, kind, name).
 - Repeated collector warnings are deduplicated, not spammed (#19): the first occurrence of each distinct condition (a failing collector, duplicate sensor keys) logs immediately; identical repeats are suppressed and re-reported with a repeat count after an exponentially growing backoff; a condition that clears is forgotten, so it re-surfaces with a fresh warning. Filter diagnostics and the formula's STATIC config conditions (an invalid fixed-watt entry, a topic-key collision with the overall key) follow the same once-per-run posture; the formula's recurring RUNTIME conditions (unresolved parts, a non-finite result) use the repeat gate above.
 
 ## Demo: try it without hardware
@@ -195,14 +207,14 @@ aliases:
 computer-power-tracker --config demo.yaml
 ```
 
-Every second the log shows one cycle: the fake sensors (`cpu-0.package_power0`, `cpu-0.core_power0`, `gpu-0.core_power`, `storage-0.nvme0_power`, `storage-0.sata0_power`) plus the calculated overall (`calculated.system.overall` — the `aliases` config above maps the fake cpu/gpu sensors into the formula's parts, so the headline number publishes too), as an aligned table. Values jitter around fixed base values from a seeded random source — reproducible sequences, no hardware involved. Point `mqtt.host` at a real broker (and drop `enabled: false`) to watch the full path — retained state topics, availability and Home Assistant discovery entities (see [MQTT topic layout](#mqtt-topic-layout)).
+Every second the log shows one cycle: the ALIASED fake sensors (`cpu-0.package_power0`, `gpu-0.core_power` — the `aliases` config above maps them into the formula's parts) plus the calculated overall (`calculated.system.overall`), as an aligned table — the DEFAULT publish set ({aliased hardware} ∪ {calculated}, see [Publish defaults](#publish-defaults)); the other fake sensors (`cpu-0.core_power0`, `storage-0.nvme0_power`, `storage-0.sata0_power`) are raw unaliased readings and stay off the default publish set — add `publish: { hardware: true }` to see them too. Values jitter around fixed base values from a seeded random source — reproducible sequences, no hardware involved. Point `mqtt.host` at a real broker (and drop `enabled: false`) to watch the full path — retained state topics, availability and Home Assistant discovery entities (see [MQTT topic layout](#mqtt-topic-layout)).
 
 ## Command-line options
 
 | Option | Purpose |
 |---|---|
 | `--config <path>` | Load the configuration from `<path>` instead of the default location (precedence: `--config` > `CPT_CONFIG_PATH` > default). |
-| `--list-sensors` | Print all currently discovered sensors as a table (key, component group, type, value, unit, name) and exit. Works with `collector.fake_hardware`; a failing collector is warned about and skipped, duplicate keys across collectors are flagged. It bypasses the sampling loop — and with it filtering and the formula wire-up — so it is the quickest "is my hardware visible at all?" check. Below the table, the alias-resolution section (see `aliases:` in `config.example.yaml`) shows which sensor feeds which formula part, which mapped keys are absent on this machine and which sensors exist but are not mapped — display only, no warnings. |
+| `--list-sensors` | Print all currently discovered sensors as a table (key, component group, type, kind, value, unit, name) and exit. Works with `collector.fake_hardware`; a failing collector is warned about and skipped, duplicate keys across collectors are flagged. It bypasses the sampling loop — and with it filtering, the formula wire-up and the publish gate — so it is the quickest "is my hardware visible at all?" check (every discovered sensor is listed, publish defaults or not; the KIND column names each sensor's origin). Below the table, the alias-resolution section (see `aliases:` in `config.example.yaml`) shows which sensor feeds which formula part, which mapped keys are absent on this machine and which sensors exist but are not mapped — display only, no warnings. |
 | `--diagnose` | One-shot power-source capability report — see [Diagnose](#diagnose-what-can-this-machine-monitor) above. |
 | `-h`, `--help` | Show usage and exit. |
 
@@ -331,6 +343,7 @@ Every state topic carries one JSON object (culture-invariant, camelCase keys):
   "value": 62.5,
   "unit": "W",
   "type": "power",
+  "kind": "hardware",
   "name": "CPU Package Power",
   "component": "cpu",
   "timestamp": "2026-12-29T09:00:00+00:00"
@@ -338,8 +351,9 @@ Every state topic carries one JSON object (culture-invariant, camelCase keys):
 ```
 
 - **`value`** — the reading; **`unit`** — fixed per sensor type (`W` for every sensor: the product is power-only, #45).
-- **`type`** — the sensor type, lower-cased (today the only value is `power`).
-- **`name`** — the resolved display name (a filter `name` override is folded in); **`component`** — the component-group key (`cpu`, `gpu`, `motherboard`, `storage` — the calculated overall carries `motherboard`, the established home of system-wide derived readings; the payload's component-surface reshaping is #88 territory).
+- **`type`** — the sensor type (physical quantity), lower-cased (today the only value is `power`).
+- **`kind`** — the sensor's ORIGIN (the taxonomy: `hardware` / `calculated` / `estimated`), lower-cased like `type` — deliberately a separate field: `type` is the QUANTITY axis, `kind` the ORIGIN axis (the calculated overall publishes `"kind": "calculated"`).
+- **`name`** — the resolved display name (a filter `name` override is folded in); **`component`** — the component-group key (`cpu`, `gpu`, `motherboard`, `storage` — the calculated overall carries `motherboard`, the established home of system-wide derived readings; #88 exposed the origin taxonomy via the `kind` field WITHOUT reshaping the component surface — it stays as documented).
 - **`timestamp`** — the cycle's UTC timestamp; all sensors of one sampling cycle share it.
 
 The whole contract — topics, payload shape, availability/LWT semantics, discovery configs — is pinned end-to-end by the integration suite (fake hardware → in-process broker, #8): states, flags and the formula are verified broker-side, and a graceful shutdown is asserted to leave exactly one `online` + one `offline` announcement (no last will).
@@ -354,7 +368,7 @@ The whole contract — topics, payload shape, availability/LWT semantics, discov
 
 Every published sensor gets a retained discovery config — sensors appear in HA without manual configuration — and all configs are re-published on every successful (re)connect (the recovery path for configs whose publish failed during a connection loss):
 
-- **Payload**: `name` (resolved display name), `unique_id` `cpt_<host>_<raw-key>` (a stable entity identity — deliberately NOT derived from `topic_prefix`, so changing the state-topic prefix never orphans HA entities), `state_topic` (the raw-key state topic), `value_template` `{{ value_json.value }}`, `unit_of_measurement` `W`, `device_class` `power`, `state_class` `measurement`, `availability_topic`, `expire_after`, plus `origin`/`device` blocks (project name, device identity, OS + architecture, app version).
+- **Payload**: `name` (resolved display name), `unique_id` `cpt_<host>_<raw-key>` (a stable entity identity — deliberately NOT derived from `topic_prefix`, so changing the state-topic prefix never orphans HA entities), `state_topic` (the raw-key state topic), `value_template` `{{ value_json.value }}`, `unit_of_measurement` `W`, `device_class` `power`, `state_class` `measurement`, `kind` (the sensor's ORIGIN — `hardware`/`calculated`/`estimated`; a CPT-specific extension of the discovery payload: HA's documented posture is that unknown discovery keys are allowed but ignored, so the attribute is safe across HA versions and changes no entity behavior — it exists so the origin taxonomy is visible when inspecting a config), `availability_topic`, `expire_after`, plus `origin`/`device` blocks (project name, device identity, OS + architecture, app version).
 - **`expire_after`** = max(3 × `interval_seconds`, 30 s floor) — HA marks the entity unavailable after that long without a state update (two missed cycles still count as available; a 1 s-interval setup must not flap on a single hiccup).
 - **Ghost-entity removal**: a sensor that vanishes from the published set (hardware removal, filter/toggle change) has its discovery config removed — an empty retained payload, HA's documented removal mechanism — after **2 consecutive absent cycles** (one cycle is usually a transient glitch). While any collector is failing, absence counting is **frozen** (#42): a whole-collector outage must never remove its entities and destroy HA history; counting resumes on the next complete cycle, retaining pre-outage absence progress. Removal is per-run: retained configs of a PREVIOUS run (e.g. a component toggled off before a restart) are not removed by this mechanism.
 

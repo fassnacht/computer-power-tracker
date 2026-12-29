@@ -58,7 +58,7 @@ public static class CliParser
                             The CPT_CONFIG_PATH environment variable is used when --config
                             is not given. Precedence: --config > CPT_CONFIG_PATH > default.
           --list-sensors    Print all currently discovered sensors (key, component group,
-                            type, value, unit, name) as a table and exit. Works with
+                            type, kind, value, unit, name) as a table and exit. Works with
                             collector.fake_hardware enabled; without any registered hardware
                             collector a hint is printed instead. Below the table, an
                             alias-resolution section shows which sensor feeds which formula

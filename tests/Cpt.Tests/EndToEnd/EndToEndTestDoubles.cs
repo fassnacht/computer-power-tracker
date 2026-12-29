@@ -190,10 +190,11 @@ internal sealed class EndToEndLoggerProvider : ILoggerProvider
 
 /// <summary>
 /// One captured sensor state message, decoded (ticket #4 payload contract:
-/// <c>value</c>/<c>unit</c>/<c>type</c>/<c>name</c>/<c>component</c>/<c>timestamp</c>).
+/// <c>value</c>/<c>unit</c>/<c>type</c>/<c>kind</c>/<c>name</c>/<c>component</c>/<c>timestamp</c>
+/// — <c>kind</c> is the origin taxonomy since #88).
 /// </summary>
 /// <param name="Topic">The full state topic the message arrived on.</param>
-internal sealed record StateSample(string Topic, double Value, string Unit, string Type, string Name, string Component, DateTimeOffset Timestamp)
+internal sealed record StateSample(string Topic, double Value, string Unit, string Type, string Kind, string Name, string Component, DateTimeOffset Timestamp)
 {
     private static readonly JsonSerializerOptions PayloadOptions = new() { PropertyNameCaseInsensitive = true };
 
@@ -203,10 +204,10 @@ internal sealed record StateSample(string Topic, double Value, string Unit, stri
         var payload = JsonSerializer.Deserialize<PayloadModel>(message.Payload, PayloadOptions)
             ?? throw new InvalidDataException($"The state payload of '{message.Topic}' is empty.");
 
-        return new StateSample(message.Topic, payload.Value, payload.Unit, payload.Type, payload.Name, payload.Component, payload.Timestamp);
+        return new StateSample(message.Topic, payload.Value, payload.Unit, payload.Type, payload.Kind, payload.Name, payload.Component, payload.Timestamp);
     }
 
-    private sealed record PayloadModel(double Value, string Unit, string Type, string Name, string Component, DateTimeOffset Timestamp);
+    private sealed record PayloadModel(double Value, string Unit, string Type, string Kind, string Name, string Component, DateTimeOffset Timestamp);
 }
 
 /// <summary>
@@ -230,8 +231,10 @@ internal static class CapturedStateSamples
 
 /// <summary>
 /// Decoding for the Home Assistant discovery config payloads (ticket #5 shape — the
-/// snake_case keys follow the HA MQTT discovery specification): the E2E asserts the
-/// contract broker-side (the configs actually published), not just at the builder.
+/// snake_case keys follow the HA MQTT discovery specification; <c>kind</c> is the
+/// CPT-specific extension attribute since #88 — HA ignores unknown discovery keys):
+/// the E2E asserts the contract broker-side (the configs actually published), not just
+/// at the builder.
 /// </summary>
 internal sealed record DiscoveryConfigPayload(
     [property: JsonPropertyName("name")] string Name,
@@ -241,6 +244,7 @@ internal sealed record DiscoveryConfigPayload(
     [property: JsonPropertyName("unit_of_measurement")] string UnitOfMeasurement,
     [property: JsonPropertyName("device_class")] string? DeviceClass,
     [property: JsonPropertyName("state_class")] string StateClass,
+    [property: JsonPropertyName("kind")] string Kind,
     [property: JsonPropertyName("availability_topic")] string AvailabilityTopic,
     [property: JsonPropertyName("expire_after")] int ExpireAfter,
     [property: JsonPropertyName("origin")] DiscoveryOriginPayload Origin,

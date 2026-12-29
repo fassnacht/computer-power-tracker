@@ -313,6 +313,7 @@ public sealed class HaDiscoveryPublisher : BackgroundService
                         TopicKey = sensor.Key,
                         Name = sensor.Name,
                         Type = sensor.Type,
+                        Kind = sensor.Kind, // ticket #88: the origin taxonomy rides the discovery config's `kind` attribute
                     };
 
                     // R1 layer 1 (ticket #6): validate against the builder's fail-fast

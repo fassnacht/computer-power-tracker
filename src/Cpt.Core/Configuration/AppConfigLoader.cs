@@ -37,6 +37,9 @@ public sealed class AppConfigLoader
         // config option names, so it has no known sub-keys. The contents are validated by
         // the alias rules (1:1, allowed parts), not by the known-key tables.
         ["aliases"] = [],
+        // Ticket #88: the publish defaults — three booleans (no free-form data here, so
+        // the known-key table governs; an unknown key gets the standard warning).
+        ["publish"] = ["hardware", "aliases", "calculated"],
         ["logging"] = ["level"],
     };
 
@@ -243,6 +246,10 @@ public sealed class AppConfigLoader
         // "no aliases configured" (empty map). Keys and part names are matched exactly
         // (case-sensitive), so there is nothing to normalize beyond the null replacement.
         options.Aliases ??= new Dictionary<string, string>(StringComparer.Ordinal);
+        // Ticket #88: `publish:` with an empty body deserializes to null — treat it as
+        // "the built-in publish defaults" (the three booleans keep their POCO defaults;
+        // the individual keys need no normalization — YAML booleans bind directly).
+        options.Publish ??= new PublishOptions();
         options.Logging ??= new LoggingOptions();
 
         var collector = options.Collector;
@@ -391,7 +398,11 @@ public sealed class AppConfigLoader
     {
         var errors = new List<string>();
 
-        foreach (var section in new object[] { options.Mqtt, options.Collector, options.Estimation, options.Logging })
+        // Ticket #88: the publish section joins the DataAnnotations loop — today its
+        // three keys are plain booleans (nothing to validate), but the section stays in
+        // the validated set so a future constraint on any of them is enforced like the
+        // other sections'.
+        foreach (var section in new object[] { options.Mqtt, options.Collector, options.Estimation, options.Publish, options.Logging })
         {
             ValidateObject(section, errors);
         }

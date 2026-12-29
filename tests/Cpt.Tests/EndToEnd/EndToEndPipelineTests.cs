@@ -71,6 +71,13 @@ namespace Cpt.Tests.EndToEnd;
 /// HA discovery configs under the new key grammar (the engine is disabled for the run to
 /// isolate the feed's contract — the wire-up is LIVE since #87; the other scenarios and
 /// the worker wiring tests pin the engine's live semantics).</description></item>
+/// <item><description>Ticket #88's DEFAULT publish set broker-side: with the built-in
+/// publish defaults (no <c>publish</c> section in play), the cycle publishes
+/// {aliased hardware} ∪ {calculated} only — the raw unaliased sensors never reach the
+/// broker (no state topic, no discovery config), the formula still resolves, and every
+/// published sample/config carries its <c>kind</c> (the other scenarios opt the raw
+/// sensors in explicitly — <c>publish.hardware: true</c> — to pin the full pipeline
+/// contract).</description></item>
 /// </list>
 /// </para>
 /// </summary>
@@ -88,6 +95,11 @@ public class EndToEndPipelineTests
 
     /// <summary>The keys every complete cycle publishes (4 measured + the calculated overall).</summary>
     private static readonly string[] PublishedKeys = [CpuPackageKey, CpuCoreKey, GpuKey, NvmeKey, OverallKey];
+
+    /// <summary>The keys the DEFAULT publish set (#88) publishes per complete cycle:
+    /// {aliased hardware} ∪ {calculated} — the two aliased sensors + the overall; the
+    /// raw unaliased sensors (cpu core, nvme) never reach the broker.</summary>
+    private static readonly string[] DefaultPublishKeys = [CpuPackageKey, GpuKey, OverallKey];
 
     /// <summary>The keys every complete cycle publishes in the #84 calculated test-feed
     /// scenario (4 measured + the feed; the engine is disabled in that scenario — see
@@ -138,6 +150,9 @@ public class EndToEndPipelineTests
             Assert.Equal(StateTopicOf(key), sample.Topic);
             Assert.Equal("W", sample.Unit); // Power type → unit W (SensorTypeExtensions)
             Assert.Equal("power", sample.Type); // the payload's lower-cased type string
+            // Ticket #88: the origin taxonomy rides the payload's `kind` field — the
+            // measured sensors are hardware, the formula's overall is calculated.
+            Assert.Equal(key == OverallKey ? "calculated" : "hardware", sample.Kind);
         }
 
         // Names: the override folded into the cpu package sensor (stage 3), the rest carry
@@ -149,8 +164,9 @@ public class EndToEndPipelineTests
         Assert.Equal("System Overall Power", samples[OverallKey].Name);
 
         // Components (the payload's group keys — the overall's component surface is
-        // Motherboard, the established home of system-wide derived readings; the
-        // payload's component reshaping is #88 territory).
+        // Motherboard, the established home of system-wide derived readings; #88
+        // exposed the origin taxonomy via the `kind` field WITHOUT reshaping this
+        // surface — it stays as documented).
         Assert.Equal("cpu", samples[CpuPackageKey].Component);
         Assert.Equal("cpu", samples[CpuCoreKey].Component);
         Assert.Equal("gpu", samples[GpuKey].Component);
@@ -195,6 +211,7 @@ public class EndToEndPipelineTests
         Assert.Equal("W", gpuConfig.UnitOfMeasurement);
         Assert.Equal("power", gpuConfig.DeviceClass);
         Assert.Equal("measurement", gpuConfig.StateClass);
+        Assert.Equal("hardware", gpuConfig.Kind); // ticket #88: the CPT-specific origin attribute (HA ignores it)
         Assert.Equal($"cpt/{EndToEndPipeline.HostSegment}/availability", gpuConfig.AvailabilityTopic);
         Assert.Equal(30, gpuConfig.ExpireAfter); // max(3 × 1 s interval, the 30 s floor)
         Assert.Equal("computer-power-tracker", gpuConfig.Origin.Name);
@@ -213,6 +230,7 @@ public class EndToEndPipelineTests
         Assert.Equal("System Overall Power", overallConfig.Name);
         Assert.Equal($"cpt_{EndToEndPipeline.HostSegment}_{OverallKey}", overallConfig.UniqueId);
         Assert.Equal("power", overallConfig.DeviceClass);
+        Assert.Equal("calculated", overallConfig.Kind); // ticket #88: the origin attribute — device_class stays the QUANTITY class
         var cpuConfig = DiscoveryConfigPayload.FromCaptured(
             broker.CapturedDiscovery.First(message => message.Topic == DiscoveryTopicOf(CpuPackageKey)));
         Assert.Equal("CPU Package (E2E)", cpuConfig.Name); // the override folded into the config too
@@ -320,7 +338,8 @@ public class EndToEndPipelineTests
         Assert.Equal(StateTopicOf(CalculatedTestFeedCollector.OverallKey), calculated.Topic); // cpt/<host>/calculated.system.overall/state — the SAME layout, disjoint grammar
         Assert.Equal(CalculatedTestFeedCollector.OverallValue, calculated.Value); // the feed's fixed value, verbatim (no jitter, no calibration)
         Assert.Equal("W", calculated.Unit); // Power type → unit W (SensorTypeExtensions)
-        Assert.Equal("power", calculated.Type); // the payload's lower-cased type string (the kind exposure is #88)
+        Assert.Equal("power", calculated.Type); // the payload's lower-cased type string (QUANTITY axis)
+        Assert.Equal("calculated", calculated.Kind); // ticket #88: the ORIGIN axis rides its own `kind` field
         Assert.Equal(CalculatedTestFeedCollector.OverallName, calculated.Name);
         Assert.Equal("motherboard", calculated.Component); // the fixture's group choice — see CalculatedTestFeedCollector
 
@@ -345,8 +364,9 @@ public class EndToEndPipelineTests
         Assert.Equal(StateTopicOf(CalculatedTestFeedCollector.OverallKey), calculatedConfig.StateTopic); // the entity subscribes to the raw-key state topic
         Assert.Equal("{{ value_json.value }}", calculatedConfig.ValueTemplate);
         Assert.Equal("W", calculatedConfig.UnitOfMeasurement);
-        Assert.Equal("power", calculatedConfig.DeviceClass); // Power type → HA device class power (the kind changes nothing until #88)
+        Assert.Equal("power", calculatedConfig.DeviceClass); // Power type → HA device class power (the kind changes NOTHING in the HA-spec fields)
         Assert.Equal("measurement", calculatedConfig.StateClass);
+        Assert.Equal("calculated", calculatedConfig.Kind); // ticket #88: the origin rides the CPT-specific `kind` attribute
         Assert.Equal($"cpt/{EndToEndPipeline.HostSegment}/availability", calculatedConfig.AvailabilityTopic);
 
         // The discovery TOPIC sanitizes both dots (HA's matcher accepts [a-zA-Z0-9_-] only):
@@ -511,6 +531,80 @@ public class EndToEndPipelineTests
         Assert.Equal(measured / Efficiency + FixedWatts, recoverySamples[OverallKey].Value, precision: 6);
     }
 
+    [Fact]
+    public async Task DefaultPublishSet_OnlyAliasedHardwareAndCalculatedReachTheBroker()
+    {
+        // Ticket #88's DEFAULT publish set, broker-side (breaking, no migration): with
+        // the built-in publish defaults in play, the cycle publishes {aliased hardware}
+        // ∪ {calculated} — the two aliased sensors + the formula's overall — and the RAW
+        // unaliased sensors never reach the broker (no state topic, no discovery
+        // config). (Every other scenario opts the raw sensors in — the outage scenario's
+        // removal contract needs the raw nvme sensor published; this scenario is the
+        // default set's own proof.)
+        await using var pipeline = await EndToEndPipeline.StartAsync("cpt-e2e-default-publish", defaultPublishSet: true);
+        var broker = pipeline.Broker;
+
+        // CYCLE ARITHMETIC: the first cycle runs immediately at startup; a complete cycle
+        // is a group of 3 states sharing ONE timestamp (the default publish set: cpu
+        // package + gpu — the two ALIASED sensors — + the calculated overall).
+        //
+        // Settle = the cycle-group conjunct + the broker-side overall-config capture
+        // (size-insensitive, the established shape): the startup burst is 3 fresh configs
+        // or 6 (connect-vs-cycle-1 re-queue), and the raw keys are NEVER tracked — no
+        // config can arrive for them at any burst stage — so the absence pins below are
+        // race-free whatever the burst state is.
+        await SamplingTestDoubles.WaitUntilAsync(
+            () => GroupedCycles(broker).Any(group => group.Count == DefaultPublishKeys.Length)
+                 && broker.CapturedDiscovery.Any(message => message.Topic == DiscoveryTopicOf(OverallKey)),
+            timeoutMilliseconds: 5000,
+            because: "cycle 1 (2 aliased sensors + the calculated overall) should reach the broker, and cycle 1's discovery configs should be flowing");
+
+        var cycle = GroupedCycles(broker).First(group => group.Count == DefaultPublishKeys.Length);
+        var samples = cycle.ToDictionary(sample => SensorKeyOf(sample.Topic), sample => sample);
+        Assert.Equal(DefaultPublishKeys.Length, samples.Count);
+
+        // The default publish set IS {aliased hardware} ∪ {calculated}: ...
+        foreach (var key in DefaultPublishKeys)
+        {
+            Assert.True(samples.ContainsKey(key), $"'{key}' is in the default publish set — it must reach the broker");
+        }
+
+        // ...and the raw UNALIASED sensors are suppressed (the opt-in is
+        // publish.hardware: true — NOT in play here). The exclude glob still holds.
+        Assert.False(samples.ContainsKey(CpuCoreKey), "the raw cpu-core sensor must not publish (unaliased, hardware off by default)");
+        Assert.False(samples.ContainsKey(NvmeKey), "the raw nvme sensor must not publish (unaliased, hardware off by default)");
+        Assert.False(samples.ContainsKey(SataKey), "the exclude glob must keep the excluded sensor out");
+
+        // The origin taxonomy broker-side (ticket #88): every published sample carries
+        // its `kind` — hardware for the aliased sensors, calculated for the overall.
+        Assert.Equal("hardware", samples[CpuPackageKey].Kind);
+        Assert.Equal("hardware", samples[GpuKey].Kind);
+        Assert.Equal("calculated", samples[OverallKey].Kind);
+
+        // The formula STILL resolves — the gate is purely DOWNSTREAM (the engine
+        // consumes the pre-gate set): the overall is computed from the aliased parts
+        // exactly like every other scenario.
+        var measured = samples[CpuPackageKey].Value + samples[GpuKey].Value;
+        Assert.Equal(measured / Efficiency + FixedWatts, samples[OverallKey].Value, precision: 6);
+
+        // The raw keys never reach the broker AT ALL — no state topic, no discovery
+        // config (race-free: they are never tracked, so no config can be queued for
+        // them at any point — the absence holds for the WHOLE capture).
+        Assert.DoesNotContain(
+            broker.CapturedStates,
+            message => SensorKeyOf(message.Topic) == CpuCoreKey || SensorKeyOf(message.Topic) == NvmeKey);
+        Assert.DoesNotContain(
+            broker.CapturedDiscovery,
+            message => message.Topic == DiscoveryTopicOf(CpuCoreKey) || message.Topic == DiscoveryTopicOf(NvmeKey));
+
+        // The overall's discovery config carries the calculated kind attribute (the
+        // CPT-specific extension — the HA-spec fields are untouched).
+        var overallConfig = DiscoveryConfigPayload.FromCaptured(
+            broker.CapturedDiscovery.First(message => message.Topic == DiscoveryTopicOf(OverallKey)));
+        Assert.Equal("calculated", overallConfig.Kind);
+        Assert.Equal("power", overallConfig.DeviceClass); // device_class stays the QUANTITY class for every kind
+    }
+
     /// <summary>The captured states grouped into sampling cycles (one shared timestamp per cycle).</summary>
     private static IReadOnlyList<IReadOnlyList<StateSample>> GroupedCycles(EmbeddedBroker broker) =>
         CapturedStateSamples.GroupByCycle(broker.CapturedStates);
@@ -613,16 +707,24 @@ internal sealed class EndToEndPipeline : IAsyncDisposable
     /// injection skipped with a warning. The scenario pins the feed's contract in
     /// isolation; the engine's live semantics are pinned by the other scenarios and the
     /// worker wiring tests.)
+    /// <para>
+    /// <paramref name="defaultPublishSet"/> (ticket #88) keeps the BUILT-IN publish
+    /// defaults (<c>publish</c>: hardware false / aliases true / calculated true): the
+    /// cycle publishes {aliased hardware} ∪ {calculated} only — the raw unaliased
+    /// sensors never reach the broker. Every OTHER scenario opts the raw sensors in
+    /// explicitly (<c>publish.hardware: true</c>) — they pin the FULL pipeline contract
+    /// (the outage scenario's vanished-sensor removal needs the raw nvme sensor in the
+    /// published set); this scenario pins the default set itself.
     /// </para>
     /// </summary>
-    public static async Task<EndToEndPipeline> StartAsync(string clientId, bool withCalculatedTestFeed = false)
+    public static async Task<EndToEndPipeline> StartAsync(string clientId, bool withCalculatedTestFeed = false, bool defaultPublishSet = false)
     {
         var port = MqttTestInfrastructure.GetFreeTcpPort();
         var broker = await EmbeddedBroker.StartAsync(port);
         IHost? host = null;
         try
         {
-            var options = CreateOptions(port, clientId, withCalculatedTestFeed);
+            var options = CreateOptions(port, clientId, withCalculatedTestFeed, defaultPublishSet);
             var collector = new OutageInjectingFakeCollector();
             var loggerProvider = new EndToEndLoggerProvider();
 
@@ -687,9 +789,14 @@ internal sealed class EndToEndPipeline : IAsyncDisposable
     /// but unmapped (they never contribute).</description></item>
     /// <item><description>the estimation: enabled (the defaults) EXCEPT in the calculated
     /// test-feed scenario, where it is disabled — see <see cref="StartAsync"/>.</description></item>
+    /// <item><description>the publish defaults (ticket #88): the RAW sensors are opted
+    /// in (<c>publish.hardware: true</c>) so the scenarios pin the FULL pipeline contract
+    /// — EXCEPT in the default-publish-set scenario, which keeps the built-in defaults
+    /// (hardware false / aliases true / calculated true) and pins the default set
+    /// itself — see <see cref="StartAsync"/>.</description></item>
     /// </list>
     /// </summary>
-    private static AppOptions CreateOptions(int port, string clientId, bool withCalculatedTestFeed) => new()
+    private static AppOptions CreateOptions(int port, string clientId, bool withCalculatedTestFeed, bool defaultPublishSet) => new()
     {
         Mqtt = new MqttOptions
         {
@@ -727,5 +834,8 @@ internal sealed class EndToEndPipeline : IAsyncDisposable
             [EndToEndPipelineTests.CpuPackageKey] = "cpu_power",
             [EndToEndPipelineTests.GpuKey] = "gpu_power",
         },
+        Publish = defaultPublishSet
+            ? new PublishOptions() // the built-in defaults: hardware false / aliases true / calculated true
+            : new PublishOptions { Hardware = true }, // the full-pipeline scenarios: raw sensors on (see StartAsync)
     };
 }

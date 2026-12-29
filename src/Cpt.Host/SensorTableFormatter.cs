@@ -6,12 +6,15 @@ namespace Cpt.Host;
 
 /// <summary>
 /// Formats sensors as a human-friendly, aligned ASCII table for the <c>--list-sensors</c>
-/// output (columns: key, component group, type, value, unit, name). Pure presentation logic,
-/// kept separate from the host wiring so it can be unit-tested.
+/// output and the sampling loop's cycle table (columns: key, component group, type,
+/// kind, value, unit, name). Pure presentation logic, kept separate from the host wiring
+/// so it can be unit-tested. Ticket #88: the KIND column carries the sensor's ORIGIN
+/// (<see cref="SensorKind"/> — hardware / calculated / estimated, lower-cased like the
+/// TYPE column's quantity), so every sensor row says how its value came to be.
 /// </summary>
 public static class SensorTableFormatter
 {
-    private static readonly string[] Headers = ["KEY", "COMPONENT", "TYPE", "VALUE", "UNIT", "NAME"];
+    private static readonly string[] Headers = ["KEY", "COMPONENT", "TYPE", "KIND", "VALUE", "UNIT", "NAME"];
     private const string ColumnSeparator = "  ";
 
     /// <summary>
@@ -36,6 +39,7 @@ public static class SensorTableFormatter
                 s.Key,
                 s.Component.ToKey(),
                 s.Type.ToString().ToLowerInvariant(),
+                s.Kind.ToString().ToLowerInvariant(),
                 FormatValue(s.Value),
                 s.Unit,
                 s.Name,

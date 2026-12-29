@@ -29,27 +29,52 @@ public class HaDiscoveryConfigBuilderTests
         ExpireAfterSeconds = 30,
     };
 
-    private static HaDiscoverySensor Sensor(string topicKey, string name, SensorType type) => new()
-    {
-        TopicKey = topicKey,
-        Name = name,
-        Type = type,
-    };
+    private static HaDiscoverySensor Sensor(
+        string topicKey,
+        string name,
+        SensorType type,
+        SensorKind kind = SensorKind.Hardware) => new()
+        {
+            TopicKey = topicKey,
+            Name = name,
+            Type = type,
+            Kind = kind,
+        };
 
     [Fact]
     public void Build_PowerSensor_MatchesGoldenPayload()
     {
         // Golden contract: exact JSON (field order = model declaration order), snake_case
-        // HA keys, camelCase-free. device_class present for power.
+        // HA keys, camelCase-free. device_class present for power. Ticket #88: the CPT-specific
+        // `kind` attribute (the origin taxonomy) rides between state_class and
+        // availability_topic — HA ignores the unknown key; the rest of the payload is
+        // HA-spec.
         var payload = HaDiscoveryConfigBuilder.Build(
             Sensor("cpu-0.package_power0", "CPU Package Power", SensorType.Power),
             GoldenContext);
 
         Assert.Equal(
             """
-            {"name":"CPU Package Power","unique_id":"cpt_testhost_cpu-0.package_power0","state_topic":"cpt/testhost/cpu-0.package_power0/state","value_template":"{{ value_json.value }}","unit_of_measurement":"W","device_class":"power","state_class":"measurement","availability_topic":"cpt/testhost/availability","expire_after":30,"origin":{"name":"computer-power-tracker","sw_version":"1.2.3","support_url":"https://github.com/fassnacht/computer-power-tracker"},"device":{"identifiers":["computer-power-tracker-testhost"],"name":"TestHost","manufacturer":"computer-power-tracker","model":"Linux X64","sw_version":"1.2.3"}}
+            {"name":"CPU Package Power","unique_id":"cpt_testhost_cpu-0.package_power0","state_topic":"cpt/testhost/cpu-0.package_power0/state","value_template":"{{ value_json.value }}","unit_of_measurement":"W","device_class":"power","state_class":"measurement","kind":"hardware","availability_topic":"cpt/testhost/availability","expire_after":30,"origin":{"name":"computer-power-tracker","sw_version":"1.2.3","support_url":"https://github.com/fassnacht/computer-power-tracker"},"device":{"identifiers":["computer-power-tracker-testhost"],"name":"TestHost","manufacturer":"computer-power-tracker","model":"Linux X64","sw_version":"1.2.3"}}
             """,
             payload);
+    }
+
+    [Theory]
+    // Ticket #88: the `kind` attribute carries the sensor's ORIGIN, lower-cased, for
+    // EVERY SensorKind — the CPT-specific extension of the discovery payload (HA
+    // ignores unknown keys; the attribute changes no entity behavior).
+    [InlineData(SensorKind.Hardware, "hardware")]
+    [InlineData(SensorKind.Calculated, "calculated")]
+    [InlineData(SensorKind.Estimated, "estimated")]
+    public void Build_CarriesTheKindAttributePerSensorKind(SensorKind kind, string expected)
+    {
+        var payload = HaDiscoveryConfigBuilder.Build(
+            Sensor("cpu-0.x", "X", SensorType.Power, kind),
+            GoldenContext);
+
+        using var document = JsonDocument.Parse(payload);
+        Assert.Equal(expected, document.RootElement.GetProperty("kind").GetString());
     }
 
     [Theory]
@@ -229,11 +254,12 @@ public class HaDiscoveryConfigBuilderTests
     {
         // Ticket #84: the calculated sensor's HA identity is stable — unique_id and
         // state_topic keep the RAW key (dots included, as for hardware keys); only the
-        // discovery TOPIC is sanitized. The kind does not change the payload shape until
-        // #88 exposes it (Power type → unit W / device_class power / state_class measurement,
-        // exactly like a hardware power sensor).
+        // discovery TOPIC is sanitized. Ticket #88: the kind IS exposed — the `kind`
+        // attribute reads "calculated" — but nothing else changes (Power type → unit W /
+        // device_class power / state_class measurement, exactly like a hardware power
+        // sensor: the origin taxonomy never touches the HA-spec fields).
         var payload = HaDiscoveryConfigBuilder.Build(
-            Sensor("calculated.system.overall", "System Overall Power", SensorType.Power),
+            Sensor("calculated.system.overall", "System Overall Power", SensorType.Power, SensorKind.Calculated),
             GoldenContext);
 
         using var document = JsonDocument.Parse(payload);
@@ -245,6 +271,7 @@ public class HaDiscoveryConfigBuilderTests
         Assert.Equal("W", root.GetProperty("unit_of_measurement").GetString());
         Assert.Equal("power", root.GetProperty("device_class").GetString());
         Assert.Equal("measurement", root.GetProperty("state_class").GetString());
+        Assert.Equal("calculated", root.GetProperty("kind").GetString());
         Assert.Equal("computer-power-tracker-testhost", root.GetProperty("device").GetProperty("identifiers")[0].GetString());
     }
 
