@@ -53,8 +53,8 @@ public static class PublishSelector
     /// <param name="options">
     /// The <c>publish</c> config section; treated as read-only.
     /// </param>
-    public static IReadOnlyList<HardwareSensor> Select(
-        IReadOnlyList<HardwareSensor> sensors,
+    public static IReadOnlyList<SensorSample> Select(
+        IReadOnlyList<SensorSample> sensors,
         IReadOnlyDictionary<string, string> aliases,
         PublishOptions options)
     {
@@ -67,7 +67,7 @@ public static class PublishSelector
 
     /// <summary>The per-sensor publish decision (see the class remarks for the rules).</summary>
     private static bool IsPublished(
-        HardwareSensor sensor,
+        SensorSample sensor,
         IReadOnlyDictionary<string, string> aliases,
         PublishOptions options) => sensor.Kind switch
         {

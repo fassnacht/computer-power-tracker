@@ -33,10 +33,10 @@ public class HaDiscoveryCollectorFailureTests
         TopicPrefix = "cpt",
     };
 
-    private static HardwareSensor CpuPower() =>
+    private static SensorSample CpuPower() =>
         SamplingTestDoubles.Sensor(CpuPowerKey, ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
 
-    private static HardwareSensor GpuPower() =>
+    private static SensorSample GpuPower() =>
         SamplingTestDoubles.Sensor(GpuPowerKey, ComponentGroup.Gpu, SensorType.Power, 285.0, "GPU Core Power");
 
     private static (HaDiscoveryPublisher Discovery, CapturingDiscoveryLogger Logger) CreateDiscovery()
@@ -50,7 +50,7 @@ public class HaDiscoveryCollectorFailureTests
     }
 
     /// <summary>One cycle's batch: the given sensors, with the given failed-collector names.</summary>
-    private static SensorBatch Batch(IReadOnlyList<HardwareSensor> sensors, params string[] failedCollectors) =>
+    private static SensorBatch Batch(IReadOnlyList<SensorSample> sensors, params string[] failedCollectors) =>
         new(sensors, failedCollectors);
 
     // ---------------------------------------------------------------------

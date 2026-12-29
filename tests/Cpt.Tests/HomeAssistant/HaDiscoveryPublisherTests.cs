@@ -77,7 +77,7 @@ public class HaDiscoveryPublisherTests
         new(publisher, CreateMqttOptions(deviceName), CreateCollectorOptions(intervalSeconds), new CapturingDiscoveryLogger(), machineHostName: "TestHost");
 
     // Ticket #45: every collected sensor is power — the group follows the key's prefix.
-    private static HardwareSensor Sensor(string key, string name) =>
+    private static SensorSample Sensor(string key, string name) =>
         SamplingTestDoubles.Sensor(
             key,
             key.StartsWith("gpu-", StringComparison.Ordinal) ? ComponentGroup.Gpu

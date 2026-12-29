@@ -19,16 +19,16 @@ namespace Cpt.Tests.Sampling;
 /// </summary>
 public class SamplingWorkerFilterWiringTests
 {
-    private static readonly HardwareSensor CpuPower =
+    private static readonly SensorSample CpuPower =
         SamplingTestDoubles.Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
 
-    private static readonly HardwareSensor StoragePower =
+    private static readonly SensorSample StoragePower =
         SamplingTestDoubles.Sensor("storage-0.nvme0_power", ComponentGroup.Storage, SensorType.Power, 4.2, "NVMe 0 Power");
 
-    private static readonly HardwareSensor GpuPower =
+    private static readonly SensorSample GpuPower =
         SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 45.0, "GPU Core Power");
 
-    private static readonly HardwareSensor MbCpuPower =
+    private static readonly SensorSample MbCpuPower =
         SamplingTestDoubles.Sensor("motherboard-0.power1", ComponentGroup.Motherboard, SensorType.Power, 40.0, "CPU Power");
 
     private static CollectorOptions WithToggles(params (string Group, bool Enabled)[] toggles)

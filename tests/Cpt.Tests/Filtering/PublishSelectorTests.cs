@@ -20,13 +20,13 @@ namespace Cpt.Tests.Filtering;
 /// </summary>
 public class PublishSelectorTests
 {
-    private static readonly HardwareSensor AliasedCpu =
+    private static readonly SensorSample AliasedCpu =
         SamplingTestDoubles.Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
 
-    private static readonly HardwareSensor RawStorage =
+    private static readonly SensorSample RawStorage =
         SamplingTestDoubles.Sensor("storage-0.nvme0_power", ComponentGroup.Storage, SensorType.Power, 4.2, "NVMe 0 Power");
 
-    private static readonly HardwareSensor Overall =
+    private static readonly SensorSample Overall =
         SamplingTestDoubles.Sensor(
             "calculated.system.overall", ComponentGroup.Motherboard, SensorType.Power, 133.44,
             "System Overall Power", SensorKind.Calculated);

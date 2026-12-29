@@ -77,8 +77,8 @@ internal static class SensorDedupRules
     /// <param name="explicitlyEnabledKeys">Keys carrying an explicit
     /// <c>enabled: true</c> override — exempt from suppression (user intent wins).</param>
     /// <param name="diagnostics">The pipeline diagnostic list (appended to).</param>
-    public static IReadOnlyList<HardwareSensor> Apply(
-        IReadOnlyList<HardwareSensor> sensors,
+    public static IReadOnlyList<SensorSample> Apply(
+        IReadOnlyList<SensorSample> sensors,
         IReadOnlySet<string> explicitlyEnabledKeys,
         List<FilterDiagnostic> diagnostics)
     {
@@ -89,7 +89,7 @@ internal static class SensorDedupRules
         // Rule D1 — CPU power: the preferred source set (RAPL/LHM/fake package power).
         // Ticket #45: the pre-cut `sensor.Type == SensorType.Power` guard is gone —
         // every collected sensor is power, the check was vacuous.
-        HardwareSensor? preferredCpuPower = null;
+        SensorSample? preferredCpuPower = null;
         foreach (var sensor in sensors)
         {
             if (sensor.Component == ComponentGroup.Cpu)
@@ -104,7 +104,7 @@ internal static class SensorDedupRules
             return sensors; // no CPU power source → nothing for D1 to suppress
         }
 
-        var suppressed = new List<HardwareSensor>();
+        var suppressed = new List<SensorSample>();
         foreach (var sensor in sensors)
         {
             if (IsCpuPowerMotherboardChannel(sensor) && !explicitlyEnabledKeys.Contains(sensor.Key))
@@ -138,7 +138,7 @@ internal static class SensorDedupRules
     /// voltage named "CPU …" out of the rule) is gone with the non-power quantities —
     /// every sensor is power now.
     /// </summary>
-    private static bool IsCpuPowerMotherboardChannel(HardwareSensor sensor)
+    private static bool IsCpuPowerMotherboardChannel(SensorSample sensor)
     {
         if (sensor.Component != ComponentGroup.Motherboard)
         {

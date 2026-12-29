@@ -34,20 +34,20 @@ public class PowerPlausibilityGuardTests
 
     // Sensor shapes from the #53 machine session (real readings, elevated run):
     // package 35.35 W, GPU 108.39 W — genuine idle is distinctly non-zero.
-    private static HardwareSensor CpuZero(string role = "cpu_package_power") =>
+    private static SensorSample CpuZero(string role = "cpu_package_power") =>
         SamplingTestDoubles.Sensor($"cpu-0.{role}", ComponentGroup.Cpu, SensorType.Power, 0.0);
 
-    private static HardwareSensor CpuReal() =>
+    private static SensorSample CpuReal() =>
         SamplingTestDoubles.Sensor("cpu-0.cpu_package_power", ComponentGroup.Cpu, SensorType.Power, 35.35);
 
-    private static HardwareSensor GpuZero(string role = "gpu_package") =>
+    private static SensorSample GpuZero(string role = "gpu_package") =>
         SamplingTestDoubles.Sensor($"gpu-0.{role}", ComponentGroup.Gpu, SensorType.Power, 0.0);
 
-    private static HardwareSensor GpuReal() =>
+    private static SensorSample GpuReal() =>
         SamplingTestDoubles.Sensor("gpu-0.gpu_package", ComponentGroup.Gpu, SensorType.Power, 108.39);
 
     /// <summary>The #53 fabricated state: the cpu group's package + per-core SMU sensors, all 0.0 W.</summary>
-    private static IReadOnlyList<HardwareSensor> FabricatedZeroCpu(int sensorCount = 9) =>
+    private static IReadOnlyList<SensorSample> FabricatedZeroCpu(int sensorCount = 9) =>
         [.. Enumerable.Range(0, sensorCount).Select(index => CpuZero(index == 0 ? "cpu_package_power" : $"core_{index}_smu"))];
 
     [Fact]
@@ -58,7 +58,7 @@ public class PowerPlausibilityGuardTests
         Assert.Equal(3, K);
 
         var guard = new PowerPlausibilityGuard();
-        IReadOnlyList<HardwareSensor> cycle = FabricatedZeroCpu();
+        IReadOnlyList<SensorSample> cycle = FabricatedZeroCpu();
 
         Assert.Empty(guard.Evaluate(cycle, collectionComplete: true)); // cycle 1 — count 1
         Assert.Empty(guard.Evaluate(cycle, collectionComplete: true)); // cycle 2 — count 2 (K-1): no warn
@@ -78,7 +78,7 @@ public class PowerPlausibilityGuardTests
         // reading. It disproves the all-zero hypothesis (resets the streak) — it must
         // never be tolerated as zero.
         var guard = new PowerPlausibilityGuard();
-        IReadOnlyList<HardwareSensor> nearZero =
+        IReadOnlyList<SensorSample> nearZero =
             [SamplingTestDoubles.Sensor("cpu-0.cpu_package_power", ComponentGroup.Cpu, SensorType.Power, 0.001)];
 
         Assert.Empty(guard.Evaluate(FabricatedZeroCpu(2), collectionComplete: true)); // count 1
@@ -97,7 +97,7 @@ public class PowerPlausibilityGuardTests
         var guard = new PowerPlausibilityGuard();
         for (var cycle = 0; cycle < 5; cycle++)
         {
-            IReadOnlyList<HardwareSensor> mixed = [CpuZero(), CpuReal()];
+            IReadOnlyList<SensorSample> mixed = [CpuZero(), CpuReal()];
             Assert.Empty(guard.Evaluate(mixed, collectionComplete: true));
         }
     }
@@ -109,7 +109,7 @@ public class PowerPlausibilityGuardTests
         // neither counts toward K nor resets an existing streak, and a group that is
         // absent for the whole run never warns.
         var guard = new PowerPlausibilityGuard();
-        IReadOnlyList<HardwareSensor> gpuOnly = [GpuReal()];
+        IReadOnlyList<SensorSample> gpuOnly = [GpuReal()];
         for (var cycle = 0; cycle < 5; cycle++)
         {
             Assert.Empty(guard.Evaluate(gpuOnly, collectionComplete: true)); // cpu absent — no evidence, ever
@@ -145,7 +145,7 @@ public class PowerPlausibilityGuardTests
         // Two independently zero-filled groups produce two independent episode warnings
         // (one per group — the gate keys on the component group).
         var guard = new PowerPlausibilityGuard();
-        IReadOnlyList<HardwareSensor> allZero = [CpuZero(), GpuZero()];
+        IReadOnlyList<SensorSample> allZero = [CpuZero(), GpuZero()];
 
         Assert.Empty(guard.Evaluate(allZero, collectionComplete: true));
         Assert.Empty(guard.Evaluate(allZero, collectionComplete: true));

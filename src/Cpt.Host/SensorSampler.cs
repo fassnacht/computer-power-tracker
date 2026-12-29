@@ -23,7 +23,7 @@ namespace Cpt.Host;
 public sealed record SamplingOutcome
 {
     /// <inheritdoc cref="SamplingOutcome"/>
-    public required IReadOnlyList<HardwareSensor> Sensors { get; init; }
+    public required IReadOnlyList<SensorSample> Sensors { get; init; }
 
     /// <inheritdoc cref="SamplingOutcome"/>
     public required IReadOnlyList<string> DuplicateKeys { get; init; }
@@ -65,7 +65,7 @@ public static class SensorSampler
     {
         ArgumentNullException.ThrowIfNull(collectors);
 
-        var sensors = new List<HardwareSensor>();
+        var sensors = new List<SensorSample>();
         var failures = new List<CollectorFailure>();
 
         foreach (var collector in collectors)
@@ -104,7 +104,7 @@ public static class SensorSampler
     /// the <c>--list-sensors</c> listing and the sampling loop so both apply the identical
     /// duplicate-key guard.
     /// </summary>
-    public static IReadOnlyList<string> FindDuplicateKeys(IReadOnlyList<HardwareSensor> sensors)
+    public static IReadOnlyList<string> FindDuplicateKeys(IReadOnlyList<SensorSample> sensors)
     {
         ArgumentNullException.ThrowIfNull(sensors);
 

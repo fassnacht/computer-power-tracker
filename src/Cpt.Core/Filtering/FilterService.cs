@@ -78,7 +78,7 @@ public static class FilterService
     /// normalization) degrade to their defaults — pass-through.
     /// </param>
     /// <returns>The filtered/transformed set + diagnostics (see <see cref="FilterResult"/>).</returns>
-    public static FilterResult Filter(IReadOnlyList<HardwareSensor> rawSensors, CollectorOptions options)
+    public static FilterResult Filter(IReadOnlyList<SensorSample> rawSensors, CollectorOptions options)
     {
         ArgumentNullException.ThrowIfNull(rawSensors);
         ArgumentNullException.ThrowIfNull(options);
@@ -186,7 +186,7 @@ public static class FilterService
 
         // Final projection: fold the resolved overrides + multiplier into output sensors
         // (new instances — untouched survivors pass through as the original records).
-        var output = new List<HardwareSensor>(afterDedup.Count);
+        var output = new List<SensorSample>(afterDedup.Count);
         foreach (var survivor in afterDedup)
         {
             var sensor = survivor.Sensor;
@@ -296,7 +296,7 @@ public static class FilterService
     /// </summary>
     private static void ReportUnknownOverrideKeys(
         Dictionary<string, SensorOverrideOptions> overrides,
-        IReadOnlyList<HardwareSensor> rawSensors,
+        IReadOnlyList<SensorSample> rawSensors,
         List<FilterDiagnostic> diagnostics)
     {
         var rawKeys = rawSensors.Select(sensor => sensor.Key).ToHashSet(StringComparer.Ordinal);
@@ -409,7 +409,7 @@ public static class FilterService
     /// this runtime guard covers non-finite values and direct construction).
     /// </summary>
     private static OverrideResolution ResolveOverrides(
-        HardwareSensor sensor,
+        SensorSample sensor,
         SensorOverrideOptions? sensorOverride,
         List<FilterDiagnostic> diagnostics)
     {
@@ -557,7 +557,7 @@ public static class FilterService
     /// the raw sensor + its resolved overrides.</summary>
     /// <param name="Sensor">The raw input sensor (raw key intact — dedup keys off it).</param>
     /// <param name="Resolution">The resolved overrides (folded in by the projection).</param>
-    private sealed record Survivor(HardwareSensor Sensor, OverrideResolution Resolution);
+    private sealed record Survivor(SensorSample Sensor, OverrideResolution Resolution);
 
     /// <summary>
     /// The resolved override values of one sensor. <see cref="Applied"/> marks whether

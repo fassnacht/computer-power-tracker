@@ -83,13 +83,13 @@ public sealed class RaplCollector : ISensorCollector
     public string Name => CollectorName;
 
     /// <inheritdoc />
-    public Task<IReadOnlyList<HardwareSensor>> ReadAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<SensorSample>> ReadAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         if (!ComponentToggles.IsEnabled(_options, ComponentGroup.Cpu))
         {
-            return Task.FromResult<IReadOnlyList<HardwareSensor>>([]);
+            return Task.FromResult<IReadOnlyList<SensorSample>>([]);
         }
 
         var domains = DiscoverPackageDomains();
@@ -100,11 +100,11 @@ public sealed class RaplCollector : ISensorCollector
                 "rapl:no-domains",
                 "RAPL: no powercap energy domains found under '{Path}' — skipping CPU package power.",
                 PowerCapPath);
-            return Task.FromResult<IReadOnlyList<HardwareSensor>>([]);
+            return Task.FromResult<IReadOnlyList<SensorSample>>([]);
         }
 
         var hadPreviousReadings = _previousReadings.Count > 0;
-        var sensors = new List<HardwareSensor>(domains.Count);
+        var sensors = new List<SensorSample>(domains.Count);
         var currentReadings = new Dictionary<string, (long EnergyUj, long Timestamp)>(StringComparer.Ordinal);
         var frequency = _timeProvider.TimestampFrequency;
         var now = _timeProvider.GetTimestamp();
@@ -149,7 +149,7 @@ public sealed class RaplCollector : ISensorCollector
             }
 
             var powerWatts = deltaUj / 1_000_000.0 / ((double)elapsedTicks / frequency);
-            sensors.Add(new HardwareSensor
+            sensors.Add(new SensorSample
             {
                 Key = SensorKeys.Build(ComponentGroup.Cpu, index, "package_power"),
                 Component = ComponentGroup.Cpu,
@@ -169,7 +169,7 @@ public sealed class RaplCollector : ISensorCollector
                 currentReadings.Count);
         }
 
-        return Task.FromResult<IReadOnlyList<HardwareSensor>>(sensors);
+        return Task.FromResult<IReadOnlyList<SensorSample>>(sensors);
     }
 
     /// <summary>

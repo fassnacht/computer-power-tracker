@@ -58,7 +58,7 @@ internal sealed class OutageInjectingFakeCollector : ISensorCollector
     }
 
     /// <inheritdoc />
-    public async Task<IReadOnlyList<HardwareSensor>> ReadAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<SensorSample>> ReadAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         Interlocked.Increment(ref _readCount);
@@ -132,13 +132,13 @@ internal sealed class CalculatedTestFeedCollector : ISensorCollector
     public string Name => CollectorName;
 
     /// <inheritdoc />
-    public Task<IReadOnlyList<HardwareSensor>> ReadAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<SensorSample>> ReadAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        return Task.FromResult<IReadOnlyList<HardwareSensor>>(
+        return Task.FromResult<IReadOnlyList<SensorSample>>(
         [
-            new HardwareSensor
+            new SensorSample
             {
                 Key = OverallKey,
                 Component = ComponentGroup.Motherboard, // see the class remarks — fixture choice

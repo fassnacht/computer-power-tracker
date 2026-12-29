@@ -32,5 +32,5 @@ public interface ISensorCollector
     /// </summary>
     /// <param name="cancellationToken">Cancelation token; implementations should abort promptly.</param>
     /// <exception cref="OperationCanceledException">The token was canceled.</exception>
-    Task<IReadOnlyList<HardwareSensor>> ReadAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<SensorSample>> ReadAsync(CancellationToken cancellationToken = default);
 }

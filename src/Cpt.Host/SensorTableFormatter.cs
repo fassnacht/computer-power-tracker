@@ -24,7 +24,7 @@ public static class SensorTableFormatter
     /// (e.g. <c>1200</c>, <c>12.12</c>); negative zero renders as <c>0</c>.
     /// </summary>
     /// <returns>The table text; empty when <paramref name="sensors"/> is empty.</returns>
-    public static string Format(IReadOnlyList<HardwareSensor> sensors)
+    public static string Format(IReadOnlyList<SensorSample> sensors)
     {
         ArgumentNullException.ThrowIfNull(sensors);
 

@@ -21,12 +21,12 @@ public sealed record FilterResult
     /// The sensors that survived the pipeline, in input order, with every override and
     /// transform applied: <c>enabled: false</c> sensors and pattern/toggle/dedup drops
     /// are absent, <c>name</c>/<c>topic_key</c> overrides are resolved into
-    /// <see cref="HardwareSensor.Name"/>/<see cref="HardwareSensor.Key"/>, and the
-    /// multiplier is folded into <see cref="HardwareSensor.Value"/> — downstream
+    /// <see cref="SensorSample.Name"/>/<see cref="SensorSample.Key"/>, and the
+    /// multiplier is folded into <see cref="SensorSample.Value"/> — downstream
     /// (state publishing, HA discovery, the Phase 5 power estimation, #7) sees exactly
     /// this set.
     /// </summary>
-    public required IReadOnlyList<HardwareSensor> Sensors { get; init; }
+    public required IReadOnlyList<SensorSample> Sensors { get; init; }
 
     /// <summary>
     /// Everything the pipeline observed that the host should report (unknown/invalid

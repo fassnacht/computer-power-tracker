@@ -20,7 +20,7 @@ internal static class SamplingTestDoubles
     /// pass <see cref="SensorKind.Calculated"/> / <see cref="SensorKind.Estimated"/>
     /// explicitly.
     /// </summary>
-    public static HardwareSensor Sensor(
+    public static SensorSample Sensor(
         string key,
         ComponentGroup component,
         SensorType type,
@@ -63,18 +63,18 @@ internal static class SamplingTestDoubles
 /// </summary>
 internal sealed class StubSensorCollector : ISensorCollector
 {
-    private readonly Func<CancellationToken, Task<IReadOnlyList<HardwareSensor>>> _read;
+    private readonly Func<CancellationToken, Task<IReadOnlyList<SensorSample>>> _read;
     private int _readCount;
 
-    public StubSensorCollector(string name, Func<CancellationToken, Task<IReadOnlyList<HardwareSensor>>> read)
+    public StubSensorCollector(string name, Func<CancellationToken, Task<IReadOnlyList<SensorSample>>> read)
     {
         Name = name;
         _read = read;
     }
 
     /// <summary>Stub returning a fixed sensor set.</summary>
-    public StubSensorCollector(string name, params HardwareSensor[] sensors)
-        : this(name, _ => Task.FromResult<IReadOnlyList<HardwareSensor>>(sensors))
+    public StubSensorCollector(string name, params SensorSample[] sensors)
+        : this(name, _ => Task.FromResult<IReadOnlyList<SensorSample>>(sensors))
     {
     }
 
@@ -85,7 +85,7 @@ internal sealed class StubSensorCollector : ISensorCollector
     public int ReadCount => Volatile.Read(ref _readCount);
 
     /// <inheritdoc />
-    public Task<IReadOnlyList<HardwareSensor>> ReadAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<SensorSample>> ReadAsync(CancellationToken cancellationToken = default)
     {
         Interlocked.Increment(ref _readCount);
         return _read(cancellationToken);

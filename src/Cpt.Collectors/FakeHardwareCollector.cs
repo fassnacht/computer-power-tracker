@@ -79,11 +79,11 @@ public sealed class FakeHardwareCollector : ISensorCollector
     public string Name => CollectorName;
 
     /// <inheritdoc />
-    public Task<IReadOnlyList<HardwareSensor>> ReadAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<SensorSample>> ReadAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        var sensors = new List<HardwareSensor>(SensorTable.Length);
+        var sensors = new List<SensorSample>(SensorTable.Length);
         lock (_randomLock)
         {
             foreach (var descriptor in SensorTable)
@@ -93,7 +93,7 @@ public sealed class FakeHardwareCollector : ISensorCollector
                 // power-only cut every sensor is power and clamped.)
                 var value = Math.Max(0.0, descriptor.BaseValue + (_random.NextDouble() * 2.0 - 1.0) * descriptor.Jitter);
 
-                sensors.Add(new HardwareSensor
+                sensors.Add(new SensorSample
                 {
                     Key = SensorKeys.Build(descriptor.Component, 0, descriptor.Role),
                     Component = descriptor.Component,
@@ -104,7 +104,7 @@ public sealed class FakeHardwareCollector : ISensorCollector
             }
         }
 
-        return Task.FromResult<IReadOnlyList<HardwareSensor>>(sensors);
+        return Task.FromResult<IReadOnlyList<SensorSample>>(sensors);
     }
 
     private sealed record FakeSensorDescriptor(

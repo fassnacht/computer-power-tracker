@@ -138,7 +138,7 @@ if (cli.ListSensorsRequested)
 
     // One failing collector must not take down the listing: warn and continue with the
     // others (matters from ticket #3 on, where multiple platform collectors exist).
-    var sensors = new List<HardwareSensor>();
+    var sensors = new List<SensorSample>();
     var failedCollectors = 0;
     foreach (var collector in collectors)
     {

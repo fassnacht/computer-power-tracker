@@ -17,7 +17,7 @@ public class SensorAliasFormatterTests
     private const string GpuCoreKey = "gpu-0.core_power";
     private const string NvmeKey = "storage-0.nvme0_power";
 
-    private static HardwareSensor Sensor(string key) => new()
+    private static SensorSample Sensor(string key) => new()
     {
         Key = key,
         Component = key.StartsWith("cpu", StringComparison.Ordinal) ? ComponentGroup.Cpu

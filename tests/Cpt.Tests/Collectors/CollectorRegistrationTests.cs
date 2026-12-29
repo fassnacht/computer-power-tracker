@@ -117,7 +117,7 @@ public class CollectorRegistrationTests
     {
         public string Name => "stub";
 
-        public Task<IReadOnlyList<HardwareSensor>> ReadAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<HardwareSensor>>([]);
+        public Task<IReadOnlyList<SensorSample>> ReadAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<SensorSample>>([]);
     }
 }

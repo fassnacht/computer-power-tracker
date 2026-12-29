@@ -15,7 +15,7 @@ internal sealed class NullSensorPublisher : ISensorPublisher
     public bool IsEnabled => false;
 
     /// <inheritdoc />
-    public void Enqueue(IReadOnlyList<HardwareSensor> sensors)
+    public void Enqueue(IReadOnlyList<SensorSample> sensors)
     {
         // Publishing disabled: readings stay stdout-only (the sampling loop keeps logging them).
     }

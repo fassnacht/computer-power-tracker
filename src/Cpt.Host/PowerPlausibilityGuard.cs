@@ -7,7 +7,7 @@ namespace Cpt.Host;
 /// class. LibreHardwareMonitor zero-fills failed reads (absent PawnIO ring0 driver, or
 /// a driver device that denies the non-elevated token), so a power group can be
 /// published as nine fabricated 0.0 W sensors — indistinguishable from genuine zeros
-/// through the <see cref="HardwareSensor.Value"/> API (genuine idle is distinctly
+/// through the <see cref="SensorSample.Value"/> API (genuine idle is distinctly
 /// non-zero and varying: 0.85 W observed on the #53 machine). The guard watches the
 /// sampling loop's output per component group and, when ALL of a group's published
 /// sensors read EXACTLY 0.0 W for <see cref="ConsecutiveZeroCycles"/> consecutive
@@ -105,7 +105,7 @@ internal sealed class PowerPlausibilityGuard
     /// The caller (the sampling worker) logs them — the guard decides, the loop owns
     /// the log (the established posture).
     /// </returns>
-    public IReadOnlyList<ZeroEpisodeWarning> Evaluate(IReadOnlyList<HardwareSensor> sensors, bool collectionComplete)
+    public IReadOnlyList<ZeroEpisodeWarning> Evaluate(IReadOnlyList<SensorSample> sensors, bool collectionComplete)
     {
         ArgumentNullException.ThrowIfNull(sensors);
 

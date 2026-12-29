@@ -70,9 +70,9 @@ public class ComponentGroupTests
     }
 
     [Fact]
-    public void HardwareSensor_UnitIsDerivedFromType()
+    public void SensorSample_UnitIsDerivedFromType()
     {
-        var sensor = new HardwareSensor
+        var sensor = new SensorSample
         {
             Key = SensorKeys.Build(ComponentGroup.Gpu, 0, "core_power"),
             Component = ComponentGroup.Gpu,

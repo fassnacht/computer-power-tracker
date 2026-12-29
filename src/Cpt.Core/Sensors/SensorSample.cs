@@ -12,7 +12,7 @@ namespace Cpt.Core.Sensors;
 /// must follow.
 /// </para>
 /// </summary>
-public sealed record HardwareSensor
+public sealed record SensorSample
 {
     /// <summary>
     /// Normalized, stable sensor key (e.g. <c>cpu-0.package_power0</c>, or — calculated

@@ -42,7 +42,7 @@ public class MqttPublisherOptionsTests
     private static MqttPublisher CreatePublisher(MqttOptions options, MqttPublisherTuning tuning) =>
         new(options, new CapturingPublisherLogger(), tuning);
 
-    private static HardwareSensor Sensor(string key, double value) =>
+    private static SensorSample Sensor(string key, double value) =>
         SamplingTestDoubles.Sensor(key, ComponentGroup.Cpu, SensorType.Power, value, key);
 
     [Fact]

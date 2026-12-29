@@ -17,10 +17,10 @@ namespace Cpt.Tests.Mqtt;
 /// </summary>
 public class MqttPublishingWorkerWiringTests
 {
-    private static readonly HardwareSensor CpuPower =
+    private static readonly SensorSample CpuPower =
         SamplingTestDoubles.Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
 
-    private static readonly HardwareSensor GpuPower =
+    private static readonly SensorSample GpuPower =
         SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 45.0, "GPU Core Power");
 
     // Ticket #88: the publish config that restores the PRE-#88 visibility posture (every

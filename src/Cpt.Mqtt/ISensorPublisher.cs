@@ -37,7 +37,7 @@ public interface ISensorPublisher
     /// failures (the sampling loop does) should use the <see cref="SensorBatch"/> overload
     /// so downstream consumers can distinguish collector failure from vanished sensors.
     /// </remarks>
-    void Enqueue(IReadOnlyList<HardwareSensor> sensors);
+    void Enqueue(IReadOnlyList<SensorSample> sensors);
 
     /// <summary>
     /// Hands one sampling cycle's sensor batch — including the collection-completeness

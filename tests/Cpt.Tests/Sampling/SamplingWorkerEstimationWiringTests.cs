@@ -29,13 +29,13 @@ namespace Cpt.Tests.Sampling;
 /// </summary>
 public class SamplingWorkerEstimationWiringTests
 {
-    private static readonly HardwareSensor CpuPower =
+    private static readonly SensorSample CpuPower =
         SamplingTestDoubles.Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
 
-    private static readonly HardwareSensor GpuPower =
+    private static readonly SensorSample GpuPower =
         SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 45.0, "GPU Core Power");
 
-    private static readonly HardwareSensor BoardPower =
+    private static readonly SensorSample BoardPower =
         SamplingTestDoubles.Sensor("motherboard-0.power1", ComponentGroup.Motherboard, SensorType.Power, 10.0, "Board Power");
 
     private static readonly string OverallKey = SamplingWorker.OverallSensorKey; // calculated.system.overall
