@@ -15,7 +15,7 @@ A lightweight, portable telemetry collector that reads hardware **power** data (
 │ Hardware sensors            │        │              │        │ Home Assistant  │
 │  CPU (RAPL/MSR)             │        │              │ MQTT   │  (auto-discover)│
 │  GPU (amdgpu/NVML/LHM)      ├──────►│ MQTT broker  ├──────►│  energy dashboard│
-│  Motherboard (hwmon/WMI)    │        │              │        │  & more         │
+│  Motherboard (hwmon/LHM)    │        │              │        │  & more         │
 └─────────────────────────────┘        └──────────────┘        └─────────────────┘
            │                                  ▲
            ▼                                  │
@@ -46,10 +46,11 @@ It reports — per platform and per power source — whether the source **exists
 VM/container, unsupported hardware), which sensor keys the collectors **would publish** from
 the readable sources (power sensors only, as a dry run — e.g. `cpu-0.package_power`,
 `gpu-0.core_power`), and a **coverage note**: what is measured directly from hardware versus
-what a future loss model would estimate (planned, roadmap Phase 5). Known collection gaps
-are reported as *present, not collected* (e.g. a battery — present, but the product does
-not collect power-supply sensors) instead of silently disappearing; the nouveau/radeon
-GPU-power gap is a separate, deliberate case — see [Known limitations](#known-limitations).
+what the loss model estimates (shipped in v0.4.0, #7 — estimated values are not part of the
+diagnosis). Known collection gaps are reported as *present, not collected* (e.g. a battery —
+present, but the product does not collect power-supply sensors) instead of silently
+disappearing; the nouveau/radeon GPU-power gap is a separate, deliberate case — see
+[Known limitations](#known-limitations).
 
 The diagnosis is **read-only and config-free**: it never reads or writes the YAML config,
 contacts no broker and starts no sampling loop — so it also works when the config is missing

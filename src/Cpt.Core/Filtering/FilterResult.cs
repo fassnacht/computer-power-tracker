@@ -23,7 +23,7 @@ public sealed record FilterResult
     /// are absent, <c>name</c>/<c>topic_key</c> overrides are resolved into
     /// <see cref="HardwareSensor.Name"/>/<see cref="HardwareSensor.Key"/>, and the
     /// multiplier is folded into <see cref="HardwareSensor.Value"/> — downstream
-    /// (state publishing, HA discovery, the future Phase 5 estimation) sees exactly
+    /// (state publishing, HA discovery, the Phase 5 power estimation, #7) sees exactly
     /// this set.
     /// </summary>
     public required IReadOnlyList<HardwareSensor> Sensors { get; init; }

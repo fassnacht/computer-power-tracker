@@ -21,9 +21,9 @@ public static class DiagnoseFormatter
         Directly measured: every sensor key above is backed by a hardware sensor or counter
         on this machine (RAPL power is derived from energy-counter deltas over the sampling
         interval, not a direct watt reading).
-        Not measured (planned): the overall power draw will combine the measured sum with a
-        loss model (VRM efficiency + fixed watts for components without sensors — RAM,
-        storage, fans, USB); that estimation model is roadmap Phase 5 (#7) — no estimated
+        Not measured: the overall power draw combines the measured sum with a loss model
+        (VRM efficiency + fixed watts for components without sensors — RAM, storage,
+        fans, USB); that estimation shipped in v0.4.0 (#7) — no estimated
         values are part of this report.
         Note: this diagnosis verifies readability only; it reports no sample values.
         The dry-run keys assume the default collector.components toggles — non-default
