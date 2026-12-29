@@ -28,7 +28,9 @@ public sealed record CliParseResult
 /// <summary>
 /// Minimal command-line parsing for the host. Ticket #1 added <c>--config</c>
 /// (plus <c>-h</c>/<c>--help</c>); ticket #2 added <c>--list-sensors</c>; ticket #46 added
-/// <c>--diagnose</c>. Further options land with their own tickets.
+/// <c>--diagnose</c>. Further options land with their own tickets. Ticket #17: <c>--help</c>
+/// has the top precedence — it wins over <c>--diagnose</c>, <c>--list-sensors</c> and over
+/// any parse error (including a broken <c>--config</c>).
 /// </summary>
 public static class CliParser
 {
@@ -82,6 +84,7 @@ public static class CliParser
         var helpRequested = false;
         var listSensorsRequested = false;
         var diagnoseRequested = false;
+        string? error = null;
         var warnings = new List<string>();
 
         for (var i = 0; i < args.Length; i++)
@@ -104,13 +107,16 @@ public static class CliParser
             {
                 if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
                 {
-                    return new CliParseResult
-                    {
-                        Error = $"{ConfigOption} requires a path argument (e.g. {ConfigOption} /path/to/config.yaml)",
-                    };
+                    // Ticket #17: remember the error and keep parsing instead of returning
+                    // early — a -h/--help later in the argument list must still be seen,
+                    // because --help wins over any parse error (top precedence). The
+                    // "--"-prefixed next argument is NOT consumed: it stays a flag.
+                    error ??= $"{ConfigOption} requires a path argument (e.g. {ConfigOption} /path/to/config.yaml)";
                 }
-
-                configPath = args[++i];
+                else
+                {
+                    configPath = args[++i];
+                }
             }
             else if (arg.StartsWith(ConfigOption + "=", StringComparison.Ordinal))
             {
@@ -126,9 +132,25 @@ public static class CliParser
             }
         }
 
-        if (configPath is not null && string.IsNullOrWhiteSpace(configPath))
+        if (error is null && configPath is not null && string.IsNullOrWhiteSpace(configPath))
         {
-            return new CliParseResult { Error = $"{ConfigOption} requires a non-empty path" };
+            error = $"{ConfigOption} requires a non-empty path";
+        }
+
+        // Ticket #17: --help (-h) has the top documented precedence — it wins over
+        // --diagnose, --list-sensors and (since #17) over a --config parse error too.
+        // Program.cs prints the usage and exits 0 whenever HelpRequested is set, so a
+        // broken --config must never swallow the help flag.
+        if (helpRequested)
+        {
+            return new CliParseResult
+            {
+                ConfigPath = configPath,
+                HelpRequested = true,
+                ListSensorsRequested = listSensorsRequested,
+                DiagnoseRequested = diagnoseRequested,
+                Warnings = warnings,
+            };
         }
 
         return new CliParseResult
@@ -138,6 +160,7 @@ public static class CliParser
             ListSensorsRequested = listSensorsRequested,
             DiagnoseRequested = diagnoseRequested,
             Warnings = warnings,
+            Error = error,
         };
     }
 }
