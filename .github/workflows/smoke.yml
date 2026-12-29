@@ -96,6 +96,12 @@ jobs:
             fake_hardware: true
           logging:
             level: information
+          # v0.6.0 publish defaults: {aliased hardware} + calculated (raw unaliased
+          # off, formula ALL-OR-NOTHING). The aliases map the fake-hardware keys to
+          # the formula parts so the formula resolves and the cycle publishes.
+          aliases:
+            cpu-0.package_power0: cpu_power
+            gpu-0.core_power: gpu_power
           YAML
 
       - name: Write fake-hardware config (windows)
@@ -109,6 +115,12 @@ jobs:
             fake_hardware: true
           logging:
             level: information
+          # v0.6.0 publish defaults: {aliased hardware} + calculated (raw unaliased
+          # off, formula ALL-OR-NOTHING). The aliases map the fake-hardware keys to
+          # the formula parts so the formula resolves and the cycle publishes.
+          aliases:
+            cpu-0.package_power0: cpu_power
+            gpu-0.core_power: gpu_power
           '@ | Set-Content -Path cfg/config.yaml -Encoding utf8
 
       - name: Run binary, assert output & graceful shutdown (unix)
@@ -126,12 +138,14 @@ jobs:
           cat out.txt
           echo "--- exit code: $EXIT ---"
           grep -q "Cycle 1" out.txt
-          grep -q "cpu-0\." out.txt
+          grep -q "calculated\.system\.overall" out.txt
+          grep -q "cpu-0\.package_power0" out.txt
+          grep -q "gpu-0\.core_power" out.txt
           if [ "$EXIT" -ne 0 ]; then
             echo "graceful shutdown failed: exit code $EXIT"
             exit 1
           fi
-          echo "SMOKE OK ($RID): cycles logged, sensor keys present, graceful shutdown (exit 0)"
+          echo "SMOKE OK ($RID): cycles logged, v0.6.0 publish keys present, graceful shutdown (exit 0)"
 
       - name: Run binary, assert output (windows)
         if: runner.os == 'Windows'
@@ -148,5 +162,7 @@ jobs:
           Write-Host "--- output ---"
           Write-Host $content
           if ($content -notmatch 'Cycle 1') { throw 'missing cycle output' }
-          if ($content -notmatch 'cpu-0\.') { throw 'missing sensor keys' }
-          Write-Host "SMOKE OK ($rid): cycles logged, sensor keys present"
+          if ($content -notmatch 'calculated\.system\.overall') { throw 'missing calculated overall' }
+          if ($content -notmatch 'cpu-0\.package_power0') { throw 'missing aliased CPU sensor key' }
+          if ($content -notmatch 'gpu-0\.core_power') { throw 'missing aliased GPU sensor key' }
+          Write-Host "SMOKE OK ($rid): cycles logged, v0.6.0 publish keys present"
