@@ -1,0 +1,551 @@
+using Cpt.Collectors;
+using Cpt.Core.Configuration;
+using Cpt.Core.Estimation;
+using Cpt.HomeAssistant;
+using Cpt.Host;
+using Cpt.Mqtt;
+using Cpt.Tests.Mqtt;
+using Cpt.Tests.Sampling;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using MQTTnet.Protocol;
+
+namespace Cpt.Tests.EndToEnd;
+
+/// <summary>
+/// The end-to-end pipeline suite (ticket #8): the WHOLE product pipeline — fake hardware
+/// collector → sampling loop → filter pipeline → power estimation → MQTT publishing →
+/// Home Assistant discovery — runs IN-PROCESS against MQTTnet's embedded broker (no
+/// docker, no network, no real hardware; deterministic on every platform and CI runner).
+/// <para>
+/// <b>Wiring:</b> the production DI extensions (<c>AddMqttPublishing</c>,
+/// <c>AddHomeAssistantDiscovery</c>, <c>AddHostedService&lt;SamplingWorker&gt;</c>) in the
+/// production registration order (publishing → discovery → sampling; stop order is the
+/// reverse), with the fault-injecting fake registered as the single <c>ISensorCollector</c>.
+/// The non-production seams: the embedded broker on a random free loopback port, the pinned
+/// device identity (config <c>mqtt.device_name</c> — a production feature, so the runner's
+/// hostname never leaks into the topics) and <see cref="OutageInjectingFakeCollector"/>'s
+/// fault knobs. The config is built as the same <see cref="AppOptions"/> POCO graph the YAML
+/// loader produces (the loader itself is covered by the configuration tests).
+/// </para>
+/// <para>
+/// <b>Timing posture (the repo's hard-won convention — ticket #61's flake classes):</b>
+/// every wait is cycle-count-driven — broker-side state groups (one shared timestamp = one
+/// sampling cycle), the collector's attempted-read count, or the broker-side capture of
+/// the FIFO-LAST discovery config (the estimate config is the startup burst's last
+/// message — its capture implies every prior config was captured AND the drain queue is
+/// empty: the deterministic settle signal; the drain's pending count empties one
+/// publish-round-trip BEFORE the last capture, so it is NOT a settle signal — it only
+/// settles the steady-state test's no-new-configs-expected checks). The sampling interval
+/// is the config-validated minimum (1 s), the first cycle runs immediately at startup; no
+/// assertion depends on wall-clock pacing. The episode arithmetic of every wait is traced
+/// in the comments (the shape of <c>SamplingWorkerWarningDedupTests</c> / the #42
+/// integration test).
+/// </para>
+/// <para>
+/// <b>Scenarios:</b>
+/// <list type="number">
+/// <item><description>The happy path: fake sensors (with the filter pipeline's exclude
+/// glob + name/multiplier overrides applied) and the estimation sensor reach the broker as
+/// state topics + retained discovery configs; the estimation formula is verified from the
+/// cycle's own published values; graceful shutdown announces <c>offline</c> cleanly.</description></item>
+/// <item><description>Steady state: the loop keeps publishing (new cycle groups), the
+/// discovery configs do NOT flood (first-seen-keys-only), and the estimation recomputes
+/// from each cycle's live jittered values.</description></item>
+/// <item><description>Ticket #42 through the full loop: a failing collector freezes the
+/// discovery absence counting (NO entity removal during the outage — the pre-#42 behavior
+/// would have destroyed every entity of the failing collector), the loop survives and keeps
+/// warning (ticket #19: exactly one plain warning), and after recovery only the GENUINELY
+/// vanished sensor is removed (2-cycle grace) while the estimate follows it out of the sum.</description></item>
+/// </list>
+/// </para>
+/// </summary>
+public class EndToEndPipelineTests
+{
+    // The fake sensor set (FakeHardwareCollector's table) after the E2E filter config:
+    // sata is excluded (glob), the cpu package sensor carries the name+multiplier override.
+    // Internal: the harness's config factory builds the same filter config from these keys.
+    internal const string CpuPackageKey = "cpu-0.package_power0";
+    internal const string CpuCoreKey = "cpu-0.core_power0";
+    internal const string GpuKey = "gpu-0.core_power";
+    internal const string NvmeKey = "storage-0.nvme0_power";
+    internal const string SataKey = "storage-0.sata0_power"; // excluded — must NEVER be published
+    internal static readonly string EstimateKey = PowerEstimator.EstimatedTotalPowerKey; // motherboard-0.estimated_total_power
+
+    /// <summary>The keys every complete cycle publishes (4 measured + the estimate).</summary>
+    private static readonly string[] PublishedKeys = [CpuPackageKey, CpuCoreKey, GpuKey, NvmeKey, EstimateKey];
+
+    // The default estimation config (EstimationOptions defaults): efficiency 0.9, fixed
+    // watts ram 5 + storage 3 + fans 4 + usb_peripherals 2 = 14 W.
+    private const double Efficiency = 0.9;
+    private const double FixedWatts = 14.0;
+
+    [Fact]
+    public async Task FullPipeline_FakeHardwareThroughEstimationToBroker_StatesDiscoveryAndGracefulShutdown()
+    {
+        await using var pipeline = await EndToEndPipeline.StartAsync("cpt-e2e-main");
+        var broker = pipeline.Broker;
+
+        // CYCLE ARITHMETIC: the worker's first cycle runs immediately at startup (the
+        // PeriodicTimer fires its first tick right away); a complete cycle is a group of 5
+        // states sharing ONE timestamp (4 measured sensors + the estimation sensor).
+        //
+        // The discovery-settle conjunct is the broker-side FIFO-LAST signal, NOT the
+        // drain's pending count: the drain dequeues a config BEFORE awaiting its publish,
+        // so "pending count == 0" is observable one publish-round-trip before the last
+        // config's broker-side capture — a ~ms window against the 10 ms poll grid, the
+        // load-dependent flake class #61 tracks. The estimate config is the FIFO-LAST
+        // message of the startup burst (SamplingWorker appends the estimate last; the
+        // single-consumer FIFO drain publishes it last), so its CAPTURE implies every
+        // prior config was captured AND the queue is empty. (The #42-style ">= 2 configs
+        // per topic" fix does NOT transfer here: the startup config count is
+        // nondeterministic — 5 vs 10, the connect-vs-cycle-1 race — which is exactly why
+        // the FIFO-last ESTIMATE signal, not a per-topic count, is the right one.)
+        await SamplingTestDoubles.WaitUntilAsync(
+            () => GroupedCycles(broker).Any(group => group.Count == PublishedKeys.Length)
+                 && broker.CapturedDiscovery.Any(message => message.Topic == DiscoveryTopicOf(EstimateKey)),
+            timeoutMilliseconds: 5000,
+            because: "cycle 1 (4 measured sensors + the estimate) should reach the broker, and the FIFO-last estimate config's capture implies every discovery config of the burst was captured");
+
+        // --- Cycle 1's state payloads: the full contract per sensor. ---
+        var cycle1 = GroupedCycles(broker).First(group => group.Count == PublishedKeys.Length);
+        var samples = cycle1.ToDictionary(sample => SensorKeyOf(sample.Topic), sample => sample);
+        Assert.Equal(PublishedKeys.Length, samples.Count);
+        Assert.False(samples.ContainsKey(SataKey), "the exclude glob must keep the excluded sensor out of the published set");
+
+        foreach (var key in PublishedKeys)
+        {
+            var sample = samples[key];
+            Assert.Equal(StateTopicOf(key), sample.Topic);
+            Assert.Equal("W", sample.Unit); // Power type → unit W (SensorTypeExtensions)
+            Assert.Equal("power", sample.Type); // the payload's lower-cased type string
+        }
+
+        // Names: the override folded into the cpu package sensor (stage 3), the rest carry
+        // the collector's names, the estimate the fixed one.
+        Assert.Equal("CPU Package (E2E)", samples[CpuPackageKey].Name);
+        Assert.Equal("CPU Core Power", samples[CpuCoreKey].Name);
+        Assert.Equal("GPU Core Power", samples[GpuKey].Name);
+        Assert.Equal("NVMe 0 Power", samples[NvmeKey].Name);
+        Assert.Equal("Estimated Total Power", samples[EstimateKey].Name);
+
+        // Components (the payload's group keys).
+        Assert.Equal("cpu", samples[CpuPackageKey].Component);
+        Assert.Equal("cpu", samples[CpuCoreKey].Component);
+        Assert.Equal("gpu", samples[GpuKey].Component);
+        Assert.Equal("storage", samples[NvmeKey].Component);
+        Assert.Equal("motherboard", samples[EstimateKey].Component);
+
+        // Broker-side message flags: mqtt.retain defaults to true, mqtt.qos defaults to 1,
+        // everything published by the pinned client.
+        foreach (var key in PublishedKeys)
+        {
+            var first = broker.CapturedStates.First(message => message.Topic == StateTopicOf(key));
+            Assert.True(first.Retain, "mqtt.retain defaults to true — states are retained");
+            Assert.Equal(MqttQualityOfServiceLevel.AtLeastOnce, first.Qos);
+            Assert.Equal("cpt-e2e-main", first.ClientId);
+        }
+
+        // Values: the fake collector's seeded jitter bands (base ± jitter — see
+        // FakeHardwareCollector's table), with the cpu package sensor's published value
+        // being the CALIBRATED one (the filter's multiplier folded in: 62.5 ± 8 → ×2).
+        Assert.InRange(samples[CpuPackageKey].Value, 109.0, 141.0); // (62.5 ± 8) × 2
+        Assert.InRange(samples[CpuCoreKey].Value, 42.0, 54.0); // 48 ± 6
+        Assert.InRange(samples[GpuKey].Value, 270.0, 300.0); // 285 ± 15
+        Assert.InRange(samples[NvmeKey].Value, 3.2, 5.2); // 4.2 ± 1
+
+        // The estimation formula — verified against the SAME cycle's published values (the
+        // estimation input is the publishable set): (Σ measured / efficiency) + fixed watts.
+        // This pins the whole estimation path broker-side: filter → estimate → inject → publish.
+        var measured = samples[CpuPackageKey].Value + samples[CpuCoreKey].Value + samples[GpuKey].Value + samples[NvmeKey].Value;
+        Assert.Equal(measured / Efficiency + FixedWatts, samples[EstimateKey].Value, precision: 6);
+
+        // --- Discovery configs (the HA contract, broker-side): one per published sensor. ---
+        var gpuRaw = broker.CapturedDiscovery.First(message => message.Topic == DiscoveryTopicOf(GpuKey));
+        var gpuConfig = DiscoveryConfigPayload.FromCaptured(gpuRaw);
+        Assert.True(gpuRaw.Retain, "discovery configs are always retained (HA needs them after a restart)");
+        Assert.Equal("GPU Core Power", gpuConfig.Name);
+        Assert.Equal($"cpt_{EndToEndPipeline.HostSegment}_{GpuKey}", gpuConfig.UniqueId); // the RAW key (dots kept)
+        Assert.Equal(StateTopicOf(GpuKey), gpuConfig.StateTopic); // the state topic the entity subscribes to
+        Assert.Equal("{{ value_json.value }}", gpuConfig.ValueTemplate); // extracts the numeric reading
+        Assert.Equal("W", gpuConfig.UnitOfMeasurement);
+        Assert.Equal("power", gpuConfig.DeviceClass);
+        Assert.Equal("measurement", gpuConfig.StateClass);
+        Assert.Equal($"cpt/{EndToEndPipeline.HostSegment}/availability", gpuConfig.AvailabilityTopic);
+        Assert.Equal(30, gpuConfig.ExpireAfter); // max(3 × 1 s interval, the 30 s floor)
+        Assert.Equal("computer-power-tracker", gpuConfig.Origin.Name);
+        Assert.Equal("https://github.com/fassnacht/computer-power-tracker", gpuConfig.Origin.SupportUrl);
+        Assert.Equal(["computer-power-tracker-" + EndToEndPipeline.HostSegment], gpuConfig.Device.Identifiers);
+        Assert.Equal("E2E Test Host", gpuConfig.Device.Name); // the pinned mqtt.device_name
+        Assert.Equal("computer-power-tracker", gpuConfig.Device.Manufacturer);
+        Assert.False(string.IsNullOrWhiteSpace(gpuConfig.Device.Model), "the model carries the platform family + architecture");
+        Assert.StartsWith("0.4.0", gpuConfig.Device.SwVersion, StringComparison.Ordinal); // the assembly version
+
+        // The estimation sensor reaches discovery like ANY other sensor (ticket #7's
+        // "no further wiring" contract) — and the override's resolved name/topic show up.
+        var estimateConfig = DiscoveryConfigPayload.FromCaptured(
+            broker.CapturedDiscovery.First(message => message.Topic == DiscoveryTopicOf(EstimateKey)));
+        Assert.Equal("Estimated Total Power", estimateConfig.Name);
+        Assert.Equal($"cpt_{EndToEndPipeline.HostSegment}_{EstimateKey}", estimateConfig.UniqueId);
+        Assert.Equal("power", estimateConfig.DeviceClass);
+        var cpuConfig = DiscoveryConfigPayload.FromCaptured(
+            broker.CapturedDiscovery.First(message => message.Topic == DiscoveryTopicOf(CpuPackageKey)));
+        Assert.Equal("CPU Package (E2E)", cpuConfig.Name); // the override folded into the config too
+
+        // The excluded sensor has NO discovery config — and never had one.
+        Assert.DoesNotContain(broker.CapturedDiscovery, message => message.Topic.Contains("sata0_power", StringComparison.Ordinal));
+
+        // --- Availability: 'online' (retained) announced on the first connect. ---
+        var online = Assert.Single(broker.CapturedAvailability, message => message.Payload == MqttTopicLayout.OnlinePayload);
+        Assert.Equal($"cpt/{EndToEndPipeline.HostSegment}/availability", online.Topic);
+        Assert.True(online.Retain, "availability announcements are retained for late subscribers");
+
+        // --- Graceful shutdown: the host stops in REVERSE registration order (sampling
+        // stops enqueuing first, discovery next, the publisher winds down last): the
+        // publisher drains, announces 'offline' explicitly and disconnects cleanly — the
+        // last-will never fires for a planned stop (ticket #4's contract, end to end). ---
+        await pipeline.StopHostAsync();
+        var availability = broker.CapturedAvailability;
+        Assert.Equal(MqttTopicLayout.OnlinePayload, availability[0].Payload);
+        Assert.Equal(MqttTopicLayout.OfflinePayload, availability[^1].Payload);
+        Assert.Equal(2, availability.Count); // 'online' on connect + explicit 'offline' — no last will
+    }
+
+    [Fact]
+    public async Task SteadyState_CyclesKeepPublishing_WithoutDiscoveryConfigFlood()
+    {
+        await using var pipeline = await EndToEndPipeline.StartAsync("cpt-e2e-steady");
+        var broker = pipeline.Broker;
+
+        // Two COMPLETE cycles (groups of 5 states — one shared timestamp per cycle): the
+        // loop keeps publishing, and the estimation recomputes from each cycle's LIVE
+        // (jittered) values — the formula holds for every complete cycle group observed.
+        await SamplingTestDoubles.WaitUntilAsync(
+            () => GroupedCycles(broker).Count(group => group.Count == PublishedKeys.Length) >= 2,
+            timeoutMilliseconds: 8000,
+            because: "at least two complete cycles should reach the broker (1 s interval)");
+
+        foreach (var cycle in GroupedCycles(broker).Where(group => group.Count == PublishedKeys.Length))
+        {
+            var samples = cycle.ToDictionary(sample => SensorKeyOf(sample.Topic), sample => sample);
+            var measured = samples[CpuPackageKey].Value + samples[CpuCoreKey].Value + samples[GpuKey].Value + samples[NvmeKey].Value;
+            Assert.Equal(measured / Efficiency + FixedWatts, samples[EstimateKey].Value, precision: 6);
+        }
+
+        // No config flood: discovery configs are queued for FIRST-SEEN keys only — after
+        // the initial burst settled, later cycles add nothing. The settle signal is
+        // deterministic (the drain loop's pending count back to zero), not a wall-clock
+        // window.
+        await SamplingTestDoubles.WaitUntilAsync(
+            () => pipeline.Discovery.PendingConfigCount == 0,
+            timeoutMilliseconds: 5000,
+            because: "the discovery drain loop should have published everything queued");
+        var configsAfterSettle = broker.CapturedDiscovery.Count;
+
+        // A third complete cycle lands, the drain settles again — the broker-side config
+        // count must be UNCHANGED (no per-cycle re-publish, no reconnect re-queue).
+        await SamplingTestDoubles.WaitUntilAsync(
+            () => GroupedCycles(broker).Count(group => group.Count == PublishedKeys.Length) >= 3,
+            timeoutMilliseconds: 8000,
+            because: "a third complete cycle should reach the broker");
+        await SamplingTestDoubles.WaitUntilAsync(
+            () => pipeline.Discovery.PendingConfigCount == 0,
+            timeoutMilliseconds: 5000,
+            because: "the drain loop should be idle again (later cycles queued no new configs)");
+
+        Assert.Equal(configsAfterSettle, broker.CapturedDiscovery.Count);
+    }
+
+    [Fact]
+    public async Task FailingCollector_NoRemovalDuringTheOutage_RemovalOnlyForTheGenuinelyVanishedSensor()
+    {
+        await using var pipeline = await EndToEndPipeline.StartAsync("cpt-e2e-outage");
+        var broker = pipeline.Broker;
+        var collector = pipeline.Collector;
+
+        // PHASE A — complete collection (cycle 1 + settled discovery): the per-topic
+        // config counts are snapshotted for the outage-phase invariance check. The
+        // settle conjunct is the broker-side FIFO-LAST estimate capture (same rationale
+        // as scenario 1's cycle-1 wait): the drain's pending count empties one
+        // publish-round-trip BEFORE the last config's broker-side capture — the snapshot
+        // below must not undercount the estimate topic by 1 (the invariance check
+        // compares every topic's count against it).
+        await SamplingTestDoubles.WaitUntilAsync(
+            () => GroupedCycles(broker).Any(group => group.Count == PublishedKeys.Length)
+                 && broker.CapturedDiscovery.Any(message => message.Topic == DiscoveryTopicOf(EstimateKey)),
+            timeoutMilliseconds: 5000,
+            because: "cycle 1 should publish, and the FIFO-last estimate config's capture implies the whole discovery burst was captured (the snapshot must be complete)");
+        var configsPerTopic = broker.CapturedDiscovery
+            .GroupBy(message => message.Topic)
+            .ToDictionary(group => group.Key, group => group.Count());
+
+        // PHASE B — THE OUTAGE (ticket #42 through the full loop): the fake collector
+        // starts failing. CYCLE ARITHMETIC (1 s period, first cycle immediate): waiting for
+        // read 5 means reads 1-5 were ATTEMPTED — cycles 1-4 COMPLETED (cycle 5 in flight).
+        // The flag is set right after phase A (< 1 s in), so at worst cycle 2 slipped in
+        // before it: reads 3-5 fail → cycles 3 AND 4 completed with failed batches — ≥ 2
+        // incomplete cycles enqueued, past the 2-cycle removal grace window. A pre-#42 loop
+        // would have removed every tracked entity by now. (The failed cycles' batches are
+        // not EMPTY: the estimator's zero-power posture keeps the fixed-watts-only estimate
+        // in the cycle — it does not affect the removal freeze asserted below.)
+        collector.FailReads(fail: true);
+        await SamplingTestDoubles.WaitUntilAsync(
+            () => collector.ReadCount >= 5,
+            timeoutMilliseconds: 10000,
+            because: "cycles 2-5 must run (the outage must not kill the loop)");
+
+        // The outage is the user-facing Warning condition (ticket #19's dedup gate): the
+        // FIRST failing cycle (2 or 3 — whichever ran after the flag was set) logged it
+        // immediately; identical repeats are suppressed until the backoff re-report
+        // (cycle ~12 — well past this test). Happens-before: the warning of cycles 2-3 was
+        // logged before those cycles completed, and cycles 1-4 have completed (read 5 ran).
+        var failureWarnings = pipeline.LoggerProvider.Entries
+            .Where(entry => entry.Level == LogLevel.Warning && entry.Message.Contains("failed to read sensors", StringComparison.Ordinal))
+            .ToList();
+        Assert.Single(failureWarnings);
+        Assert.Contains("Collector 'fake' failed to read sensors", failureWarnings[0].Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("(repeated", failureWarnings[0].Message, StringComparison.Ordinal); // the first occurrence, not a re-report
+
+        // Deterministic internal lines FIRST (the established #42 pattern): the freeze held
+        // the removals back INSIDE the discovery layer — nothing was queued, nothing untracked.
+        Assert.DoesNotContain(pipeline.Discovery.PendingConfigs, config => config.Payload.Length == 0);
+        foreach (var key in PublishedKeys)
+        {
+            Assert.True(pipeline.Discovery.TrackedSensors.ContainsKey(key), $"the freeze must keep '{key}' tracked during the outage");
+        }
+
+        // Broker-side quiet window (the #42 integration test's shape): the in-flight cycle 5
+        // enqueue is ALSO incomplete (frozen) — nothing about the discovery topics can
+        // change during the outage.
+        await Task.Delay(500);
+        Assert.DoesNotContain(broker.CapturedDiscovery, message => message.Payload.Length == 0);
+        foreach (var (topic, count) in configsPerTopic)
+        {
+            Assert.Equal(count, broker.CapturedDiscovery.Count(message => message.Topic == topic));
+        }
+
+        // PHASE C — RECOVERY: collection is complete again, but the nvme sensor GENUINELY
+        // vanished (simulated: the fake no longer reports it). The freeze retained no
+        // progress (nvme was present in every pre-outage cycle — absence count zero), so
+        // counting resumes from zero: the 2-cycle grace window applies post-recovery, then
+        // the removal (EMPTY retained payload — HA's documented mechanism) reaches the broker.
+        collector.FailReads(fail: false);
+        collector.SuppressKeys(NvmeKey);
+
+        await SamplingTestDoubles.WaitUntilAsync(
+            () => broker.CapturedDiscovery.Any(message => message.Topic == DiscoveryTopicOf(NvmeKey) && message.Payload.Length == 0 && message.Retain),
+            timeoutMilliseconds: 10000,
+            because: "the vanished sensor's removal should reach the broker after the 2-cycle grace window");
+
+        // Internal state after the removal: ONLY the genuinely vanished sensor is gone.
+        Assert.DoesNotContain(NvmeKey, pipeline.Discovery.TrackedSensors.Keys);
+        foreach (var key in PublishedKeys.Where(key => key != NvmeKey))
+        {
+            Assert.True(pipeline.Discovery.TrackedSensors.ContainsKey(key), $"'{key}' is still present — it must not be removed");
+        }
+
+        // No OTHER entity was removed (the outage froze everything; only nvme truly vanished).
+        Assert.DoesNotContain(
+            broker.CapturedDiscovery,
+            message => message.Payload.Length == 0 && message.Topic != DiscoveryTopicOf(NvmeKey));
+
+        // The pipeline resumed: the recovery cycles publish the REMAINING sensors + the
+        // recomputed estimate. Cycle groups are unambiguous by size (5 before the outage,
+        // 4 after — nvme is gone from the published set). The estimate follows the vanished
+        // sensor out of the sum.
+        await SamplingTestDoubles.WaitUntilAsync(
+            () => GroupedCycles(broker).Any(group => group.Count == PublishedKeys.Length - 1),
+            timeoutMilliseconds: 8000,
+            because: "a complete recovery cycle (3 measured sensors + the estimate) should reach the broker");
+
+        var recoveryCycle = GroupedCycles(broker).First(group => group.Count == PublishedKeys.Length - 1);
+        var recoverySamples = recoveryCycle.ToDictionary(sample => SensorKeyOf(sample.Topic), sample => sample);
+        Assert.DoesNotContain(NvmeKey, recoverySamples.Keys);
+        var measured = recoverySamples[CpuPackageKey].Value + recoverySamples[CpuCoreKey].Value + recoverySamples[GpuKey].Value;
+        Assert.Equal(measured / Efficiency + FixedWatts, recoverySamples[EstimateKey].Value, precision: 6);
+    }
+
+    /// <summary>The captured states grouped into sampling cycles (one shared timestamp per cycle).</summary>
+    private static IReadOnlyList<IReadOnlyList<StateSample>> GroupedCycles(EmbeddedBroker broker) =>
+        CapturedStateSamples.GroupByCycle(broker.CapturedStates);
+
+    /// <summary>The sensor key of a state topic (<c>&lt;prefix&gt;/&lt;host&gt;/&lt;key&gt;/state</c>).</summary>
+    private static string SensorKeyOf(string stateTopic)
+    {
+        var parts = stateTopic.Split('/');
+        return parts[2];
+    }
+
+    private static string StateTopicOf(string sensorKey) =>
+        MqttTopicLayout.StateTopic("cpt", EndToEndPipeline.HostSegment, sensorKey);
+
+    // HA's discovery-topic matcher accepts [a-zA-Z0-9_-] — every key's single '.' becomes
+    // '_' (the builder's sanitizing; collision-free for the scheme's keys — see
+    // HaDiscoveryConfigBuilder).
+    private static string DiscoveryTopicOf(string sensorKey) =>
+        $"homeassistant/sensor/{EndToEndPipeline.HostSegment}/{sensorKey.Replace('.', '_')}/config";
+}
+
+/// <summary>
+/// The end-to-end harness (ticket #8): one embedded broker + one fully wired production
+/// host (fake-hardware collector → sampling loop → filter → estimation → MQTT publisher →
+/// HA discovery) per test. The registration order mirrors <c>Program.cs</c> (publishing →
+/// discovery → sampling; the generic host constructs ALL hosted services before starting
+/// any — the discovery subscriptions are in place before the first connect — and stops in
+/// reverse order, so sampling stops enqueuing before the publisher winds down). The
+/// collector is the fault-injecting fake registered as the single <see cref="ISensorCollector"/>.
+/// </summary>
+internal sealed class EndToEndPipeline : IAsyncDisposable
+{
+    /// <summary>The pinned device identity (config <c>mqtt.device_name</c>) — the topic host
+    /// segment, the derived client id and the HA device all derive from it
+    /// (<see cref="DeviceIdentity"/>); sanitized: "E2E Test Host" → "e2e_test_host". The
+    /// runner's hostname never leaks into the assertions.</summary>
+    private const string DeviceName = "E2E Test Host";
+
+    /// <summary>The sanitized host segment every topic of the suite carries
+    /// (<see cref="MqttTopicLayout.SanitizeHostSegment"/>: spaces collapse to <c>_</c>).</summary>
+    public const string HostSegment = "e2e_test_host";
+
+    private EndToEndPipeline(IHost host, EmbeddedBroker broker, OutageInjectingFakeCollector collector, EndToEndLoggerProvider loggerProvider)
+    {
+        Host = host;
+        Broker = broker;
+        Collector = collector;
+        LoggerProvider = loggerProvider;
+        Discovery = host.Services.GetRequiredService<HaDiscoveryPublisher>(); // the SAME instance the host runs
+    }
+
+    /// <summary>The running host (start the suite's lifecycle through it; stopping goes through
+    /// <see cref="StopHostAsync"/> so the graceful-shutdown contract is observable and idempotent).</summary>
+    public IHost Host { get; }
+
+    /// <summary>The embedded broker (broker-side capture of every publish + disconnect).</summary>
+    public EmbeddedBroker Broker { get; }
+
+    /// <summary>The fault-injecting fake-hardware collector the host registered.</summary>
+    public OutageInjectingFakeCollector Collector { get; }
+
+    /// <summary>The capturing logger provider (every host log event).</summary>
+    public EndToEndLoggerProvider LoggerProvider { get; }
+
+    /// <summary>The discovery publisher instance (its test seams assert the internal tracking state).</summary>
+    public HaDiscoveryPublisher Discovery { get; }
+
+    private bool _stopped;
+
+    /// <summary>
+    /// Stops the host through the graceful-shutdown contract (reverse registration order:
+    /// sampling stops enqueuing, discovery next, the publisher drains + announces
+    /// <c>offline</c> + disconnects cleanly last). Idempotent — <see cref="DisposeAsync"/>
+    /// calls it when the test did not stop the host itself.
+    /// </summary>
+    public async Task StopHostAsync()
+    {
+        if (_stopped)
+        {
+            return;
+        }
+
+        _stopped = true;
+        await Host.StopAsync(CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Starts a broker + the fully wired host on it. The client id is pinned per test (the
+    /// broker is per-test too, but the pinned id keeps the broker-side <c>ClientId</c>
+    /// assertions exact).
+    /// </summary>
+    public static async Task<EndToEndPipeline> StartAsync(string clientId)
+    {
+        var port = MqttTestInfrastructure.GetFreeTcpPort();
+        var broker = await EmbeddedBroker.StartAsync(port);
+        IHost? host = null;
+        try
+        {
+            var options = CreateOptions(port, clientId);
+            var collector = new OutageInjectingFakeCollector();
+            var loggerProvider = new EndToEndLoggerProvider();
+
+            host = new HostBuilder()
+                .ConfigureServices(services =>
+                {
+                    services.AddLogging(logging => logging.AddProvider(loggerProvider));
+                    services.AddOptions<AppOptions>().Configure(configured => configured.CopyFrom(options));
+                    // The hardware source: the fault-injecting fake (wrapping the REAL seeded
+                    // FakeHardwareCollector — same name/key space). Registered directly instead
+                    // of via AddSensorCollectors: the production fake-selection branch is
+                    // unit-covered (CollectorRegistrationTests), and the E2E needs the fault
+                    // knobs on the collector the loop reads.
+                    services.AddSingleton<ISensorCollector>(collector);
+                    services.AddMqttPublishing(options.Mqtt);
+                    services.AddHomeAssistantDiscovery(options);
+                    services.AddHostedService<SamplingWorker>();
+                })
+                .Build();
+
+            var pipeline = new EndToEndPipeline(host, broker, collector, loggerProvider);
+            await host.StartAsync(CancellationToken.None);
+            return pipeline;
+        }
+        catch
+        {
+            host?.Dispose(); // a partially built/started host must not leak its services (test failure path)
+            await broker.DisposeAsync();
+            throw;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await StopHostAsync(); // stops the host (reverse order) if still running
+        Host.Dispose(); // disposes the DI container
+        await Broker.DisposeAsync();
+    }
+
+    /// <summary>
+    /// The E2E config — the same <see cref="AppOptions"/> graph the YAML loader produces,
+    /// with the production feature <c>mqtt.device_name</c> pinning the identity:
+    /// <list type="bullet">
+    /// <item><description>literal loopback IPv4 + the random free port (the established
+    /// broker pattern — "localhost" must never resolve to ::1 first);</description></item>
+    /// <item><description>the 1 s sampling interval (the config-validated minimum —
+    /// production-faithful pacing; the first cycle runs immediately);</description></item>
+    /// <item><description>the filter pipeline exercised end to end: the exclude glob drops
+    /// the fake's zero-value SATA edge case, the override folds a name + a 2× multiplier
+    /// into the cpu package sensor (the published value is the calibrated one).</description></item>
+    /// </list>
+    /// </summary>
+    private static AppOptions CreateOptions(int port, string clientId) => new()
+    {
+        Mqtt = new MqttOptions
+        {
+            Host = "127.0.0.1",
+            Port = port,
+            DeviceName = DeviceName,
+            ClientId = clientId,
+            TopicPrefix = "cpt",
+            Qos = 1,
+            Retain = true,
+        },
+        Collector = new CollectorOptions
+        {
+            IntervalSeconds = 1,
+            FakeHardware = true,
+            SensorFilters = new SensorFilterOptions
+            {
+                Exclude = [EndToEndPipelineTests.SataKey],
+                Overrides =
+                {
+                    [EndToEndPipelineTests.CpuPackageKey] = new SensorOverrideOptions
+                    {
+                        Name = "CPU Package (E2E)",
+                        Multiplier = 2.0,
+                    },
+                },
+            },
+        },
+        Estimation = new EstimationOptions(), // defaults: enabled, efficiency 0.9, fixed watts 5+3+4+2 = 14
+    };
+}
