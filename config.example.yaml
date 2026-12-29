@@ -202,10 +202,12 @@ aliases: {}
 # Assistant discovery configs). The DEFAULT publish set is {aliased hardware sensors}
 # ∪ {calculated sensors}: the sensors the `aliases` section maps + the formula's
 # overall (calculated.system.overall). Raw UNALIASED hardware sensors are OFF by
-# default (a fresh install without aliases publishes the overall only, once estimation
-# resolves) and can be turned back on later — `hardware: true` below. The gate is
-# purely downstream: the filter pipeline, the plausibility guard and the formula
-# engine all see the pre-gate sets.
+# default and can be turned back on later — `hardware: true` below. A fresh install
+# WITHOUT aliases publishes NOTHING, though: the formula is ALL-OR-NOTHING (#53) and
+# its parts are fed 1:1 by aliased sensors, so without aliases the engine never
+# resolves — no overall, and no aliased sensors either. The gate is purely
+# downstream: the filter pipeline, the plausibility guard and the formula engine all
+# see the pre-gate sets.
 publish:
   # Raw (unaliased) hardware sensors — OFF by default. true publishes them. This
   # toggle governs the RAW sensors ONLY: aliased ones ride the `aliases` toggle
