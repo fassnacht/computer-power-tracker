@@ -40,7 +40,9 @@ namespace Cpt.Tests.Diagnose;
 /// stability when a domain's energy counter is unreadable (slot kept, key index unchanged).</description></item>
 /// <item><description><b>GPU mirror</b>: AMD card discovery + fallback chain, cross-vendor
 /// instance continuation, index slots kept for unreadable cards and unsupported nvidia-smi
-/// rows, tool-present-but-query-failed.</description></item>
+/// rows, tool-present-but-query-failed — plus the #32 gap shapes' key-space silence that
+/// #64's new reporting lines must preserve (radeon slot-keeping; iccsense nouveau power
+/// never leaking into the dry run).</description></item>
 /// <item><description><b>LHM mirror</b> (#60 — the Windows surface, the last standalone
 /// mirror without a guard): the power-only cut's membership rule (temp/fan/voltage-only nodes
 /// confer nothing — this mirror's D1-class rule), null-valued readings keeping group index
@@ -663,5 +665,49 @@ public class MirrorContractTests
 
         var (published, dryRun) = await RunLhmAsync(monitor);
         AssertContract(published, dryRun, "cpu-0.cpu_package_power", "gpu-0.gpu_package");
+    }
+
+    /// <summary>
+    /// Radeon card (#32 gap shape, #64 reporting): the collector discovers it (PCI 0x1002)
+    /// but every power read misses — the radeon hwmon chip carries no power channel — so the
+    /// card keeps its gpu-0 slot and the nvidia-smi row continues at gpu-1 on BOTH sides.
+    /// Drift detection: if the probe's driver-aware reporting starts claiming keys for a
+    /// radeon card (or drops the card's slot), the diff fails; the literal pins the
+    /// slot-keeping agreement that #64's new label/detail lines must not disturb.
+    /// </summary>
+    [Fact]
+    public async Task Gpu_RadeonCard_KeepsIndexSlot_BothSidesAgree()
+    {
+        using var fixture = new SysFsFixture();
+        fixture.WriteFile("class/drm/card0/device/vendor", "0x1002");
+        fixture.WriteFile("class/drm/card0/device/hwmon/hwmon0/name", "radeon");
+        fixture.WriteFile("class/drm/card0/device/hwmon/hwmon0/temp1_input", "61000"); // #32 verified shape:
+        fixture.WriteFile("class/drm/card0/device/hwmon/hwmon0/pwm1", "128"); // temperature/PWM/
+        fixture.WriteFile("class/drm/card0/device/hwmon/hwmon0/freq1_input", "840000000"); // frequency/voltage
+        fixture.WriteFile("class/drm/card0/device/hwmon/hwmon0/in0_input", "1050"); // — and NO power file
+
+        var (published, dryRun) = await RunGpuAsync(fixture, "42.5", nvidiaToolOnPath: true);
+        AssertContract(published, dryRun, "gpu-1.core_power");
+    }
+
+    /// <summary>
+    /// iccsense nouveau card (#32 shape, #64 surfacing): the kernel DOES expose
+    /// power1_input on the nouveau hwmon chip — but the collector never discovers 0x10de,
+    /// so neither side may publish it, and the probe's new NOT COLLECTED line consumes no
+    /// instance index (the smi row stays gpu-0). Drift detection: if the probe's nouveau
+    /// line starts claiming the iccsense power — or consumes an index slot, shifting the
+    /// smi key — the diff fails. This is the contract math for #64's reporting lines.
+    /// </summary>
+    [Fact]
+    public async Task Gpu_NouveauIccsensePower_NeverLeaksToKeys_BothSidesAgree()
+    {
+        using var fixture = new SysFsFixture();
+        fixture.WriteFile("class/drm/card0/device/vendor", "0x10de");
+        fixture.WriteFile("class/drm/card0/device/hwmon/hwmon0/name", "nouveau");
+        fixture.WriteFile("class/drm/card0/device/hwmon/hwmon0/temp1_input", "52000");
+        fixture.WriteFile("class/drm/card0/device/hwmon/hwmon0/power1_input", "65000000"); // exists — deliberately not collected (#32)
+
+        var (published, dryRun) = await RunGpuAsync(fixture, "42.5", nvidiaToolOnPath: true);
+        AssertContract(published, dryRun, "gpu-0.core_power"); // the smi row — the nouveau line contributed nothing and took no slot
     }
 }

@@ -95,8 +95,9 @@ When several one-shot modes are combined, `--help` wins over `--diagnose`, which
   The gap is deliberate: even an iccsense card's `power1_input` is not read, and readings
   that are missing or unreadable are **skipped, never zero-filled**. The hwmon collector
   skips `nouveau`/`radeon` chips so they never collide with the GPU key space. `--diagnose`
-  reports a radeon card as not-readable under a generic "(amdgpu)" label, and does not
-  surface nouveau cards in the GPU section — a labeling improvement is tracked in #64.
+  labels a radeon card by its hwmon chip name ("(radeon)"), reports it not-readable (its chip
+  carries no power channel), and surfaces nouveau cards in the GPU section as deliberately
+  not collected (#64).
   Workaround: use the `amdgpu` driver (supported AMD cards) or the proprietary NVIDIA
   driver.
 
