@@ -70,8 +70,10 @@ Sources checked:
   `nvidia-smi` (presence and readability are reported separately), battery/power-supply
   presence (informational).
 - **Windows:** LibreHardwareMonitor availability (with the reported reason when it cannot
-  load — VMs and non-admin accounts are the common cases), per-node power sensors, and
-  battery presence (informational; the WMI system-info fallback (#36) for the
+  load — VMs and non-admin accounts are the common cases), per-node power sensors (a node
+  whose every power sensor reads exactly 0 W is flagged as a suspect zero-filled reading —
+  the known case is an absent PawnIO driver — instead of being presented as ordinary data,
+  #56), and battery presence (informational; the WMI system-info fallback (#36) for the
   LHM-cannot-load case is identity-only — CPU model and OS name, no battery data).
   CPU-side sensors additionally need the PawnIO ring0 driver — see
   [Windows requirements](#windows-cpu-power-sensors-need-the-pawnio-driver).
@@ -108,7 +110,7 @@ The config file lives at:
 - **Linux / macOS:** `~/.config/computer-power-tracker/config.yaml`
 - **Windows:** `%USERPROFILE%\.config\computer-power-tracker\config.yaml`
 
-A default config file is written on first run if none exists. To use a different file, pass `--config <path>` or set the `CPT_CONFIG_PATH` environment variable — precedence: `--config` > `CPT_CONFIG_PATH` > default location.
+A default config file is written on first run if none exists at the default location: it carries the full commented schema (the same schema as [config.example.yaml](config.example.yaml)) with the built-in defaults, and on Unix it is created owner-only (directory `700`, file `600` — the config will hold MQTT credentials). Missing keys fall back to the built-in defaults; unknown keys are ignored with a warning; an invalid value aborts startup with a clear message. To use a different file, pass `--config <path>` or set the `CPT_CONFIG_PATH` environment variable — precedence: `--config` > `CPT_CONFIG_PATH` > default location.
 
 Minimal working example:
 
@@ -127,7 +129,7 @@ logging:
   level: information
 ```
 
-See [config.example.yaml](config.example.yaml) for the full schema — MQTT auth/TLS, Home Assistant discovery, per-sensor filtering & calibration, and the power-estimation loss model.
+The annotated [config.example.yaml](config.example.yaml) is the full schema reference: every option with its default, validation range and pitfalls — MQTT auth/TLS, sampling, component toggles, per-sensor filtering & calibration, the power-estimation loss model and logging. A drift-guarded test keeps its option coverage and default values in sync with the code — coverage or default-value drift fails the build.
 
 ### MQTT
 
@@ -135,6 +137,13 @@ See [config.example.yaml](config.example.yaml) for the full schema — MQTT auth
 - **`device_name`** — friendly name for THIS device: when set, it replaces the machine hostname in the topic `<host>` segment (and in the default `client_id` below), e.g. `work-laptop` instead of `DESKTOP-ABC123`; it is sanitized like a hostname. Empty (default) = machine hostname. Naming disambiguation: `host` is the **broker** address; `device_name` is **this device's** identity in topics.
 - **`client_id`** — empty by default, which derives a per-device id `computer-power-tracker-<device_name or hostname>`: several machines can share one broker without kicking each other off (identical client ids mean broker-side session takeover). Set an explicit `client_id` only when a fixed id is required, e.g. for broker ACLs — note that strictly-conformant MQTT 3.1.1 brokers may cap client ids at 23 bytes (the derived id exceeds that), so such brokers need an explicit short id.
 - **`tls` + `ca_certificate`** — `tls: true` validates the broker certificate with the OS trust store. For self-signed or private-CA brokers, point `ca_certificate` at a PEM file containing the CA certificate; a missing, unreadable or invalid file aborts startup (fail fast — a silently ignored CA setting is worse than none). `ca_certificate` requires `tls: true`. Note: the PEM's certificate **replaces** the OS trust store for the connection (it becomes the sole trust anchor) — use the issuing CA certificate (or the self-signed server certificate). Acceptance is decided against this anchor in managed code: a peer certificate that chains to it is trusted even when the platform's TLS stack reports a chain error (Windows' Schannel handshake validation does not consult custom trust stores during the handshake); a hostname mismatch is always rejected.
+
+### Collector & filtering
+
+- **`interval_seconds`** (default `10`, must be ≥ 1) — sampling interval in seconds. The first cycle runs immediately at startup; a config change takes effect on restart (no hot reload).
+- **`fake_hardware`** (default `false`) — demo mode: a deterministic set of fake power sensors instead of hardware access, on every platform (see [Demo](#demo-try-it-without-hardware) below).
+- **`components`** — coarse on/off per component group (`cpu`, `gpu`, `motherboard`, `storage`; all enabled by default; groups missing from the config stay enabled). A disabled group is absolute: no sensor-filter override can re-admit its sensors.
+- **`sensor_filters`** — per-sensor level: `include`/`exclude` globs matched against the sensor key (`*`/`?`, case-sensitive; include beats exclude, a non-empty include list is a whitelist) and per-sensor `overrides` keyed by sensor key (`enabled`, `topic_key`, `name`, `multiplier` calibration). Pipeline order: component toggles → patterns → overrides → default dedup rules (which suppress double-counted sources, e.g. a motherboard CPU-power channel when RAPL package power is available). The full grammar, validation rules and examples live in [config.example.yaml](config.example.yaml).
 
 ### Power estimation
 
@@ -149,6 +158,42 @@ estimate = (sum of the measured power sensors / vrm_efficiency) + sum(fixed_watt
 - **`fixed_watts`** — watt estimates for components without sensors (`ram`, `storage`, `fans`, `usb_peripherals`; defaults 5/3/4/2 W). Summed as configured; `0` disables a component. These are added **unadjusted** — the knob is specifically the VRM's efficiency.
 
 The measured sum is the **deduplicated, post-filter power set** (the `collector.sensor_filters` pipeline output — the estimator sums power sensors only). **No power sensors** available (e.g. a machine without RAPL) → the estimate is the fixed watts only, with a warning log (once per run). The estimate is injected as a regular sensor and flows through the same publishing/discovery machinery — an explicit `topic_key` override resolving to `motherboard-0.estimated_total_power` wins over the estimate (with a warning), so the estimate is never a duplicate topic/entity.
+
+### Logging
+
+- **`level`** (default `information`) — one of `verbose`, `debug`, `information`, `warning`, `error`, `fatal` (case-insensitive). Every sampling cycle logs one Information event — a short summary plus the aligned sensor table; `debug` additionally logs every sensor as an individual line.
+- Repeated collector warnings are deduplicated, not spammed (#19): the first occurrence of each distinct condition (a failing collector, duplicate sensor keys) logs immediately; identical repeats are suppressed and re-reported with a repeat count after an exponentially growing backoff; a condition that clears is forgotten, so it re-surfaces with a fresh warning. Filter/estimation diagnostics follow the same once-per-run posture.
+
+## Demo: try it without hardware
+
+`collector.fake_hardware: true` replaces hardware access with a deterministic set of fake power sensors — the whole pipeline (filtering, estimation, MQTT publishing, Home Assistant discovery) runs on top of them. It works on every supported platform: the release smoke tests run the published binaries exactly this way on native Windows/Linux/macOS runners.
+
+A minimal demo config — pure stdout, no broker:
+
+```yaml
+mqtt:
+  enabled: false        # no broker contact at all
+collector:
+  fake_hardware: true
+  interval_seconds: 1   # a fast cycle for the demo
+```
+
+```sh
+computer-power-tracker --config demo.yaml
+```
+
+Every second the log shows one cycle: the fake sensors (`cpu-0.package_power0`, `cpu-0.core_power0`, `gpu-0.core_power`, `storage-0.nvme0_power`, `storage-0.sata0_power`) plus the estimated total (`motherboard-0.estimated_total_power`), as an aligned table. Values jitter around fixed base values from a seeded random source — reproducible sequences, no hardware involved. Point `mqtt.host` at a real broker (and drop `enabled: false`) to watch the full path — retained state topics, availability and Home Assistant discovery entities (see [MQTT topic layout](#mqtt-topic-layout)).
+
+## Command-line options
+
+| Option | Purpose |
+|---|---|
+| `--config <path>` | Load the configuration from `<path>` instead of the default location (precedence: `--config` > `CPT_CONFIG_PATH` > default). |
+| `--list-sensors` | Print all currently discovered sensors as a table (key, component group, type, value, unit, name) and exit. Works with `collector.fake_hardware`; a failing collector is warned about and skipped, duplicate keys across collectors are flagged. It bypasses the sampling loop — and with it filtering and estimation — so it is the quickest "is my hardware visible at all?" check. |
+| `--diagnose` | One-shot power-source capability report — see [Diagnose](#diagnose-what-can-this-machine-monitor) above. |
+| `-h`, `--help` | Show usage and exit. |
+
+When several one-shot modes are combined, `--help` wins over `--diagnose`, which wins over `--list-sensors`. Unrecognized arguments are ignored with a warning.
 
 ## Install
 
@@ -196,6 +241,11 @@ GPU power is unaffected (it rides the user-mode ADL/NVAPI paths).
 signed — or run the LibreHardwareMonitor GUI once: it prompts to install PawnIO on
 first start.
 
+When the LibreHardwareMonitor monitor cannot open at all (VMs, locked-down systems),
+CPT collects no Windows hardware sensors and logs one Information line with the basic
+system identity (CPU model, OS name) via a WMI fallback (#36) — identity context only,
+no sensors and no fabricated values.
+
 ## Building from source
 
 Requires the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0).
@@ -231,7 +281,7 @@ Download prebuilt executables from the [Releases](https://github.com/fassnacht/c
 - [x] Phase 3 — Home Assistant MQTT discovery (PR #40, ships with v0.4.0)
 - [x] Phase 4 — Sensor filter pipeline: component toggles, globs, overrides, dedup (PR #43, ships with v0.4.0; #45 removed the original "types" axis before shipping — the power-only product decision)
 - [x] **Power-only MVP (v0.4.0):** full cut to power telemetry (#45), power estimation (#7, pulled forward from Phase 5), the `--diagnose` capability report (#46)
-- [ ] Phase 5 — E2E tests & docs (#8, #9)
+- [x] Phase 5 — E2E tests & docs (#8, #9)
 - [ ] Phase 7 — macOS support, service installation & polish (v0.8.0 → v1.0.0)
 
 ## MQTT topic layout
@@ -245,6 +295,42 @@ Download prebuilt executables from the [Releases](https://github.com/fassnacht/c
 The `<host>` segment is the sanitized device identity — `mqtt.device_name` when set, else the machine hostname — and the default `client_id` derives from the same value (see [Configuration](#configuration) above), so topics and broker sessions of several machines stay cleanly separated.
 
 Sensor keys follow the scheme `<component>-<index>.<role>` (e.g. `cpu-0.package_power0`, `gpu-0.core_power`) and are single MQTT topic levels by design: `-` and `.` are neither level separators nor wildcards, so a key never breaks the layout above or subscription filters. The state topic uses the raw key — Home Assistant subscribes to the exact topic string carried in the discovery payload. The discovery topic is the exception: HA's discovery topic matcher only accepts `[a-zA-Z0-9_-]` in the host/key levels and silently ignores configs on topics containing anything else, so its `<host>` and `<sensor-key>` levels are sanitized (`.` → `_`): `cpu-0.package_power0` is discovered via `homeassistant/sensor/<host>/cpu-0_package_power0/config` while its state stays on `<topic_prefix>/<host>/cpu-0.package_power0/state`. Entity unique ids (`cpt_<host>_<sensor-key>`) also keep the raw dotted key — they accept any characters and identify the entity stably.
+
+### State payloads
+
+Every state topic carries one JSON object (culture-invariant, camelCase keys):
+
+```json
+{
+  "value": 62.5,
+  "unit": "W",
+  "type": "power",
+  "name": "CPU Package Power",
+  "component": "cpu",
+  "timestamp": "2026-12-29T09:00:00+00:00"
+}
+```
+
+- **`value`** — the reading; **`unit`** — fixed per sensor type (`W` for every sensor: the product is power-only, #45).
+- **`type`** — the sensor type, lower-cased (today the only value is `power`).
+- **`name`** — the resolved display name (a filter `name` override is folded in); **`component`** — the component-group key (`cpu`, `gpu`, `motherboard`, `storage` — the estimate is a `motherboard` sensor).
+- **`timestamp`** — the cycle's UTC timestamp; all sensors of one sampling cycle share it.
+
+The whole contract — topics, payload shape, availability/LWT semantics, discovery configs — is pinned end-to-end by the integration suite (fake hardware → in-process broker, #8): states, flags and the estimation formula are verified broker-side, and a graceful shutdown is asserted to leave exactly one `online` + one `offline` announcement (no last will).
+
+### Availability, QoS & retain
+
+- **Availability** (`<topic_prefix>/<host>/availability`): `online` is announced (retained) on every successful connect and reconnect. The client registers a **last will**: the broker publishes `offline` (retained) there when the client disconnects **unexpectedly** (crash, network loss, broker-side disconnect). A **graceful stop** works differently: CPT flushes buffered states, explicitly publishes `offline` and disconnects normally — the will never fires for a planned stop. Both cases leave the same retained `offline` payload on the topic, so `offline` alone does not distinguish a planned stop from an unexpected disconnect.
+- **QoS / retain**: state messages use `mqtt.qos` (default `1`) and `mqtt.retain` (default `true`). Availability announcements and Home Assistant discovery configs are **always retained** (late subscribers — e.g. HA after a restart — must see them); discovery configs use the configured QoS.
+- **Offline buffering**: states collected while the broker is unreachable accumulate in a bounded queue (default 1000 states, oldest dropped first) and are flushed on reconnect; connection attempts retry with exponential backoff + jitter (capped at 30 s). A full queue is warned about once per episode.
+
+### Home Assistant discovery
+
+Every published sensor gets a retained discovery config — sensors appear in HA without manual configuration — and all configs are re-published on every successful (re)connect (the recovery path for configs whose publish failed during a connection loss):
+
+- **Payload**: `name` (resolved display name), `unique_id` `cpt_<host>_<raw-key>` (a stable entity identity — deliberately NOT derived from `topic_prefix`, so changing the state-topic prefix never orphans HA entities), `state_topic` (the raw-key state topic), `value_template` `{{ value_json.value }}`, `unit_of_measurement` `W`, `device_class` `power`, `state_class` `measurement`, `availability_topic`, `expire_after`, plus `origin`/`device` blocks (project name, device identity, OS + architecture, app version).
+- **`expire_after`** = max(3 × `interval_seconds`, 30 s floor) — HA marks the entity unavailable after that long without a state update (two missed cycles still count as available; a 1 s-interval setup must not flap on a single hiccup).
+- **Ghost-entity removal**: a sensor that vanishes from the published set (hardware removal, filter/toggle change) has its discovery config removed — an empty retained payload, HA's documented removal mechanism — after **2 consecutive absent cycles** (one cycle is usually a transient glitch). While any collector is failing, absence counting is **frozen** (#42): a whole-collector outage must never remove its entities and destroy HA history; counting resumes on the next complete cycle, retaining pre-outage absence progress. Removal is per-run: retained configs of a PREVIOUS run (e.g. a component toggled off before a restart) are not removed by this mechanism.
 
 ## Contributing
 

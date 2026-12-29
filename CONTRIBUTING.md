@@ -23,19 +23,20 @@ Thanks for your interest in contributing!
 
 ```
 src/
-  Cpt.Core/           domain models, aggregation, estimation
+  Cpt.Core/           domain models, config, filter pipeline, power estimation
   Cpt.Collectors/     platform hardware collectors (Linux, Windows, fake)
   Cpt.Mqtt/           MQTT publishing (broker connection, states, availability/LWT)
   Cpt.HomeAssistant/  Home Assistant MQTT discovery (rides the Cpt.Mqtt connection seams)
-  Cpt.Host/           console host: DI, config, worker loop
+  Cpt.Host/           console host: DI, config loading, sampling loop, --diagnose report
 tests/
-  Cpt.Tests/          xUnit unit & integration tests
+  Cpt.Tests/          xUnit unit, integration & end-to-end tests
 ```
 
 ## Conventions
 
 - **Nullable reference types** are enabled; keep the build warning-free.
 - **Sensor keys** must be normalized and deterministic (stable across reboots) — they map 1:1 to MQTT topics and HA entities. Scheme: `<component>-<index>.<role>` (e.g. `cpu-0.package_power0`), MQTT-topic- and HA-entity-id-safe as-is — see `SensorKeys` in `Cpt.Core`.
+- **Config schema changes** must update `config.example.yaml` AND the first-run template (`AppConfigDefaults.DefaultConfigTemplate`) — both carry the user-facing schema. A drift-guarded test (`ConfigExampleCoverageTests`) pins their option coverage and default values against the option POCOs; `SchemaDriftTests` pins the loader's known-key tables against the POCOs.
 - **No local persistence** — this project is a telemetry collector, not a database.
 - Hardware access goes behind `ISensorCollector` so everything is testable without real hardware (use `fake_hardware: true`).
 - Commit style: imperative, concise subject line; reference issues in the body.

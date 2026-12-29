@@ -32,15 +32,20 @@ public static class AppConfigDefaults
           # Master switch: false disables publishing entirely (no broker contact at all —
           # pure stdout runs). mqtt.host must still be a non-empty value.
           enabled: true
+          # Broker hostname or address (must not be empty) — the BROKER, not this device
+          # (see device_name below).
           host: localhost
-          port: 1883
+          port: 1883 # Broker TCP port (1-65535)
+          # Broker authentication (both empty = no authentication; never logged).
           user: ""
           password: ""
-          # Validate the broker certificate (false = plain TCP).
+          # Connect via TLS (false = plain TCP).
           tls: false
           # CA certificate for TLS broker validation: path to a PEM file with the CA
           # certificate (self-signed / private-CA brokers). Only used with tls: true;
           # a missing/unreadable/invalid file aborts startup. Empty = OS trust store.
+          # The PEM REPLACES the OS trust store for the connection (see the README's
+          # MQTT section).
           ca_certificate: ""
           # Empty (default) = derived from the device identity:
           #   computer-power-tracker-<device_name or hostname>
@@ -53,19 +58,27 @@ public static class AppConfigDefaults
           # Note: mqtt.host (above) is the BROKER address, not this device.
           device_name: ""
           # Topic layout: <topic_prefix>/<host>/<sensor-key>/state
+          # (an empty value falls back to "cpt").
           topic_prefix: cpt
-          # Home Assistant MQTT discovery prefix
+          # Home Assistant MQTT discovery prefix (an empty value falls back to
+          # "homeassistant")
           discovery_prefix: homeassistant
+          # QoS level for sensor state messages (0, 1 or 2).
           qos: 1
+          # Retain sensor state messages (discovery configs and availability
+          # announcements are always retained).
           retain: true
 
         collector:
-          # Sampling interval in seconds (>= 1)
+          # Sampling interval in seconds (>= 1). The first cycle runs immediately at
+          # startup; a config change takes effect on restart (no hot reload).
           interval_seconds: 10
-          # Demo/test mode: emits a deterministic set of fake sensors
+          # Demo/test mode: emits a deterministic set of fake sensors instead of
+          # reading hardware (see the README's demo section).
           fake_hardware: false
 
-          # Level 1: component groups (coarse on/off)
+          # Level 1: component groups (coarse on/off). Groups missing from the config
+          # default to enabled; a disabled group is absolute.
           components:
             cpu:         { enabled: true }
             gpu:         { enabled: true }
@@ -138,6 +151,7 @@ public static class AppConfigDefaults
           #
           # No power sensors available (e.g. no RAPL) → the estimate is the fixed
           # watts only, with a warning log (once per run).
+          # Master switch: false publishes no estimate at all (silently).
           enabled: true
           # VRM efficiency: must be > 0 and <= 1 (0 would divide by zero; > 1 is not
           # a loss). Invalid values are rejected at startup; a runtime guard (direct
@@ -153,7 +167,7 @@ public static class AppConfigDefaults
             usb_peripherals: 2
 
         logging:
-          # serilog levels: verbose | debug | information | warning | error | fatal
+          # serilog levels (case-insensitive): verbose | debug | information | warning | error | fatal
           level: information
         """;
 }
