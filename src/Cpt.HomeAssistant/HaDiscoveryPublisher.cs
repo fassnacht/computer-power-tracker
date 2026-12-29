@@ -72,7 +72,9 @@ public sealed class HaDiscoveryPublisher : BackgroundService
     /// cycle would churn the entity registry (and lose its history) for nothing. Two
     /// consecutive absent cycles confirm the sensor is really gone (hardware removal,
     /// filter/toggle drop). The hand-off's literal wording ("sees keys that vanished")
-    /// is implemented with this one-cycle debounce; see <see cref="TrackSensors"/>.
+    /// is implemented with this one-cycle debounce; see <see cref="TrackBatch"/>.
+    /// Ticket #42: the cycles counted are COMPLETE cycles only — the counter is frozen
+    /// while a collector failed (absence may be the outage, not vanished hardware).
     /// </summary>
     internal const int VanishRemovalGraceCycles = 2;
 
@@ -90,7 +92,8 @@ public sealed class HaDiscoveryPublisher : BackgroundService
     private readonly HashSet<string> _malformedSensorKeys = new(StringComparer.Ordinal);
 
     // Ticket #6: consecutive absent cycles per tracked sensor (the vanish-removal
-    // grace counter — see VanishRemovalGraceCycles). Under _gate.
+    // grace counter — see VanishRemovalGraceCycles). Ticket #42: only COMPLETE cycles
+    // advance it — frozen while a collector failed (TrackBatch). Under _gate.
     private readonly Dictionary<string, int> _absentCycles = new(StringComparer.Ordinal);
 
     // Ticket #6 / R1: tracked keys whose config build failed during the reconnect
@@ -166,7 +169,10 @@ public sealed class HaDiscoveryPublisher : BackgroundService
         // the connected-handler re-publishes every config on every (re)connect. Both are
         // attached at construction — the host constructs all hosted services before
         // starting any, so the subscriptions are in place before the first connect.
-        mqttPublisher.AddSensorBatchObserver(TrackSensors);
+        // Ticket #42: the observer receives the full SensorBatch (sensors + failed-
+        // collector names) — TrackBatch suppresses absence counting while a collector
+        // failed, so a collector outage never removes the entities of its sensors.
+        mqttPublisher.AddSensorBatchObserver(TrackBatch);
         mqttPublisher.ConnectedAsync += OnConnectedAsync;
     }
 
@@ -192,11 +198,25 @@ public sealed class HaDiscoveryPublisher : BackgroundService
     }
 
     /// <summary>
-    /// Records one sampling cycle's sensor set and queues discovery configs for sensors
+    /// Convenience overload (ticket #42): records one sampling cycle's sensor set as a
+    /// batch collected WITHOUT collector failures — equivalent to
+    /// <see cref="TrackBatch"/> with empty <see cref="SensorBatch.FailedCollectorNames"/>.
+    /// See <see cref="TrackBatch"/> for the full contract.
+    /// </summary>
+    public void TrackSensors(IReadOnlyList<HardwareSensor> sensors)
+    {
+        ArgumentNullException.ThrowIfNull(sensors);
+        TrackBatch(new SensorBatch(sensors, []));
+    }
+
+    /// <summary>
+    /// Records one sampling cycle's sensor batch and queues discovery configs for sensors
     /// seen for the first time (ticket #5). Invoked by the MQTT publisher's batch-observer
     /// seam — must stay fast and non-blocking (the sampling loop thread calls it):
     /// tracking is a dictionary update plus JSON build for NEW keys only; the actual
-    /// publishing happens on the drain loop.
+    /// publishing happens on the drain loop. Ticket #42: the batch additionally carries
+    /// the collection-completeness context (the names of the collectors that failed this
+    /// cycle) — see the absence-counting paragraph below.
     /// <para>
     /// <b>Resolved overrides (ticket #6):</b> the filter pipeline runs BEFORE this seam —
     /// the batch carries the RESOLVED sensors (overrides folded in: <c>topic_key</c> →
@@ -235,16 +255,48 @@ public sealed class HaDiscoveryPublisher : BackgroundService
     /// no-local-persistence design). Mid-run vanish — the case this mechanism owns —
     /// is fully covered.
     /// </para>
+    /// <para>
+    /// <b>Collector failure vs. vanished sensor (ticket #42):</b> absence counting only
+    /// advances on cycles where collection was COMPLETE (no collector failed). A sensor
+    /// missing from an INCOMPLETE cycle is not counted toward removal at all — its
+    /// absence may be the failing collector's outage, not vanished hardware (transient
+    /// sysfs permission problem, tool unavailable, monitor hiccup). The counters are
+    /// FROZEN while a collector failed (no increments, no removals — presence still
+    /// resets counters for sensors that ARE in the batch) and counting resumes on the
+    /// next complete cycle: a genuinely vanished sensor is removed once its complete
+    /// absent cycles reach the grace threshold — the freeze RETAINS pre-outage
+    /// progress, so absences counted BEFORE the outage still count toward the
+    /// post-recovery removal (it can land after fewer than
+    /// <see cref="VanishRemovalGraceCycles"/> complete absent cycles post-recovery).
+    /// Rationale: a whole-collector failure
+    /// persisting ≥ 2 cycles would otherwise remove every entity of that collector —
+    /// destroying HA history — even though the per-cycle Warning (the sampling loop's
+    /// collector-failure warning) already signals a data-source outage rather than
+    /// vanished hardware. Suppression is global per cycle (the batch carries collector
+    /// NAMES, not per-sensor provenance, so absence cannot be attributed to a specific
+    /// collector): while ANY collector failed, no sensor's absence counts. The most
+    /// conservative reading of the issue's direction ("absence counting can be
+    /// suppressed ... while a collector is failing"): an entity outlives its grace
+    /// window at worst; history is never destroyed by an outage. The suppression is
+    /// Debug-logged when it actually holds an absence back (the outage itself is
+    /// already warned about every cycle by the sampling loop).
+    /// </para>
     /// </summary>
-    public void TrackSensors(IReadOnlyList<HardwareSensor> sensors)
+    public void TrackBatch(SensorBatch batch)
     {
-        ArgumentNullException.ThrowIfNull(sensors);
+        ArgumentNullException.ThrowIfNull(batch);
+        ArgumentNullException.ThrowIfNull(batch.Sensors);
 
+        var sensors = batch.Sensors;
         List<DiscoveryConfig>? freshConfigs = null;
         List<DiscoveryConfig>? removalConfigs = null;
         List<(string Key, Exception Error)>? malformedWarnings = null;
         List<(string Key, Exception Error)>? malformedDebugs = null;
         var present = new HashSet<string>(StringComparer.Ordinal);
+
+        // Ticket #42: absences the frozen counters held back this cycle (incomplete
+        // collection only) — decided under the gate, logged after it.
+        var suppressedAbsences = 0;
 
         lock (_gate)
         {
@@ -299,22 +351,41 @@ public sealed class HaDiscoveryPublisher : BackgroundService
             // Ghost-entity removal (ticket #6): tracked sensors missing from this batch.
             // Absence counting (grace) happens under the gate; the removal publications
             // are queued like any other config (the drain loop publishes them retained).
+            // Ticket #42: absence counting only advances on COMPLETE cycles — while a
+            // collector failed, the counters are frozen (see the TrackBatch remarks): a
+            // sensor missing from an incomplete cycle may belong to the failing collector
+            // rather than being genuinely gone.
             List<string>? vanished = null;
-            foreach (var key in _sensors.Keys)
+            if (batch.IsCollectionComplete)
             {
-                if (present.Contains(key))
+                foreach (var key in _sensors.Keys)
                 {
-                    continue;
-                }
+                    if (present.Contains(key))
+                    {
+                        continue;
+                    }
 
-                var absentCycles = _absentCycles.GetValueOrDefault(key) + 1;
-                if (absentCycles < VanishRemovalGraceCycles)
+                    var absentCycles = _absentCycles.GetValueOrDefault(key) + 1;
+                    if (absentCycles < VanishRemovalGraceCycles)
+                    {
+                        _absentCycles[key] = absentCycles;
+                        continue;
+                    }
+
+                    (vanished ??= []).Add(key);
+                }
+            }
+            else
+            {
+                // Suppressed cycle: count how many absences the freeze held back (for the
+                // Debug trace below) — nothing is incremented, nothing is removed.
+                foreach (var key in _sensors.Keys)
                 {
-                    _absentCycles[key] = absentCycles;
-                    continue;
+                    if (!present.Contains(key))
+                    {
+                        suppressedAbsences++;
+                    }
                 }
-
-                (vanished ??= []).Add(key);
             }
 
             if (vanished is not null)
@@ -368,6 +439,20 @@ public sealed class HaDiscoveryPublisher : BackgroundService
                     "Home Assistant discovery: skipping sensor '{Key}' (malformed resolved inputs; episode ongoing).",
                     key);
             }
+        }
+
+        // Ticket #42: trace the suppression when it actually held an absence back (the
+        // outage itself is already warned about EVERY cycle by the sampling loop — this
+        // layer stays at Debug so a failing collector never doubles the log volume;
+        // repeat cycles stay at Debug like the repo's state-change patterns).
+        if (suppressedAbsences > 0)
+        {
+            _logger.LogDebug(
+                "Home Assistant discovery: sensor-absence counting is suppressed this cycle — " +
+                "collector(s) [{FailedCollectors}] failed; {Count} tracked sensor absence(s) not counted. " +
+                "Discovery entities are only removed on cycles where collection was complete.",
+                string.Join(", ", batch.FailedCollectorNames),
+                suppressedAbsences);
         }
     }
 
@@ -467,7 +552,7 @@ public sealed class HaDiscoveryPublisher : BackgroundService
     /// (ticket #6): per-sensor isolation in the enumeration path — a single failing entry
     /// is skipped (Warning on the first occurrence of an episode, silent repeats) and
     /// never poisons the re-publish of the remaining configs. Entries are validated
-    /// before storing (see <see cref="TrackSensors"/>), so this is defense in depth
+    /// before storing (see <see cref="TrackBatch"/>), so this is defense in depth
     /// against future builder failures.
     /// </summary>
     private List<DiscoveryConfig> SnapshotConfigs()

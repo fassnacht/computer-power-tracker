@@ -19,4 +19,11 @@ internal sealed class NullSensorPublisher : ISensorPublisher
     {
         // Publishing disabled: readings stay stdout-only (the sampling loop keeps logging them).
     }
+
+    /// <inheritdoc />
+    public void Enqueue(SensorBatch batch)
+    {
+        // Publishing disabled: the batch (including its collection-completeness context)
+        // stays stdout-only — there is no observer seam to inform.
+    }
 }

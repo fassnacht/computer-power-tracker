@@ -382,21 +382,28 @@ internal sealed class CapturingPublisherLogger : ILogger<MqttPublisher>
 
 /// <summary>
 /// Records the batches handed to the publisher by the sampling loop (worker wiring tests).
+/// Ticket #42: also records the full <see cref="SensorBatch"/> (collection-completeness
+/// context) of every batch.
 /// </summary>
 internal sealed class RecordingSensorPublisher : ISensorPublisher
 {
     private readonly List<IReadOnlyList<Cpt.Core.Sensors.HardwareSensor>> _batches = [];
+    private readonly List<SensorBatch> _recordedBatches = [];
     private readonly Lock _lock = new();
 
     public RecordingSensorPublisher(bool isEnabled = true) => IsEnabled = isEnabled;
 
     public bool IsEnabled { get; }
 
-    public void Enqueue(IReadOnlyList<Cpt.Core.Sensors.HardwareSensor> sensors)
+    public void Enqueue(IReadOnlyList<Cpt.Core.Sensors.HardwareSensor> sensors) =>
+        Enqueue(new SensorBatch(sensors, []));
+
+    public void Enqueue(SensorBatch batch)
     {
         lock (_lock)
         {
-            _batches.Add(sensors);
+            _recordedBatches.Add(batch);
+            _batches.Add(batch.Sensors);
         }
     }
 
@@ -408,6 +415,21 @@ internal sealed class RecordingSensorPublisher : ISensorPublisher
             lock (_lock)
             {
                 return _batches.ToList();
+            }
+        }
+    }
+
+    /// <summary>
+    /// All recorded batches INCLUDING the collection-completeness context (ticket #42 —
+    /// failed-collector names), in hand-off order (snapshot).
+    /// </summary>
+    public IReadOnlyList<SensorBatch> RecordedBatches
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _recordedBatches.ToList();
             }
         }
     }
