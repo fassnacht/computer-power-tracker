@@ -11,8 +11,8 @@ namespace Cpt.Tests.Collectors.Linux;
 /// motherboard), unit scaling (microwatts; millivolts × milliamperes for the computed
 /// pairing), temp/fan/voltage files are no longer sensor inputs, labels, per-group
 /// instance indices (including stability under transient glitches and index-free
-/// temp-only devices), the negative-power glitch policy, GPU-chip ownership skip,
-/// graceful degradation and toggles.
+/// temp-only devices), the negative-power glitch policy, GPU-chip ownership skip
+/// (including the documented nouveau/radeon gap, #32), graceful degradation and toggles.
 /// </summary>
 public class HwmonCollectorTests
 {
@@ -140,10 +140,40 @@ public class HwmonCollectorTests
         var sensors = await collector.ReadAsync();
 
         // Key-space ownership: only the coretemp device survives; GPU chips belong to the
-        // gpu collector (and nouveau/radeon are a documented gap). Ticket #45: coretemp
-        // power lands in the motherboard group (the cpu group is rapl's alone).
+        // gpu collector (and nouveau/radeon are a documented gap — see the next test).
+        // Ticket #45: coretemp power lands in the motherboard group (the cpu group is rapl's alone).
         var sensor = Assert.Single(sensors);
         Assert.Equal("motherboard-0.power1", sensor.Key);
+        Assert.DoesNotContain(sensors, s => s.Component == ComponentGroup.Gpu);
+        Assert.Contains(DebugEntries(logger), entry => entry.Message.Contains("gpu collector", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ReadAsync_NouveauAndRadeonChips_Skipped_DocumentedGapTicket32()
+    {
+        using var fixture = new SysFsFixture();
+        // Ticket #32: the nouveau/radeon gap is DOCUMENTED (README "Known limitations") and
+        // deliberate. The power files below are real-hardware-shaped: nouveau's hwmon chip
+        // exposes power1_input on current-sensing (iccsense) cards; radeon's chip carries no
+        // power channel at all (there the file is hypothetical). Either way they pin the
+        // ownership boundary — even a chip that DOES expose power files must not claim the
+        // gpu collector's key space, and must not shift the indices of devices that do
+        // contribute.
+        fixture.WriteFile("class/hwmon/hwmon0/name", "nouveau");
+        fixture.WriteFile("class/hwmon/hwmon0/power1_input", "9000000");
+        fixture.WriteFile("class/hwmon/hwmon1/name", "radeon");
+        fixture.WriteFile("class/hwmon/hwmon1/power1_input", "8000000");
+        fixture.WriteFile("class/hwmon/hwmon2/name", "coretemp");
+        fixture.WriteFile("class/hwmon/hwmon2/power1_input", "45000000");
+        var (collector, logger) = Create(fixture);
+
+        var sensors = await collector.ReadAsync();
+
+        // Only coretemp survives — and it keeps motherboard-0 (the skipped GPU chips
+        // occupy no index): no gpu-group key collides with the hwmon group.
+        var sensor = Assert.Single(sensors);
+        Assert.Equal("motherboard-0.power1", sensor.Key);
+        Assert.Equal(45.0, sensor.Value, precision: 9);
         Assert.DoesNotContain(sensors, s => s.Component == ComponentGroup.Gpu);
         Assert.Contains(DebugEntries(logger), entry => entry.Message.Contains("gpu collector", StringComparison.Ordinal));
     }

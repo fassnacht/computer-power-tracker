@@ -10,7 +10,8 @@ namespace Cpt.Tests.Collectors.Linux;
 /// fake process runner (never a real nvidia-smi): amdgpu power discovery via drm + hwmon
 /// (temp/fan files are no longer sensor inputs), the power1_average → power1_input →
 /// ticket-literal fallback chain, multi-hwmon preference, nvidia-smi power-only querying
-/// and parsing, instance-index continuation across vendors, graceful degradation and the
+/// and parsing, instance-index continuation across vendors, the documented nouveau/radeon
+/// gap (#32 — no sensors, never zero-filled, stable indices), graceful degradation and the
 /// gpu toggle.
 /// </summary>
 public class GpuCollectorTests
@@ -33,6 +34,47 @@ public class GpuCollectorTests
     {
         fixture.WriteFile($"class/drm/{card}/device/vendor", "0x1002");
         fixture.WriteFile($"class/drm/{card}/device/hwmon/{hwmon}/name", "amdgpu");
+    }
+
+    /// <summary>
+    /// Writes a radeon-style card fixture (ticket #32): AMD PCI vendor (0x1002 — the card IS
+    /// discovered by the AMD path) plus the hwmon chip the radeon driver registers
+    /// (radeon_pm.c), with its real attribute families — temperature, PWM, frequency,
+    /// voltage — and NO power file: the chip carries no power channel, so there is no
+    /// power sysfs to read.
+    /// </summary>
+    private static void WriteRadeonCard(SysFsFixture fixture, string card)
+    {
+        fixture.WriteFile($"class/drm/{card}/device/vendor", "0x1002");
+        fixture.WriteFile($"class/drm/{card}/device/hwmon/hwmon0/name", "radeon");
+        fixture.WriteFile($"class/drm/{card}/device/hwmon/hwmon0/temp1_input", "61000");
+        fixture.WriteFile($"class/drm/{card}/device/hwmon/hwmon0/pwm1", "128");
+        fixture.WriteFile($"class/drm/{card}/device/hwmon/hwmon0/freq1_input", "840000000");
+        fixture.WriteFile($"class/drm/{card}/device/hwmon/hwmon0/in0_input", "1050");
+    }
+
+    /// <summary>
+    /// Writes a nouveau-style card fixture (ticket #32): NVIDIA PCI vendor (0x10de — not the
+    /// AMD path) with a typical non-iccsense nouveau hwmon chip (temp/fan). On cards WITH
+    /// current-sensing circuitry (<paramref name="iccsense"/>) the chip additionally exposes
+    /// the power channel the driver really provides (power1_input + cap_max/crit — real
+    /// hardware shape): the gpu collector still does not discover 0x10de cards at all, so
+    /// the power file is deliberately never read (#32 documented gap).
+    /// </summary>
+    private static void WriteNouveauCard(SysFsFixture fixture, string card, bool iccsense = false)
+    {
+        fixture.WriteFile($"class/drm/{card}/device/vendor", "0x10de");
+        fixture.WriteFile($"class/drm/{card}/device/hwmon/hwmon0/name", "nouveau");
+        fixture.WriteFile($"class/drm/{card}/device/hwmon/hwmon0/temp1_input", "52000");
+        fixture.WriteFile($"class/drm/{card}/device/hwmon/hwmon0/fan1_input", "2100");
+        if (iccsense)
+        {
+            fixture.WriteFile($"class/drm/{card}/device/hwmon/hwmon0/power1_input", "65000000"); // µW — the kernel DOES create this on iccsense cards
+            // Simplification: the kernel exposes cap_max/crit only when the VBIOS power-budget
+            // table yields non-zero values — the pin's contract (nothing is read) is unaffected.
+            fixture.WriteFile($"class/drm/{card}/device/hwmon/hwmon0/power1_cap_max", "100000000");
+            fixture.WriteFile($"class/drm/{card}/device/hwmon/hwmon0/power1_crit", "125000000");
+        }
     }
 
     [Fact]
@@ -163,6 +205,72 @@ public class GpuCollectorTests
         var (collector, _) = Create(fixture, new FakeProcessRunner(stdout: null));
 
         Assert.Empty(await collector.ReadAsync());
+    }
+
+    // ---- Ticket #32 (documented gap): nouveau/radeon ----
+    // Neither legacy driver offers a power source this collector reads: radeon's hwmon chip
+    // carries no power channel at all; nouveau's power channel is hardware-gated to
+    // current-sensing (iccsense) cards; nvidia-smi needs the proprietary driver (mutually
+    // exclusive with nouveau). The decision is to DOCUMENT the gap (README "Known
+    // limitations") — these tests pin the behavior behind it: no gpu sensors from these
+    // drivers, never a zero-filled reading, stable instance indices, and no collision with
+    // the amdgpu/nvidia key space.
+
+    [Fact]
+    public async Task ReadAsync_RadeonCard_NoPowerSysfs_NoSensors_NeverZeroFilled()
+    {
+        using var fixture = new SysFsFixture();
+        WriteRadeonCard(fixture, "card0"); // vendor matches; the hwmon chip exists but carries no power channel
+        var (collector, _) = Create(fixture, new FakeProcessRunner(stdout: null));
+
+        var sensors = await collector.ReadAsync();
+
+        // The card is discovered but has no readable power: the read is SKIPPED — the
+        // collector must not emit a (zero-filled) gpu sensor for it.
+        Assert.Empty(sensors);
+    }
+
+    [Fact]
+    public async Task ReadAsync_NouveauCard_NoPowerSource_NoSensors()
+    {
+        using var fixture = new SysFsFixture();
+        WriteNouveauCard(fixture, "card0"); // PCI 0x10de: not the AMD path; typical (non-iccsense) chip has no power file
+        var (collector, _) = Create(fixture, new FakeProcessRunner(stdout: null)); // nvidia-smi: unavailable under nouveau
+
+        Assert.Empty(await collector.ReadAsync());
+    }
+
+    [Fact]
+    public async Task ReadAsync_NouveauIcsSenseCard_PowerFilePresent_StillNoSensors_DeliberateGap()
+    {
+        using var fixture = new SysFsFixture();
+        // Real hardware shape: on current-sensing (iccsense) cards the kernel DOES create
+        // power1_input on the nouveau hwmon chip. The #32 decision is deliberate
+        // non-extension: 0x10de cards are not discovered at all, so the file is never read
+        // — no gpu sensor is emitted (and nothing is zero-filled either).
+        WriteNouveauCard(fixture, "card0", iccsense: true);
+        var (collector, _) = Create(fixture, new FakeProcessRunner(stdout: null));
+
+        Assert.Empty(await collector.ReadAsync());
+    }
+
+    [Fact]
+    public async Task ReadAsync_RadeonAmdNouveauCards_OnlyAmdGpuEmits_IndicesStayStable()
+    {
+        using var fixture = new SysFsFixture();
+        WriteRadeonCard(fixture, "card0"); // index 0: discovered, no power → no sensor, index kept for stability
+        WriteAmdCard(fixture, "card1");    // index 1: the only readable power
+        fixture.WriteFile("class/drm/card1/device/hwmon/hwmon0/power1_average", "43000000"); // µW → 43 W
+        WriteNouveauCard(fixture, "card2"); // PCI 0x10de: not discovered, occupies no index
+        var (collector, _) = Create(fixture, new FakeProcessRunner(stdout: null));
+
+        var sensors = await collector.ReadAsync();
+
+        // No key-space collision (ticket #32 acceptance): radeon/nouveau emit nothing; the
+        // radeon card keeps gpu-0 reserved, so the amdgpu card stays gpu-1 across cycles.
+        var power = Assert.Single(sensors, sensor => sensor.Key == "gpu-1.core_power");
+        Assert.Equal(43.0, power.Value, precision: 9);
+        Assert.DoesNotContain(sensors, sensor => sensor.Key == "gpu-0.core_power");
     }
 
     [Fact]

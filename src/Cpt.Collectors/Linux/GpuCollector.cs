@@ -26,6 +26,22 @@ namespace Cpt.Collectors.Linux;
 /// </description></item>
 /// </list>
 /// <para>
+/// <b>Deliberate gap — nouveau/radeon (ticket #32; decision: document, do not extend):</b>
+/// neither legacy driver offers a power source this collector reads. radeon (legacy AMD)
+/// registers an hwmon chip, but it carries no power channel (temperature/PWM/frequency/
+/// voltage attributes only) — there is nothing to read. nouveau (open-source NVIDIA) does
+/// expose power in its hwmon chip, but only on cards with current-sensing circuitry
+/// (iccsense) — a hardware-gated minority; nvidia-smi needs the proprietary NVIDIA driver
+/// (mutually exclusive with nouveau). CPT's behavior is unchanged and deliberate: a radeon
+/// card still matches the AMD vendor path above (PCI <c>0x1002</c>) and occupies its
+/// instance index for key stability, but every power read misses and is skipped — never
+/// zero-filled; nouveau cards (PCI <c>0x10de</c>) are not discovered here at all, so even
+/// an iccsense card's <c>power1_input</c> is not read. The gap is user-facing in the
+/// README's "Known limitations" section; <c>--diagnose</c> reports a radeon card as
+/// not-readable under a generic "(amdgpu)" label and does not surface nouveau cards in the
+/// GPU section (labeling improvement: #64).
+/// </para>
+/// <para>
 /// <b>Keys:</b> instance indices run over AMD cards first (sorted card order), then NVIDIA
 /// GPUs in <c>nvidia-smi</c> row order (which is stable PCI order) — hybrid AMD-iGPU +
 /// NVIDIA-dGPU machines therefore get <c>gpu-0.*</c>/<c>gpu-1.*</c> without collisions.
@@ -165,7 +181,9 @@ public sealed class GpuCollector : ISensorCollector
                 cards.Add(cardPath);
             }
 
-            // Non-AMD cards (e.g. NVIDIA under nvidia-drm) are covered by the nvidia-smi path.
+            // Non-AMD cards (e.g. NVIDIA under nvidia-drm) are covered by the nvidia-smi path;
+            // under nouveau — where nvidia-smi is unavailable — they yield nothing (ticket #32
+            // documented gap, see class remarks).
         }
 
         return cards;

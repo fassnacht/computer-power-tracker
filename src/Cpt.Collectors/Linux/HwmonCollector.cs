@@ -18,7 +18,7 @@ namespace Cpt.Collectors.Linux;
 /// <listheader><term>chip</term><description>power group</description></listheader>
 /// <item><term><c>nvme*</c></term><description>Storage (drive power)</description></item>
 /// <item><term>everything else (<c>nct6775</c>, <c>it87</c>, <c>coretemp</c>, …)</term><description>Motherboard (Super I/O / ACPI power channels)</description></item>
-/// <item><term><c>amdgpu</c>, <c>nvidia*</c>, <c>nouveau</c>, <c>radeon</c></term><description><b>skipped</b> — the gpu collector owns that key space (ticket #3 split); nouveau/radeon are a known gap</description></item>
+/// <item><term><c>amdgpu</c>, <c>nvidia*</c>, <c>nouveau</c>, <c>radeon</c></term><description><b>skipped</b> — the gpu collector owns that key space (ticket #3 split); nouveau/radeon are a documented gap — decision in #32, user-facing note in the README's "Known limitations"</description></item>
 /// </list>
 /// </para>
 /// <para>
