@@ -15,9 +15,11 @@
 #   --prefix <dir>    Install directory (default: /usr/local/bin if writable,
 #                     else ~/.local/bin; when /usr/local/bin is not directly
 #                     writable, sudo may be used — and prompted for — to
-#                     create the directory, move the binary into place, and
-#                     remove it on uninstall)
-#   --uninstall       Remove the installed binary (your config is never touched)
+#                     create the directory, move the binary and its
+#                     entry-point symlink into place, and remove them on
+#                     uninstall)
+#   --uninstall       Remove the installed binary and its entry-point symlink
+#                     (your config is never touched)
 #   -h, --help        Show this help and exit
 #
 # Environment variables (all optional; command-line flags take precedence):
@@ -39,6 +41,7 @@ BIN_BASE="computer-power-tracker"
 # Globals used by the cleanup trap.
 work_dir=""
 staged_file=""
+staged_link=""
 sudo_cmd=""
 
 err()  { printf 'install.sh: error: %s\n' "$*" >&2; }
@@ -54,6 +57,13 @@ cleanup() {
       $sudo_cmd rm -f "$staged_file" >/dev/null 2>&1 || true
     else
       rm -f "$staged_file" >/dev/null 2>&1 || true
+    fi
+  fi
+  if [ -n "$staged_link" ]; then
+    if [ -n "$sudo_cmd" ]; then
+      $sudo_cmd rm -f "$staged_link" >/dev/null 2>&1 || true
+    else
+      rm -f "$staged_link" >/dev/null 2>&1 || true
     fi
   fi
 }
@@ -72,7 +82,8 @@ Options:
   --version <tag>   Install a specific release tag (e.g. v0.2.0); default: latest
   --prefix <dir>    Install directory (default: /usr/local/bin if writable,
                     else ~/.local/bin)
-  --uninstall       Remove the installed binary (config is never touched)
+  --uninstall       Remove the installed binary and its entry-point symlink
+                    (config is never touched)
   -h, --help        Show this help and exit
 
 Environment (command-line flags take precedence):
@@ -215,7 +226,8 @@ fi
 bin_name="${BIN_BASE}-${rid}"
 
 # ---------------------------------------------------------------------------
-# Uninstall: remove the installed binary; NEVER touch the user config.
+# Uninstall: remove the installed binary and its stable entry-point symlink;
+# NEVER touch the user config.
 # Handled before version resolution — uninstalling needs no network access.
 # ---------------------------------------------------------------------------
 run_uninstall() {
@@ -243,11 +255,28 @@ run_uninstall() {
     if [ ! -w "$(dirname "$target")" ]; then
       command -v sudo >/dev/null 2>&1 || die "'$target' is not writable and sudo is unavailable — remove it manually"
       sudo_cmd="sudo"
+    fi
+
+    if [ -n "$sudo_cmd" ]; then
       $sudo_cmd rm -f "$target" || die "could not remove $target"
     else
       rm -f "$target" || die "could not remove $target"
     fi
     info "removed $target"
+
+    # Also remove the stable entry-point symlink (#109) — but only the one
+    # this installer created (pointing at $bin_name); a user-managed entry at
+    # that name is left alone. Only these two artifacts are ever removed —
+    # the config promise stands.
+    link="$(dirname "$target")/$BIN_BASE"
+    if [ -L "$link" ] && [ "$(readlink "$link" 2>/dev/null)" = "$bin_name" ]; then
+      if [ -n "$sudo_cmd" ]; then
+        $sudo_cmd rm -f "$link" || die "could not remove $link"
+      else
+        rm -f "$link" || die "could not remove $link"
+      fi
+      info "removed $link"
+    fi
   else
     info "no installed binary found (looked for $bin_name in: ${dirs[*]})"
   fi
@@ -413,6 +442,54 @@ else
 fi
 staged_file=""  # moved successfully; nothing left for the trap to clean up
 
+# Stable suffix-less entry point (#109): symlink computer-power-tracker ->
+# computer-power-tracker-<rid>, so every README example (quickstart,
+# --diagnose, --version) works as written.
+#
+# Replacement policy: whatever occupies the stable name is replaced — a
+# symlink from a previous run, or a regular file left by a manual install.
+# Overwriting is deliberate: install.sh already overwrites the RID-suffixed
+# binary on re-run, and after the first successful install this name belongs
+# to the installer. A note is printed when the replaced entry is a regular
+# file, so ownership of the name is never taken silently.
+#
+# Mirrors the staging discipline of the binary above: the symlink is created
+# under an unpredictable name in the install dir and renamed into place, so
+# an entry pre-planted at the final name is replaced — never written through
+# or followed. The link target is the bare RID name (same directory), so the
+# pair stays correct if the install dir is relocated.
+link_final="$install_dir/$BIN_BASE"
+if [ -f "$link_final" ] && [ ! -L "$link_final" ]; then
+  info "note: replacing the regular file $link_final (manual install?) with the stable entry-point symlink"
+fi
+# mv resolves the destination with stat() and follows symlinks for
+# placement: if the stable name is a pre-planted symlink pointing at a
+# directory, the staged link would be deposited inside that directory
+# instead of replacing the entry. Remove such a destination up front; fail
+# loudly on a real directory. Every other case (missing, regular file,
+# symlink to a file) is handled by the atomic rename below.
+if [ -L "$link_final" ] && [ -d "$link_final" ]; then
+  if [ -n "$sudo_cmd" ]; then
+    $sudo_cmd rm -f "$link_final" || die "could not remove the symlink-to-directory at $link_final"
+  else
+    rm -f "$link_final" || die "could not remove the symlink-to-directory at $link_final"
+  fi
+elif [ -d "$link_final" ]; then
+  die "cannot install the entry-point symlink: $link_final is a directory"
+fi
+if [ -n "$sudo_cmd" ]; then
+  staged_link="$($sudo_cmd mktemp -u "$install_dir/.${BIN_BASE}.link.XXXXXX")" \
+    || die "could not create a staging name for the entry-point symlink via sudo"
+  $sudo_cmd ln -s "$bin_name" "$staged_link" || die "could not create the entry-point symlink via sudo"
+  $sudo_cmd mv -f "$staged_link" "$link_final" || die "could not move the entry-point symlink into $link_final"
+else
+  staged_link="$(mktemp -u "$install_dir/.${BIN_BASE}.link.XXXXXX")" \
+    || die "could not create a staging name for the entry-point symlink"
+  ln -s "$bin_name" "$staged_link" || die "could not create the entry-point symlink"
+  mv -f "$staged_link" "$link_final" || die "could not move the entry-point symlink into $link_final"
+fi
+staged_link=""  # moved successfully; nothing left for the trap to clean up
+
 # PATH hint for the user-local fallback directory.
 case ":${PATH:-}:" in
   *":$install_dir:"*)
@@ -425,5 +502,6 @@ esac
 
 info "installed $tag to $install_dir"
 info "binary: $final"
-info "next: run '${bin_name}' once — a starter config is created at:"
+info "entry point: $link_final -> $bin_name"
+info "next: run '${BIN_BASE}' once — a starter config is created at:"
 info "  ${HOME}/.config/computer-power-tracker/config.yaml"
