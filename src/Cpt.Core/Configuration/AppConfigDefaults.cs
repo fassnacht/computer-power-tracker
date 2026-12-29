@@ -201,6 +201,23 @@ public static class AppConfigDefaults
         #   gpu-0.gpu_package_power0: gpu_power
         aliases: {}
 
+        # What gets published (ticket #88): the DEFAULT publish set is the aliased
+        # hardware sensors + the calculated sensors — raw UNALIASED hardware sensors are
+        # OFF by default and can be turned back on later (hardware: true below).
+        publish:
+          # Raw (unaliased) hardware sensors — OFF by default. true publishes them.
+          # This toggle governs the RAW sensors ONLY: aliased ones ride the `aliases`
+          # toggle (publishing them again here would double-publish the same sensor).
+          hardware: false
+          # Hardware sensors mapped in the `aliases` section — ON by default.
+          aliases: true
+          # Calculated sensors (calculated.system.overall — the formula's overall) —
+          # ON by default.
+          calculated: true
+        # There is deliberately NO `estimated:` toggle: the estimated fixed watts feed
+        # the formula only — they are never published as individual sensors (maintainer
+        # decision, Dec 29). A future slice may add it.
+
         logging:
           # serilog levels (case-insensitive): verbose | debug | information | warning | error | fatal
           level: information

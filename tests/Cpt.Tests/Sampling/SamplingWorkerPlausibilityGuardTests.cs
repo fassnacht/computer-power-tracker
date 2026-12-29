@@ -22,6 +22,12 @@ public class SamplingWorkerPlausibilityGuardTests
 {
     private static readonly TimeSpan Period = TimeSpan.FromMilliseconds(50);
 
+    // Ticket #88: the publish config that restores the PRE-#88 visibility posture (the
+    // cycle table carries every collected sensor): the raw UNALIASED hardware sensors
+    // are OFF by default now, and the warn-only pins below assert the zeros STAY in the
+    // table — so they opt the raw sensors back in explicitly.
+    private static PublishOptions PublishRaw() => new() { Hardware = true };
+
     [Fact]
     public async Task ExecuteAsync_AllZeroGroup_WarnsOnce_AndKeepsValuesPublishing()
     {
@@ -35,7 +41,7 @@ public class SamplingWorkerPlausibilityGuardTests
             SamplingTestDoubles.Sensor("cpu-0.cpu_package_power", ComponentGroup.Cpu, SensorType.Power, 0.0, "CPU Package Power"),
             SamplingTestDoubles.Sensor("cpu-0.core_1_smu", ComponentGroup.Cpu, SensorType.Power, 0.0, "Core 1 SMU"));
         var logger = new CapturingLogger();
-        var worker = new SamplingWorker([collector], Period, logger);
+        var worker = new SamplingWorker([collector], Period, logger, publishOptions: PublishRaw());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(
@@ -107,7 +113,7 @@ public class SamplingWorkerPlausibilityGuardTests
             monitor,
             new FakeWmiSystemInfo());
         var logger = new CapturingLogger();
-        var worker = new SamplingWorker([collector], Period, logger);
+        var worker = new SamplingWorker([collector], Period, logger, publishOptions: PublishRaw());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(

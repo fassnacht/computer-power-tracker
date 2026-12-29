@@ -133,7 +133,8 @@ public static class HaDiscoveryConfigBuilder
     /// <summary>
     /// Builds the discovery config JSON payload for <paramref name="sensor"/> in the
     /// <paramref name="context"/>. All fields follow the HA MQTT discovery specification
-    /// for the sensor platform; see <see cref="MapDeviceClass"/> for the deliberate
+    /// for the sensor platform, PLUS the one CPT extension attribute <c>kind</c> (ticket
+    /// #88 — see its remarks); see <see cref="MapDeviceClass"/> for the deliberate
     /// per-<see cref="SensorType"/> mapping decisions.
     /// </summary>
     public static string Build(HaDiscoverySensor sensor, HaDiscoveryContext context)
@@ -157,6 +158,7 @@ public static class HaDiscoveryConfigBuilder
                 sensor.Type.GetUnit(),
                 MapDeviceClass(sensor.Type),
                 StateClassMeasurement,
+                sensor.Kind.ToString().ToLowerInvariant(),
                 MqttTopicLayout.AvailabilityTopic(context.TopicPrefix, context.HostSegment),
                 context.ExpireAfterSeconds,
                 new OriginModel(context.OriginName, context.SwVersion, context.OriginSupportUrl),
@@ -195,6 +197,9 @@ public static class HaDiscoveryConfigBuilder
     /// the pre-cut temperature/voltage/fan mappings are gone with the collection cut.
     /// The defensive <c>_ => null</c> stays: any future <see cref="SensorType"/> without
     /// a deliberate mapping here stays a generic sensor rather than guessing a class.
+    /// Ticket #88: the KIND is NOT part of this mapping — device_class stays the
+    /// physical-quantity class (<c>power</c>) for every kind; the origin rides the
+    /// separate <c>kind</c> attribute (see <see cref="PayloadModel.Kind"/>).
     /// </summary>
     private static string? MapDeviceClass(SensorType type) => type switch
     {
@@ -210,6 +215,17 @@ public static class HaDiscoveryConfigBuilder
         [property: JsonPropertyName("unit_of_measurement")] string UnitOfMeasurement,
         [property: JsonPropertyName("device_class")] string? DeviceClass,
         [property: JsonPropertyName("state_class")] string StateClass,
+        // Ticket #88: the `kind` attribute — the sensor's ORIGIN
+        // (hardware/calculated/estimated, lower-cased), a CPT-SPECIFIC extension of the
+        // discovery payload (NOT an HA-spec key): HA's documented posture is that
+        // unknown discovery-payload keys are "allowed but ignored"
+        // (https://www.home-assistant.io/integrations/mqtt/), so it is safe across HA
+        // versions and changes no entity behavior — it exists so the origin taxonomy is
+        // visible to anyone inspecting a config (HA debug info, an MQTT client).
+        // Deliberately NOT entity naming (name churn on every dashboard) and NOT a
+        // device attribute (kind is per-sensor; the device block is per-machine).
+        // Position: with the classification metadata (after state_class).
+        [property: JsonPropertyName("kind")] string Kind,
         [property: JsonPropertyName("availability_topic")] string AvailabilityTopic,
         [property: JsonPropertyName("expire_after")] int ExpireAfter,
         [property: JsonPropertyName("origin")] OriginModel Origin,
@@ -249,6 +265,14 @@ public sealed record HaDiscoverySensor
 
     /// <summary>The sensor's physical quantity — drives unit/device_class/state_class.</summary>
     public required SensorType Type { get; init; }
+
+    /// <summary>
+    /// The sensor's ORIGIN (ticket #84/#88) — drives the discovery payload's CPT-specific
+    /// <c>kind</c> attribute (hardware/calculated/estimated — see the builder's remarks on
+    /// that attribute). Required: a construction site that forgets the origin must not
+    /// compile (the default would silently claim "hardware").
+    /// </summary>
+    public required SensorKind Kind { get; init; }
 }
 
 /// <summary>

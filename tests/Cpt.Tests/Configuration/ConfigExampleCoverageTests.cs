@@ -223,6 +223,16 @@ public class ConfigExampleCoverageTests
         // aliases (ticket #83) — the example/template carry no aliases; empty is the default.
         Assert.Empty(parsed.Aliases);
 
+        // publish (ticket #88) — the example carries the section WITH the built-in
+        // defaults (hardware false / aliases true / calculated true — the default
+        // publish set is {aliased hardware} ∪ {calculated}).
+        Assert.Equal(defaults.Publish.Hardware, parsed.Publish.Hardware);
+        Assert.Equal(defaults.Publish.Aliases, parsed.Publish.Aliases);
+        Assert.Equal(defaults.Publish.Calculated, parsed.Publish.Calculated);
+        Assert.False(parsed.Publish.Hardware); // the documented default IS the raw-off posture
+        Assert.True(parsed.Publish.Aliases);
+        Assert.True(parsed.Publish.Calculated);
+
         // logging.
         Assert.Equal(defaults.Logging.Level, parsed.Logging.Level);
     }

@@ -22,6 +22,13 @@ public sealed class AppOptions
     /// </summary>
     public Dictionary<string, string> Aliases { get; set; } = new(StringComparer.Ordinal);
 
+    /// <summary>
+    /// Publish defaults (YAML section <c>publish</c>, ticket #88): which sensor kinds
+    /// reach the table, the publisher and the discovery configs — the default publish
+    /// set is {aliased hardware sensors} ∪ {calculated sensors} (see <see cref="PublishOptions"/>).
+    /// </summary>
+    public PublishOptions Publish { get; set; } = new();
+
     /// <summary>Logging settings.</summary>
     public LoggingOptions Logging { get; set; } = new();
 
@@ -38,6 +45,7 @@ public sealed class AppOptions
         Collector = source.Collector;
         Estimation = source.Estimation;
         Aliases = source.Aliases;
+        Publish = source.Publish;
         Logging = source.Logging;
     }
 }

@@ -23,6 +23,7 @@ public class SchemaDriftTests
     [InlineData(typeof(MqttOptions), "mqtt")]
     [InlineData(typeof(CollectorOptions), "collector")]
     [InlineData(typeof(EstimationOptions), "estimation")]
+    [InlineData(typeof(PublishOptions), "publish")] // ticket #88
     [InlineData(typeof(LoggingOptions), "logging")]
     public void SectionKeys_MatchPocoPropertyNames(Type sectionType, string sectionName)
     {

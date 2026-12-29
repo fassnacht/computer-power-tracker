@@ -12,6 +12,10 @@ namespace Cpt.Tests.Sampling;
 /// <c>FilterService</c> between collection and everything downstream — the stdout table,
 /// the per-sensor debug lines AND the publisher hand-off all see the FILTERED set — and
 /// logs the pipeline's diagnostics once per condition key per run.
+/// (Ticket #88: a publish gate now narrows the filtered set further before the downstream
+/// output — these tests pin the FILTER contract, so they opt the raw sensors in
+/// explicitly via <see cref="PublishRaw"/>; the gate's own pins live in
+/// <c>SamplingWorkerPublishDefaultsTests</c>.)
 /// </summary>
 public class SamplingWorkerFilterWiringTests
 {
@@ -38,6 +42,12 @@ public class SamplingWorkerFilterWiringTests
         return options;
     }
 
+    // Ticket #88: the publish config that restores the PRE-#88 visibility posture (every
+    // collected sensor reaches the table/publisher): the raw UNALIASED hardware sensors
+    // are OFF by default now, and these tests pin the FILTER pipeline's wiring, not the
+    // publish gate — so they opt the raw sensors back in explicitly.
+    private static PublishOptions PublishRaw() => new() { Hardware = true };
+
     [Fact]
     public async Task ExecuteAsync_DisabledGroup_FiltersTheTableAndThePublisher()
     {
@@ -45,7 +55,8 @@ public class SamplingWorkerFilterWiringTests
         var publisher = new RecordingSensorPublisher();
         var logger = new CapturingLogger();
         var worker = new SamplingWorker(
-            [collector], TimeSpan.FromMilliseconds(30), logger, publisher, WithToggles(("gpu", false)));
+            [collector], TimeSpan.FromMilliseconds(30), logger, publisher, WithToggles(("gpu", false)),
+            publishOptions: PublishRaw());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(
@@ -79,7 +90,7 @@ public class SamplingWorkerFilterWiringTests
             TopicKey = "cpu_power",
             Multiplier = 2.0,
         };
-        var worker = new SamplingWorker([collector], TimeSpan.FromMilliseconds(30), logger, publisher, options);
+        var worker = new SamplingWorker([collector], TimeSpan.FromMilliseconds(30), logger, publisher, options, publishOptions: PublishRaw());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(
@@ -132,7 +143,7 @@ public class SamplingWorkerFilterWiringTests
         // because CPU package power is present — a Debug diagnostic, logged once.
         var collector = new StubSensorCollector("stub", CpuPower, MbCpuPower);
         var logger = new CapturingLogger();
-        var worker = new SamplingWorker([collector], TimeSpan.FromMilliseconds(30), logger, collectorOptions: new CollectorOptions());
+        var worker = new SamplingWorker([collector], TimeSpan.FromMilliseconds(30), logger, collectorOptions: new CollectorOptions(), publishOptions: PublishRaw());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(() => collector.ReadCount >= 3, because: "several cycles must run");
@@ -183,13 +194,16 @@ public class SamplingWorkerFilterWiringTests
     }
 
     [Fact]
-    public async Task ExecuteAsync_DefaultConfig_PublishesEveryCollectedSensor()
+    public async Task ExecuteAsync_DefaultPublish_SuppressesTheRawUnaliasedSensors()
     {
-        // Ticket #45 (power-only cut) through the worker: the collectors emit POWER
-        // sensors only, so the default config publishes everything it collects — the
-        // pre-cut "temperature/fan/voltage are opt-in via sensor_filters.types"
-        // posture died with the axis. (D1 is untouched here: the stub emits no
-        // motherboard power channels.)
+        // Ticket #88 (breaking, no migration): the default config no longer publishes
+        // every collected sensor — the DEFAULT publish set is {aliased hardware} ∪
+        // {calculated}, and with NO aliases configured nothing is aliased, so every raw
+        // sensor is suppressed. The filter pipeline still passed them all through (the
+        // cycle log names the survived count — the #6 review N2 discipline, extended to
+        // the publish set). The opt-in pin (publish.hardware: true) lives in
+        // SamplingWorkerPublishDefaultsTests; the filter pass-through itself is pinned by
+        // the tests above (they opt the raw sensors in explicitly).
         var collector = new StubSensorCollector("stub", CpuPower, GpuPower, StoragePower);
         var publisher = new RecordingSensorPublisher();
         var logger = new CapturingLogger();
@@ -197,13 +211,19 @@ public class SamplingWorkerFilterWiringTests
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(
-            () => publisher.Batches.Count >= 2,
-            because: "every cycle should enqueue the filtered set");
+            () => collector.ReadCount >= 2,
+            because: "cycles keep running");
         await worker.StopAsync(CancellationToken.None);
 
-        Assert.Contains(publisher.AllSensors, s => s.Key == "cpu-0.package_power0");
-        Assert.Contains(publisher.AllSensors, s => s.Key == "gpu-0.core_power");
-        Assert.Contains(publisher.AllSensors, s => s.Key == "storage-0.nvme0_power");
+        // Every batch is empty: no aliases → nothing is in the default publish set.
+        Assert.NotEmpty(publisher.Batches);
+        Assert.All(publisher.Batches, batch => Assert.Empty(batch));
+
+        // The emptiness is explained, not silent.
+        Assert.Contains(
+            logger.Entries,
+            e => e.Level == LogLevel.Information
+                && e.Message.Contains("nothing to publish (3 sensor(s) survived filtering", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -211,7 +231,13 @@ public class SamplingWorkerFilterWiringTests
     {
         // The DI constructor reads collector.components / collector.sensor_filters from
         // the same IOptions snapshot as the interval — the filtered set proves it.
-        var options = Options.Create(new AppOptions { Collector = WithToggles(("gpu", false)) });
+        // (Ticket #88: the publish section comes from the SAME snapshot — raw sensors
+        // opted in here so the filtered set is observable.)
+        var options = Options.Create(new AppOptions
+        {
+            Collector = WithToggles(("gpu", false)),
+            Publish = new PublishOptions { Hardware = true },
+        });
         var collector = new StubSensorCollector("stub", CpuPower, GpuPower);
         var logger = new CapturingLogger();
         var worker = new SamplingWorker([collector], options, logger);

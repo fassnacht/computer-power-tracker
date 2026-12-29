@@ -1,3 +1,4 @@
+using Cpt.Core.Configuration;
 using Cpt.Core.Sensors;
 using Cpt.Host;
 using Cpt.Tests.Mqtt;
@@ -18,6 +19,12 @@ public class SamplingWorkerCollectorFailureWiringTests
     private static readonly HardwareSensor CpuPower =
         SamplingTestDoubles.Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
 
+    // Ticket #88: the publish config that restores the PRE-#88 visibility posture (every
+    // collected sensor reaches the publisher): the raw UNALIASED hardware sensors are
+    // OFF by default now, and these tests pin the completeness hand-off's batch CONTENT
+    // — so they opt the raw sensor back in explicitly.
+    private static PublishOptions PublishRaw() => new() { Hardware = true };
+
     [Fact]
     public async Task ExecuteAsync_FailingCollector_FailedNamesReachEveryPublisherBatch()
     {
@@ -25,7 +32,7 @@ public class SamplingWorkerCollectorFailureWiringTests
         var healthy = new StubSensorCollector("good", CpuPower);
         var publisher = new RecordingSensorPublisher();
         var logger = new CapturingLogger();
-        var worker = new SamplingWorker([failing, healthy], TimeSpan.FromMilliseconds(30), logger, publisher);
+        var worker = new SamplingWorker([failing, healthy], TimeSpan.FromMilliseconds(30), logger, publisher, publishOptions: PublishRaw());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(
@@ -58,7 +65,7 @@ public class SamplingWorkerCollectorFailureWiringTests
         var collector = new StubSensorCollector("good", CpuPower);
         var publisher = new RecordingSensorPublisher();
         var logger = new CapturingLogger();
-        var worker = new SamplingWorker([collector], TimeSpan.FromMilliseconds(30), logger, publisher);
+        var worker = new SamplingWorker([collector], TimeSpan.FromMilliseconds(30), logger, publisher, publishOptions: PublishRaw());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(

@@ -51,6 +51,15 @@ public class SamplingWorkerEstimationWiringTests
     // fans 4 + usb_peripherals 2 = 14 W.
     private static EstimationOptions DefaultEstimation() => new();
 
+    // Ticket #88: the publish config that restores the PRE-#88 visibility posture (every
+    // collected sensor reaches the publisher/table): the raw UNALIASED hardware sensors
+    // are OFF by default now. These tests pin the FORMULA wiring, not the publish gate,
+    // so the tests whose assertions depend on unaliased raw sensors appearing opt them
+    // back in explicitly. (Tests where every asserted sensor is aliased — or the gate is
+    // the point — need no shift; the gate's own pins live in
+    // SamplingWorkerPublishDefaultsTests.)
+    private static PublishOptions PublishRaw() => new() { Hardware = true };
+
     [Fact]
     public async Task ExecuteAsync_InjectsTheOverallSensor_Everywhere()
     {
@@ -115,7 +124,7 @@ public class SamplingWorkerEstimationWiringTests
         var worker = new SamplingWorker(
             [collector], TimeSpan.FromMilliseconds(30), logger, publisher,
             collectorOptions: new CollectorOptions(), estimationOptions: DefaultEstimation(),
-            aliases: aliases);
+            aliases: aliases, publishOptions: PublishRaw()); // the gpu sensor is UNALIASED — opt the raw set in
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(() => collector.ReadCount >= 3, because: "several cycles must run");
@@ -188,7 +197,8 @@ public class SamplingWorkerEstimationWiringTests
         var logger = new CapturingLogger();
         var worker = new SamplingWorker(
             [collector], TimeSpan.FromMilliseconds(30), logger, publisher,
-            collectorOptions: new CollectorOptions(), estimationOptions: new EstimationOptions { Enabled = false });
+            collectorOptions: new CollectorOptions(), estimationOptions: new EstimationOptions { Enabled = false },
+            publishOptions: PublishRaw()); // no aliases configured — the raw sensors are the assertion's subject
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(() => collector.ReadCount >= 2, because: "cycles keep running");
@@ -222,7 +232,7 @@ public class SamplingWorkerEstimationWiringTests
         var worker = new SamplingWorker(
             [first, second], TimeSpan.FromMilliseconds(30), logger, publisher,
             collectorOptions: new CollectorOptions(), estimationOptions: DefaultEstimation(),
-            aliases: BothPartsMapped());
+            aliases: BothPartsMapped(), publishOptions: PublishRaw()); // the drop being pinned is the GUARD's, not the gate's
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(() => first.ReadCount >= 3, because: "several cycles must run");
@@ -263,7 +273,7 @@ public class SamplingWorkerEstimationWiringTests
         };
         var worker = new SamplingWorker(
             [collector], TimeSpan.FromMilliseconds(30), logger, publisher, options, DefaultEstimation(),
-            aliases: BothPartsMapped());
+            aliases: BothPartsMapped(), publishOptions: PublishRaw()); // the claimant is unaliased (its POST-override key)
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(() => collector.ReadCount >= 3, because: "several cycles must run");

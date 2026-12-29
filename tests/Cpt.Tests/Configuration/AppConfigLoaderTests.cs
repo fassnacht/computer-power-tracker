@@ -58,6 +58,11 @@ public class AppConfigLoaderTests : IDisposable
           cpu-0.package_power0: cpu_power
           gpu-0.gpu_package_power0: gpu_power
 
+        publish:
+          hardware: true
+          aliases: false
+          calculated: false
+
         logging:
           level: debug
         """;
@@ -103,6 +108,12 @@ public class AppConfigLoaderTests : IDisposable
         Assert.Equal(4, options.Estimation.FixedWatts["fans"]);
         Assert.Equal(2, options.Estimation.FixedWatts["usb_peripherals"]);
 
+        // Ticket #88: the publish defaults — the default publish set is {aliased
+        // hardware} ∪ {calculated}; the raw unaliased hardware sensors are OFF.
+        Assert.False(options.Publish.Hardware);
+        Assert.True(options.Publish.Aliases);
+        Assert.True(options.Publish.Calculated);
+
         Assert.Equal("information", options.Logging.Level);
         Assert.Empty(result.Warnings);
     }
@@ -121,6 +132,7 @@ public class AppConfigLoaderTests : IDisposable
         Assert.Contains("collector:", written);
         Assert.Contains("estimation:", written);
         Assert.Contains("aliases:", written); // ticket #83: the template carries the section
+        Assert.Contains("publish:", written); // ticket #88: the template carries the section
         Assert.Contains("logging:", written);
 
         var second = new AppConfigLoader().Load(loaderOptions);
@@ -132,6 +144,9 @@ public class AppConfigLoaderTests : IDisposable
         Assert.Equal(first.Options.Collector.Components.Count, second.Options.Collector.Components.Count);
         Assert.Equal(first.Options.Estimation.VrmEfficiency, second.Options.Estimation.VrmEfficiency);
         Assert.Equal(first.Options.Estimation.FixedWatts.Count, second.Options.Estimation.FixedWatts.Count);
+        Assert.Equal(first.Options.Publish.Hardware, second.Options.Publish.Hardware); // ticket #88
+        Assert.Equal(first.Options.Publish.Aliases, second.Options.Publish.Aliases);
+        Assert.Equal(first.Options.Publish.Calculated, second.Options.Publish.Calculated);
         Assert.Equal(first.Options.Logging.Level, second.Options.Logging.Level);
         Assert.Empty(second.Warnings);
     }
@@ -316,6 +331,9 @@ public class AppConfigLoaderTests : IDisposable
                 exclude: ["x"]
                 exlude: typo
                 types: [power]
+            publish:
+              hardware: true
+              estimated: typo   # ticket #88: deliberately NO estimated toggle exists
             """);
 
         var result = new AppConfigLoader().Load(new AppConfigLoaderOptions { CliConfigPath = file });
@@ -323,11 +341,16 @@ public class AppConfigLoaderTests : IDisposable
         Assert.Equal("broker", result.Options.Mqtt.Host);
         Assert.Equal("debug", result.Options.Logging.Level);
         Assert.Equal(["x"], result.Options.Collector.SensorFilters.Exclude);
+        Assert.True(result.Options.Publish.Hardware); // the valid sibling key still binds
 
         Assert.Contains(result.Warnings, warning => warning.Contains("hostt"));
         Assert.Contains(result.Warnings, warning => warning.Contains("levelm"));
         Assert.Contains(result.Warnings, warning => warning.Contains("bogus_section"));
         Assert.Contains(result.Warnings, warning => warning.Contains("exlude"));
+        // Ticket #88: `publish.estimated` is not a key — a config reaching for an
+        // estimated-publish toggle gets the standard unknown-key warning (the toggle
+        // is a deliberate maintainer decision, not an oversight).
+        Assert.Contains(result.Warnings, warning => warning.Contains("publish.estimated"));
         // Ticket #45: the pre-cut `types:` key is inert — the established unknown-key
         // warning path drops it (never fatal), like every stale config key.
         Assert.Contains(result.Warnings, warning => warning.Contains("collector.sensor_filters.types"));
@@ -386,7 +409,50 @@ public class AppConfigLoaderTests : IDisposable
         Assert.Equal("cpu_power", options.Aliases["cpu-0.package_power0"]);
         Assert.Equal("gpu_power", options.Aliases["gpu-0.gpu_package_power0"]);
 
+        // publish (ticket #88) — all three booleans bind (the values differ from the
+        // defaults on purpose, so every binding is proven, not just the defaults').
+        Assert.True(options.Publish.Hardware);
+        Assert.False(options.Publish.Aliases);
+        Assert.False(options.Publish.Calculated);
+
         Assert.Equal("debug", options.Logging.Level);
+        Assert.Empty(result.Warnings);
+    }
+
+    [Fact]
+    public void Load_PublishSection_PartialKeys_FallBackToTheBuiltInDefaults()
+    {
+        // Ticket #88: the publish keys are independent — a config that names only one
+        // keeps the built-in default for the others (the same per-key fallback posture
+        // as every other section).
+        var file = Path.Combine(_temp.RootPath, "publish-partial.yaml");
+        File.WriteAllText(file, """
+            publish:
+              hardware: true
+            """);
+
+        var result = new AppConfigLoader().Load(new AppConfigLoaderOptions { CliConfigPath = file });
+
+        Assert.True(result.Options.Publish.Hardware); // the explicit key binds
+        Assert.True(result.Options.Publish.Aliases);  // absent → built-in default
+        Assert.True(result.Options.Publish.Calculated);
+        Assert.Empty(result.Warnings);
+    }
+
+    [Fact]
+    public void Load_PublishSection_EmptyBody_UsesTheBuiltInDefaults()
+    {
+        // Ticket #88: `publish:` with an empty body deserializes to null — the loader
+        // replaces it with the built-in publish defaults (the Normalize posture, like
+        // every other section's null body).
+        var file = Path.Combine(_temp.RootPath, "publish-empty.yaml");
+        File.WriteAllText(file, "publish:\n");
+
+        var result = new AppConfigLoader().Load(new AppConfigLoaderOptions { CliConfigPath = file });
+
+        Assert.False(result.Options.Publish.Hardware);
+        Assert.True(result.Options.Publish.Aliases);
+        Assert.True(result.Options.Publish.Calculated);
         Assert.Empty(result.Warnings);
     }
 
@@ -410,13 +476,14 @@ public class AppConfigLoaderTests : IDisposable
     public void Load_ExplicitNullSection_FallsBackToDefaults()
     {
         var file = Path.Combine(_temp.RootPath, "nulls.yaml");
-        File.WriteAllText(file, "mqtt:\ncollector:\nestimation:\nlogging:\n");
+        File.WriteAllText(file, "mqtt:\ncollector:\nestimation:\npublish:\nlogging:\n");
 
         var result = new AppConfigLoader().Load(new AppConfigLoaderOptions { CliConfigPath = file });
 
         Assert.Equal("localhost", result.Options.Mqtt.Host);
         Assert.Equal(10, result.Options.Collector.IntervalSeconds);
         Assert.True(result.Options.Estimation.Enabled);
+        Assert.False(result.Options.Publish.Hardware); // ticket #88: null body → built-in defaults
         Assert.Equal("information", result.Options.Logging.Level);
     }
 

@@ -13,11 +13,13 @@ public class SensorTableFormatterTests
         ComponentGroup component,
         SensorType type,
         double value,
-        string name) => new()
+        string name,
+        SensorKind kind = SensorKind.Hardware) => new()
         {
             Key = key,
             Component = component,
             Type = type,
+            Kind = kind,
             Value = value,
             Name = name,
         };
@@ -47,6 +49,7 @@ public class SensorTableFormatterTests
         Assert.Contains("KEY", lines[0]);
         Assert.Contains("COMPONENT", lines[0]);
         Assert.Contains("TYPE", lines[0]);
+        Assert.Contains("KIND", lines[0]); // ticket #88: the origin taxonomy column
         Assert.Contains("VALUE", lines[0]);
         Assert.Contains("UNIT", lines[0]);
         Assert.Contains("NAME", lines[0]);
@@ -92,6 +95,33 @@ public class SensorTableFormatterTests
         Assert.StartsWith("TYPE", lines[0].Substring(typeColumn), StringComparison.Ordinal);
         Assert.StartsWith("power", lines[1].Substring(typeColumn), StringComparison.Ordinal);
         Assert.StartsWith("power", lines[2].Substring(typeColumn), StringComparison.Ordinal);
+
+        // KIND column (ticket #88): type column width = max("TYPE", "power") = 5, + 2 separator.
+        const int kindColumn = typeColumn + 5 + 2;
+        Assert.StartsWith("KIND", lines[0].Substring(kindColumn), StringComparison.Ordinal);
+        Assert.StartsWith("hardware", lines[1].Substring(kindColumn), StringComparison.Ordinal);
+        Assert.StartsWith("hardware", lines[2].Substring(kindColumn), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    // Ticket #88: the KIND cell renders the sensor's ORIGIN, lower-cased (the same
+    // convention as the TYPE column's quantity).
+    [InlineData(SensorKind.Hardware, "hardware")]
+    [InlineData(SensorKind.Calculated, "calculated")]
+    [InlineData(SensorKind.Estimated, "estimated")]
+    public void Format_ShowsKindInLowerCase(SensorKind kind, string expected)
+    {
+        // Single sensor: KEY("cpu-0.x" = 7) + 2 + COMPONENT(max("COMPONENT", "cpu") = 9)
+        // + 2 + TYPE("power" = 5) + 2 = 27 → the KIND cell.
+        const int kindColumn = 27;
+        var sensors = new[]
+        {
+            Sensor("cpu-0.x", ComponentGroup.Cpu, SensorType.Power, 1.0, "X", kind),
+        };
+
+        var lines = Lines(SensorTableFormatter.Format(sensors));
+
+        Assert.Equal(expected, lines[1].Substring(kindColumn, expected.Length).TrimEnd());
     }
 
     [Theory]
@@ -106,8 +136,8 @@ public class SensorTableFormatterTests
     {
         // Single known sensor so the VALUE cell position is deterministic:
         // KEY("storage-0.nvme0_power" = 21) + 2 + COMPONENT(max("COMPONENT", "storage") = 9)
-        // + 2 + TYPE("power" = 5) + 2 = 41.
-        const int valueColumn = 41;
+        // + 2 + TYPE("power" = 5) + 2 + KIND(max("KIND", "hardware") = 8, ticket #88) + 2 = 51.
+        const int valueColumn = 51;
         var sensors = new[]
         {
             Sensor("storage-0.nvme0_power", ComponentGroup.Storage, SensorType.Power, value, "NVMe 0 Power"),
@@ -131,10 +161,10 @@ public class SensorTableFormatterTests
         var lines = Lines(SensorTableFormatter.Format(sensors));
 
         // KEY("gpu-0.core_power" = 16) + 2 + COMPONENT(max("COMPONENT", "gpu") = 9) + 2 = 29
-        // → TYPE cell (width max("TYPE", "power") = 5); + TYPE(5) + 2 + VALUE(max("VALUE", "285") = 5)
-        // + 2 = 43 → UNIT cell (width max("UNIT", "W") = 4).
+        // → TYPE cell (width max("TYPE", "power") = 5); + 2 + KIND(max("KIND", "hardware") = 8,
+        // ticket #88) + 2 + VALUE(max("VALUE", "285") = 5) + 2 = 53 → UNIT cell (width max("UNIT", "W") = 4).
         Assert.Equal("power", lines[1].Substring(29, 5).TrimEnd());
-        Assert.Equal("W", lines[1].Substring(43, 4).TrimEnd());
+        Assert.Equal("W", lines[1].Substring(53, 4).TrimEnd());
     }
 
     [Fact]

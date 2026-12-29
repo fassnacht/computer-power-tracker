@@ -33,8 +33,8 @@ public sealed record HardwareSensor
     /// The ORIGIN of the reading — hardware measurement, formula derivation or the
     /// loss-model estimation (ticket #84; see <see cref="SensorKind"/>). Defaults to
     /// <see cref="SensorKind.Hardware"/>: collector-produced sensors are hardware by
-    /// construction, and the kind stays model-level until ticket #88 exposes it across
-    /// logs/payload/HA.
+    /// construction. Ticket #88 exposes the kind across the user-facing surfaces (table
+    /// / debug lines / state payload / HA discovery).
     /// </summary>
     public SensorKind Kind { get; init; } = SensorKind.Hardware;
 

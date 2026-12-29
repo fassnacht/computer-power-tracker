@@ -17,13 +17,19 @@ public class SamplingWorkerTests
     private static readonly HardwareSensor CpuPower =
         SamplingTestDoubles.Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
 
+    // Ticket #88: the publish config that restores the PRE-#88 visibility posture (every
+    // collected sensor reaches the table/debug lines): the raw UNALIASED hardware sensors
+    // are OFF by default now, and these tests pin sampling-loop behavior (pacing, warnings,
+    // output split), NOT the publish gate — so they opt the raw sensors back in explicitly.
+    private static PublishOptions PublishRaw() => new() { Hardware = true };
+
     [Fact]
     public async Task ExecuteAsync_SamplesImmediately_BeforeTheFirstIntervalElapsed()
     {
         // Period far longer than the test: the first cycle must still run right away.
         var collector = new StubSensorCollector("stub", CpuPower);
         var logger = new CapturingLogger();
-        var worker = new SamplingWorker([collector], TimeSpan.FromSeconds(30), logger);
+        var worker = new SamplingWorker([collector], TimeSpan.FromSeconds(30), logger, publishOptions: PublishRaw());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(() => collector.ReadCount >= 1, because: "first cycle should run immediately");
@@ -71,7 +77,7 @@ public class SamplingWorkerTests
         var failing = new StubSensorCollector("bad", _ => throw new InvalidOperationException("sensor bus exploded"));
         var healthy = new StubSensorCollector("good", CpuPower);
         var logger = new CapturingLogger();
-        var worker = new SamplingWorker([failing, healthy], TimeSpan.FromMilliseconds(50), logger);
+        var worker = new SamplingWorker([failing, healthy], TimeSpan.FromMilliseconds(50), logger, publishOptions: PublishRaw());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(
@@ -97,7 +103,7 @@ public class SamplingWorkerTests
         var first = new StubSensorCollector("first", CpuPower);
         var second = new StubSensorCollector("second", CpuPower); // same key space claimed twice
         var logger = new CapturingLogger();
-        var worker = new SamplingWorker([first, second], TimeSpan.FromMilliseconds(50), logger);
+        var worker = new SamplingWorker([first, second], TimeSpan.FromMilliseconds(50), logger, publishOptions: PublishRaw());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(
@@ -123,7 +129,7 @@ public class SamplingWorkerTests
     {
         var collector = new StubSensorCollector("stub", CpuPower);
         var logger = new CapturingLogger();
-        var worker = new SamplingWorker([collector], TimeSpan.FromSeconds(30), logger);
+        var worker = new SamplingWorker([collector], TimeSpan.FromSeconds(30), logger, publishOptions: PublishRaw());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(
@@ -136,6 +142,7 @@ public class SamplingWorkerTests
         Assert.Contains("62.5", debug.Message, StringComparison.Ordinal); // 2-decimal invariant formatting
         Assert.Contains("W", debug.Message, StringComparison.Ordinal);
         Assert.Contains("CPU Package Power", debug.Message, StringComparison.Ordinal);
+        Assert.Contains("hardware", debug.Message, StringComparison.Ordinal); // ticket #88: the kind rides the debug line too
     }
 
     [Fact]
@@ -148,7 +155,7 @@ public class SamplingWorkerTests
         var collector = new StubSensorCollector("stub",
             SamplingTestDoubles.Sensor("cpu-0.power1", ComponentGroup.Cpu, SensorType.Power, -0.004, "Near-zero Power"));
         var logger = new CapturingLogger();
-        var worker = new SamplingWorker([collector], TimeSpan.FromSeconds(30), logger);
+        var worker = new SamplingWorker([collector], TimeSpan.FromSeconds(30), logger, publishOptions: PublishRaw());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(
@@ -172,7 +179,7 @@ public class SamplingWorkerTests
         var broken = new StubSensorCollector("broken",
             SamplingTestDoubles.Sensor("x-0.y", ComponentGroup.None, SensorType.Power, 1.0, "Broken Sensor"));
         var logger = new CapturingLogger();
-        var worker = new SamplingWorker([broken], TimeSpan.FromMilliseconds(50), logger);
+        var worker = new SamplingWorker([broken], TimeSpan.FromMilliseconds(50), logger, publishOptions: PublishRaw());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(

@@ -26,9 +26,26 @@ public class SensorStatePayloadTests
         Assert.Equal(62.5, root.GetProperty("value").GetDouble());
         Assert.Equal("W", root.GetProperty("unit").GetString());
         Assert.Equal("power", root.GetProperty("type").GetString());
+        Assert.Equal("hardware", root.GetProperty("kind").GetString()); // ticket #88: the origin taxonomy
         Assert.Equal("CPU Package Power", root.GetProperty("name").GetString());
         Assert.Equal("cpu", root.GetProperty("component").GetString());
         Assert.Equal(timestamp, DateTimeOffset.Parse(root.GetProperty("timestamp").GetString()!, CultureInfo.InvariantCulture));
+    }
+
+    [Theory]
+    // Ticket #88: the `kind` field — the sensor's ORIGIN (SensorKind), lower-cased like
+    // `type`. The field name deliberately differs from `type` (taken by the physical
+    // quantity): the two axes never collide.
+    [InlineData(SensorKind.Hardware, "hardware")]
+    [InlineData(SensorKind.Calculated, "calculated")]
+    [InlineData(SensorKind.Estimated, "estimated")]
+    public void Build_CarriesTheKindFieldPerSensorKind(SensorKind kind, string expected)
+    {
+        var sensor = SamplingTestDoubles.Sensor(
+            "cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power", kind);
+
+        using var document = JsonDocument.Parse(SensorStatePayload.Build(sensor, DateTimeOffset.UtcNow));
+        Assert.Equal(expected, document.RootElement.GetProperty("kind").GetString());
     }
 
     [Fact]
@@ -56,9 +73,10 @@ public class SensorStatePayloadTests
     [Fact]
     public void Build_MapsTypeAndUnit()
     {
-        // Ticket #45: power is the only sensor type — the MQTT payload shape is
-        // unchanged ("type": "power", "unit": "W" for every sensor), which is exactly
-        // what the single-value SensorType enum preserves.
+        // Ticket #45: power is the only sensor type — the MQTT payload's type/unit pair is
+        // "power"/"W" for every sensor, which is exactly what the single-value SensorType
+        // enum preserves. (Ticket #88 added the separate `kind` field — the ORIGIN axis —
+        // next to it; the type/unit mapping itself is unchanged.)
         var cpuPower = SamplingTestDoubles.Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
         var gpuPower = SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 285.0, "GPU Core Power");
 

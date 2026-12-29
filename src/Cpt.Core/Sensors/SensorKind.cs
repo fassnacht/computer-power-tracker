@@ -16,13 +16,17 @@ namespace Cpt.Core.Sensors;
 /// (ticket #7). The sum-all estimator that carried it was RETIRED in ticket #87 (its
 /// <c>motherboard-0.estimated_total_power</c> sensor is replaced by the formula
 /// engine's <see cref="Calculated"/> overall), so NO producer carries this kind today;
-/// the taxonomy's full exposure across logs/payload/HA — and the kind's future — land
-/// in ticket #88.</description></item>
+/// estimated values feed the formula only — they are never published as individual
+/// sensors (Dec 29 maintainer decision; #88's publish gate fails the kind closed, and
+/// there is deliberately no publish toggle for it).</description></item>
 /// </list>
-/// <b>Exposure (ticket #88):</b> the kind is model-level only in ticket #84 — nothing reads
-/// it in the logs, the MQTT state payload or the Home Assistant discovery configs yet
-/// (those keep their pre-#84 shapes); ticket #88 exposes the taxonomy (publish defaults +
-/// the full type surface).
+/// <b>Exposure (ticket #88 — processed):</b> the kind was model-level in ticket #84;
+/// #88 exposes the taxonomy across the user-facing surfaces — the aligned table and the
+/// <c>--list-sensors</c> output (KIND column), the per-sensor debug lines, the MQTT state
+/// payload (<c>kind</c> field) and the Home Assistant discovery configs (<c>kind</c>
+/// attribute) — and makes "what gets published" an explicit defaulted config surface
+/// (<c>publish</c>: <c>hardware</c>/<c>aliases</c>/<c>calculated</c>; see
+/// <c>PublishOptions</c>/<c>PublishSelector</c>).
 /// </summary>
 public enum SensorKind
 {
@@ -32,6 +36,7 @@ public enum SensorKind
     /// <summary>Derived from other readings by a formula (ticket #86 — the formula engine).</summary>
     Calculated,
 
-    /// <summary>Derived by the loss-model estimation (ticket #7; exposure lands in ticket #88).</summary>
+    /// <summary>Derived by the loss-model estimation (ticket #7; feeds the formula only —
+    /// never published as an individual sensor; no producer carries it since #87).</summary>
     Estimated,
 }

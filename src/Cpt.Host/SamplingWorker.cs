@@ -44,7 +44,8 @@ namespace Cpt.Host;
 /// <para>
 /// <b>MQTT publishing (ticket #4):</b> when an enabled <see cref="ISensorPublisher"/> is
 /// registered (mqtt.host configured), every cycle's sensor set — the FILTERED set plus the
-/// formula engine's calculated overall (ticket #87) — is additionally handed to it via <see cref="ISensorPublisher.Enqueue"/> — non-blocking, after the
+/// formula engine's calculated overall (ticket #87), narrowed by the publish defaults
+/// (ticket #88) — is additionally handed to it via <see cref="ISensorPublisher.Enqueue"/> — non-blocking, after the
 /// duplicate-key guard below. Disabled configurations register a no-op publisher;
 /// stdout-only runs never contact a broker. Ticket #42: the hand-off is a
 /// <see cref="SensorBatch"/> — the cycle's sensors plus the names of the collectors that
@@ -90,6 +91,20 @@ namespace Cpt.Host;
 /// <c>motherboard-0.estimated_total_power</c> is GONE — this sensor replaces it
 /// (breaking, no migration; the meaning changed from "sum of all power sensors" to
 /// "fixed formula over the ONE mapped sensor per part").
+/// </para>
+/// <para>
+/// <b>Publish defaults (ticket #88):</b> the last stage before the downstream output —
+/// the stdout table, the per-sensor debug lines and the publisher hand-off — is the
+/// publish gate (<see cref="PublishSelector"/>, config <c>publish</c>: <c>hardware</c>,
+/// <c>aliases</c>, <c>calculated</c>): the DEFAULT publish set is {aliased hardware
+/// sensors} ∪ {calculated sensors}; the raw UNALIASED hardware sensors are off unless
+/// <c>publish.hardware: true</c> (the toggle governs the RAW sensors only — the aliased
+/// ones ride <c>publish.aliases</c>, so nothing is ever double-published). Estimated
+/// values feed the formula only — there is no publish toggle for them (Dec 29 decision).
+/// The gate is purely downstream: everything above it (filter diagnostics, plausibility
+/// guard, formula engine) sees the PRE-gate sets. When the gate empties the cycle
+/// (sensors survived filtering but none publishes), the log says so instead of printing
+/// an unexplained empty table (the #6 review N2 discipline, extended to the publish set).
 /// </para>
 /// <para>
 /// <b>Plausibility guard (ticket #78):</b> the #53 machine session proved the
@@ -138,6 +153,15 @@ public sealed class SamplingWorker : BackgroundService
     /// Empty = no aliases configured (every part resolves <see cref="SensorAliasPartState.Unmapped"/>).
     /// </summary>
     private readonly IReadOnlyDictionary<string, string> _aliases;
+
+    /// <summary>
+    /// The publish-defaults snapshot (ticket #88: <c>publish</c> — which sensor kinds
+    /// reach the table, the debug lines, the publisher and the discovery configs), read
+    /// once at construction — same no-hot-reload posture. Defaults to the built-in
+    /// publish defaults when not provided (the test seam): {aliased hardware} ∪
+    /// {calculated}; raw unaliased hardware sensors are off.
+    /// </summary>
+    private readonly PublishOptions _publishOptions;
 
     // Ticket #6: filter diagnostic condition keys already reported this run (the
     // once-per-condition-key logging policy — see LogFilterDiagnostics). Only the
@@ -200,7 +224,8 @@ public sealed class SamplingWorker : BackgroundService
     /// <c>motherboard-0.estimated_total_power</c> (breaking, no migration — the key's
     /// component surface is the calculated grammar; the sensor's COMPONENT group stays
     /// Motherboard, the established home of system-wide derived readings — the payload's
-    /// component surface reshaping is #88 territory).
+    /// component surface is unchanged; #88 processed the taxonomy exposure without
+    /// reshaping it).
     /// </summary>
     internal static readonly string OverallSensorKey = SensorKeys.BuildCalculated("system", "overall");
 
@@ -234,15 +259,15 @@ public sealed class SamplingWorker : BackgroundService
 
     /// <summary>
     /// DI constructor: the sampling period comes from <c>collector.interval_seconds</c>
-    /// (read once — no hot reload; a restart applies changes); the filter, estimation
-    /// and alias configs from the same snapshot.
+    /// (read once — no hot reload; a restart applies changes); the filter, estimation,
+    /// alias and publish configs from the same snapshot.
     /// </summary>
     public SamplingWorker(
         IEnumerable<ISensorCollector> collectors,
         IOptions<AppOptions> options,
         ILogger<SamplingWorker> logger,
         ISensorPublisher? publisher = null)
-        : this(collectors, GetSamplingPeriod(options), logger, publisher, options.Value.Collector, options.Value.Estimation, options.Value.Aliases)
+        : this(collectors, GetSamplingPeriod(options), logger, publisher, options.Value.Collector, options.Value.Estimation, options.Value.Aliases, options.Value.Publish)
     {
     }
 
@@ -255,7 +280,11 @@ public sealed class SamplingWorker : BackgroundService
     /// existing wiring tests pin; production always passes the config section via the DI
     /// constructor (tests that exercise the formula pass <see cref="EstimationOptions"/>
     /// explicitly). The ALIAS map defaults to empty (every part unmapped) when not
-    /// provided.
+    /// provided. The PUBLISH config defaults to the BUILT-IN publish defaults when not
+    /// provided (ticket #88): {aliased hardware} ∪ {calculated} — raw unaliased hardware
+    /// sensors are OFF, so a seam test that wants every collected sensor visible passes
+    /// <see cref="PublishOptions"/> with <c>Hardware = true</c> explicitly (production
+    /// always passes the config section via the DI constructor).
     /// </summary>
     internal SamplingWorker(
         IEnumerable<ISensorCollector> collectors,
@@ -264,7 +293,8 @@ public sealed class SamplingWorker : BackgroundService
         ISensorPublisher? publisher = null,
         CollectorOptions? collectorOptions = null,
         EstimationOptions? estimationOptions = null,
-        IReadOnlyDictionary<string, string>? aliases = null)
+        IReadOnlyDictionary<string, string>? aliases = null,
+        PublishOptions? publishOptions = null)
     {
         ArgumentNullException.ThrowIfNull(collectors);
         ArgumentNullException.ThrowIfNull(logger);
@@ -280,6 +310,7 @@ public sealed class SamplingWorker : BackgroundService
         _collectorOptions = collectorOptions ?? new CollectorOptions();
         _estimationOptions = estimationOptions ?? new EstimationOptions { Enabled = false };
         _aliases = aliases ?? new Dictionary<string, string>(StringComparer.Ordinal);
+        _publishOptions = publishOptions ?? new PublishOptions();
     }
 
     /// <inheritdoc />
@@ -479,7 +510,8 @@ public sealed class SamplingWorker : BackgroundService
         // produced a finite value — the table, the debug lines and the publisher hand-off
         // below all see it like any other sensor (no further wiring: unit W / HA device
         // class power / state class measurement derive from its Power type; the kind is
-        // Calculated — model-level until #88 exposes it).
+        // Calculated — exposed across logs/payload/HA by #88; the publish defaults gate
+        // it like any other sensor, via publish.calculated).
         //
         // Failure posture (#53 discipline — no zero-fill, no fabrication):
         //   • ANY part unresolved (OverallWatts null) → publish NOTHING (the warnings
@@ -520,6 +552,17 @@ public sealed class SamplingWorker : BackgroundService
             // Unresolved (decisions carry the per-part reasons) or disabled — publish nothing.
             sensors = filteredSensors;
         }
+
+        // Ticket #88: the publish defaults — what reaches the stdout table, the per-sensor
+        // debug lines and the publisher hand-off (and through it the state topics and the
+        // HA discovery configs) is the PUBLISH set: {aliased hardware} ∪ {calculated} by
+        // default; the raw unaliased hardware sensors are off unless publish.hardware:
+        // true (the toggle governs the RAW sensors only — the aliased ones ride
+        // publish.aliases, so no double-publish). The gate is purely DOWNSTREAM: the
+        // filter diagnostics, the plausibility guard and the formula engine above all saw
+        // the PRE-gate sets (the engine's input contract is unchanged — it consumes the
+        // filtered-minus-duplicates set whether or not those sensors publish).
+        sensors = PublishSelector.Select(sensors, _aliases, _publishOptions);
 
         // Ticket #4: hand this cycle's sensors to the publishing path (non-blocking; the
         // publisher buffers while the broker is unreachable). The duplicate-key guard applies
@@ -588,6 +631,22 @@ public sealed class SamplingWorker : BackgroundService
             }
         }
 
+        // Ticket #88: sensors survived filtering, but the publish defaults suppressed
+        // every one of them (the raw-off default with nothing aliased/calculated in the
+        // cycle — e.g. a fresh install without aliases). The #6 review N2 discipline
+        // applies to the publish set like it applies to the filtered set: the log must
+        // say WHY nothing publishes — an empty table without an explanation would be a
+        // silent failure. (Reachable only when the filtered set is non-empty: an empty
+        // filtered set returned above.)
+        if (sensors.Count == 0)
+        {
+            _logger.LogInformation(
+                "Cycle {Cycle}: nothing to publish ({Survived} sensor(s) survived filtering — all suppressed by the publish defaults).",
+                cycle,
+                filteredSensors.Count);
+            return;
+        }
+
         // One event per cycle: summary line + the aligned table (the sink renders the
         // embedded newlines literally, so continuation lines follow without a prefix).
         _logger.LogInformation(
@@ -601,12 +660,17 @@ public sealed class SamplingWorker : BackgroundService
             // Per-sensor detail, only visible when logging.level allows debug. Values go
             // through the shared SensorTableFormatter.FormatValue so the debug lines can
             // never diverge from the table (rounding + negative-zero normalization).
+            // Ticket #88: the line also carries the sensor's KIND (the origin taxonomy —
+            // hardware/calculated/estimated, lower-cased like the table's KIND column and
+            // the payload's `kind` field): every published sensor's cycle log says how
+            // its value came to be.
             _logger.LogDebug(
-                "{Key} = {Value} {Unit} ({Component}) — {Name}",
+                "{Key} = {Value} {Unit} ({Component}, {Kind}) — {Name}",
                 sensor.Key,
                 SensorTableFormatter.FormatValue(sensor.Value),
                 sensor.Unit,
                 sensor.Component.ToKey(),
+                sensor.Kind.ToString().ToLowerInvariant(),
                 sensor.Name);
         }
     }
@@ -789,12 +853,12 @@ public sealed class SamplingWorker : BackgroundService
     /// calculated contract (key grammar, topics, discovery identity) with the established
     /// fixture choices documented at <see cref="OverallSensorKey"/> /
     /// <see cref="OverallSensorName"/>. The kind is <see cref="SensorKind.Calculated"/>
-    /// (the formula engine's output; model-level until #88 exposes the taxonomy).
+    /// (the formula engine's output; exposed across logs/payload/HA by #88).
     /// </summary>
     private static HardwareSensor BuildOverallSensor(double overallWatts) => new()
     {
         Key = OverallSensorKey,
-        Component = ComponentGroup.Motherboard, // see OverallSensorKey's remarks — the payload's component surface reshaping is #88 territory
+        Component = ComponentGroup.Motherboard, // see OverallSensorKey's remarks — the payload's component surface is unchanged (#88 processed; the overall keeps Motherboard)
         Type = SensorType.Power,
         Kind = SensorKind.Calculated,
         Value = overallWatts,

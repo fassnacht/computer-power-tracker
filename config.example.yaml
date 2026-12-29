@@ -197,6 +197,33 @@ aliases: {}
 #   cpu-0.package_power0: cpu_power
 #   gpu-0.gpu_package_power0: gpu_power
 
+# What gets published: the publish gate is the last stage before the downstream output
+# (the stdout table, the per-sensor debug lines, the MQTT state topics and the Home
+# Assistant discovery configs). The DEFAULT publish set is {aliased hardware sensors}
+# ∪ {calculated sensors}: the sensors the `aliases` section maps + the formula's
+# overall (calculated.system.overall). Raw UNALIASED hardware sensors are OFF by
+# default (a fresh install without aliases publishes the overall only, once estimation
+# resolves) and can be turned back on later — `hardware: true` below. The gate is
+# purely downstream: the filter pipeline, the plausibility guard and the formula
+# engine all see the pre-gate sets.
+publish:
+  # Raw (unaliased) hardware sensors — OFF by default. true publishes them. This
+  # toggle governs the RAW sensors ONLY: aliased ones ride the `aliases` toggle
+  # (a sensor the alias map claims is decided by `aliases` alone, so `hardware: true`
+  # never double-publishes the aliased ones).
+  hardware: false
+  # Hardware sensors mapped in the `aliases` section — ON by default (the aliased
+  # sensors are part of the default publish set). Aliasing never renames or removes a
+  # sensor; this toggle only decides whether the aliased readings publish.
+  aliases: true
+  # Calculated sensors (calculated.system.overall — the formula's overall) — ON by
+  # default.
+  calculated: true
+# There is deliberately NO `estimated:` toggle: the estimated fixed watts (above)
+# feed the formula only — they are never published as individual sensors. A future
+# slice may add the toggle; a config key for it does not exist (it would be ignored
+# with a warning, like every unknown key).
+
 logging:
   # serilog levels (case-insensitive): verbose | debug | information | warning | error | fatal
   level: information

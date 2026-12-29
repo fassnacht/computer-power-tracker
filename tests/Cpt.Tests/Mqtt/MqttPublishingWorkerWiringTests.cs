@@ -1,3 +1,4 @@
+using Cpt.Core.Configuration;
 using Cpt.Core.Sensors;
 using Cpt.Host;
 using Cpt.Tests.Sampling;
@@ -10,6 +11,9 @@ namespace Cpt.Tests.Mqtt;
 /// registered <see cref="Cpt.Mqtt.ISensorPublisher"/>, applying the duplicate-key guard
 /// before publishing (carried over from the --list-sensors TODO). Disabled publishers are
 /// never called; the legacy null-publisher seam keeps working.
+/// (Ticket #88: a publish gate now narrows the set before the hand-off — the hand-off
+/// contract tests opt the raw sensors in explicitly; the gate's own pins live in
+/// <c>SamplingWorkerPublishDefaultsTests</c>.)
 /// </summary>
 public class MqttPublishingWorkerWiringTests
 {
@@ -19,12 +23,18 @@ public class MqttPublishingWorkerWiringTests
     private static readonly HardwareSensor GpuPower =
         SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 45.0, "GPU Core Power");
 
+    // Ticket #88: the publish config that restores the PRE-#88 visibility posture (every
+    // collected sensor reaches the publisher): the raw UNALIASED hardware sensors are
+    // OFF by default now, and these tests pin the publisher hand-off contract, NOT the
+    // publish gate — so they opt the raw sensors back in explicitly.
+    private static PublishOptions PublishRaw() => new() { Hardware = true };
+
     [Fact]
     public async Task ExecuteAsync_EnabledPublisher_EveryCycleEnqueuesTheSensors()
     {
         var collector = new StubSensorCollector("stub", CpuPower);
         var publisher = new RecordingSensorPublisher();
-        var worker = new SamplingWorker([collector], TimeSpan.FromMilliseconds(30), new CapturingLogger(), publisher);
+        var worker = new SamplingWorker([collector], TimeSpan.FromMilliseconds(30), new CapturingLogger(), publisher, publishOptions: PublishRaw());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(
@@ -42,7 +52,7 @@ public class MqttPublishingWorkerWiringTests
         var first = new StubSensorCollector("first", CpuPower, GpuPower);
         var second = new StubSensorCollector("second", CpuPower); // claims cpu-0.package_power0 as well
         var publisher = new RecordingSensorPublisher();
-        var worker = new SamplingWorker([first, second], TimeSpan.FromMilliseconds(30), new CapturingLogger(), publisher);
+        var worker = new SamplingWorker([first, second], TimeSpan.FromMilliseconds(30), new CapturingLogger(), publisher, publishOptions: PublishRaw());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(
