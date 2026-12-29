@@ -20,7 +20,11 @@ namespace Cpt.Host;
 /// the same shape as <c>--list-sensors</c>). When the configured minimum level allows
 /// <c>debug</c>, every sensor is additionally logged as an individual <b>Debug</b> event
 /// (key, value, unit, component, name) for detailed inspection. Warnings — failed collectors
-/// and duplicate sensor keys — are emitted independently of the cycle level. The minimum
+/// and duplicate sensor keys — are emitted independently of the cycle level; ticket #19 keeps
+/// them from spamming the log: the first occurrence of each distinct condition is logged
+/// immediately, identical repeats are suppressed and re-reported with a repeat count after an
+/// exponentially growing backoff, and a condition that changes or clears re-surfaces with a
+/// fresh warning (see <see cref="RepeatWarningGate{TKey}"/>). The minimum
 /// level itself comes from <c>logging.level</c> (see <see cref="LoggingSetup"/>).
 /// </para>
 /// <para>
@@ -111,6 +115,18 @@ public sealed class SamplingWorker : BackgroundService
     // sensors must not spam the log every cycle). See LogEstimationDiagnostics.
     private readonly HashSet<string> _loggedEstimationDiagnostics = new(StringComparer.Ordinal);
     private readonly Lock _estimationDiagnosticGate = new();
+
+    // Ticket #19: repeat-aware dedup/backoff for the merge warnings (failed collectors,
+    // duplicate sensor keys) — the same lock-guarded condition-set pattern as the gates
+    // above and the collectors' WarningOnceLogger, extended with the repeat count +
+    // backoff the issue asks for. The failure gate keys on the (name, message) tuple:
+    // a changed failure message is a new condition and re-surfaces on its own.
+    private readonly RepeatWarningGate<(string Name, string Message)> _collectorFailureWarnings = new();
+
+    // Ticket #19: the same gate for the duplicate-keys warning — the condition is the set
+    // of duplicate keys (one joined key); a changed set (key added/removed) re-surfaces
+    // as a new condition.
+    private readonly RepeatWarningGate<string> _duplicateKeyWarnings = new();
 
     private int _cycles;
 
@@ -212,7 +228,8 @@ public sealed class SamplingWorker : BackgroundService
     }
 
     /// <summary>
-    /// Runs one sampling cycle: read + merge (failures and duplicate keys warned), filter
+    /// Runs one sampling cycle: read + merge (failures and duplicate keys warned, deduped
+    /// and backed off per ticket #19), filter
     /// (ticket #6 — toggles/patterns/overrides/dedup, diagnostics logged once per run),
     /// estimate (ticket #7 — the estimation sensor joins the cycle's set as a regular
     /// sensor, diagnostics logged once per run), then log the cycle table at Information
@@ -224,23 +241,61 @@ public sealed class SamplingWorker : BackgroundService
         var cycle = ++_cycles;
         var outcome = await SensorSampler.SampleOnceAsync(_collectors, cancellationToken).ConfigureAwait(false);
 
-        foreach (var failure in outcome.FailedCollectors)
+        // Ticket #19: failed-collector warnings are deduplicated/backed off — the first
+        // occurrence of each (name, message) condition is logged immediately, identical
+        // repeats are suppressed and re-reported with a repeat count after an exponentially
+        // growing backoff; a condition that stops failing is forgotten, so a later failure
+        // re-surfaces with a fresh warning. Processed even when no collector failed this
+        // cycle — that is how a cleared condition gets forgotten.
+        List<(string Name, string Message)> failureConditions =
+            [.. outcome.FailedCollectors.Select(failure => (failure.Name, failure.Message))];
+        foreach (var decision in _collectorFailureWarnings.Process(failureConditions))
         {
-            // Same wording as the --list-sensors failure warning; repeated every cycle while
-            // the collector keeps failing (no dedup/backoff in ticket #14 scope).
-            _logger.LogWarning(
-                "Collector '{Name}' failed to read sensors: {Message}",
-                failure.Name,
-                failure.Message);
+            var (name, message) = decision.Key;
+            if (decision.SuppressedRepeats == 0)
+            {
+                _logger.LogWarning(
+                    "Collector '{Name}' failed to read sensors: {Message}",
+                    name,
+                    message);
+            }
+            else
+            {
+                // Backoff re-report: the count is the number of suppressed identical
+                // occurrences since the last report (always ≥ FirstRepeatGapCycles = 10,
+                // so the plural "times" is exact).
+                _logger.LogWarning(
+                    "Collector '{Name}' failed to read sensors: {Message} (repeated {RepeatCount} times)",
+                    name,
+                    message,
+                    decision.SuppressedRepeats);
+            }
         }
 
-        if (outcome.DuplicateKeys.Count > 0)
+        // Same guard as --list-sensors: duplicate keys would later produce duplicate MQTT
+        // topics and Home Assistant entities. Ticket #19: the condition is the set of
+        // duplicate keys (joined) — an unchanged set is suppressed until the backoff
+        // elapses (then re-reported with the repeat count); a changed set is a new condition
+        // and warns immediately. Processed even when empty so a cleared condition is
+        // forgotten and re-surfaces fresh if the keys collide again.
+        string[] duplicateConditions = outcome.DuplicateKeys.Count > 0
+            ? [string.Join(", ", outcome.DuplicateKeys)]
+            : [];
+        foreach (var decision in _duplicateKeyWarnings.Process(duplicateConditions))
         {
-            // Same guard as --list-sensors: duplicate keys would later produce duplicate MQTT
-            // topics and Home Assistant entities.
-            _logger.LogWarning(
-                "Duplicate sensor keys across collectors: {Keys}",
-                string.Join(", ", outcome.DuplicateKeys));
+            if (decision.SuppressedRepeats == 0)
+            {
+                _logger.LogWarning(
+                    "Duplicate sensor keys across collectors: {Keys}",
+                    decision.Key);
+            }
+            else
+            {
+                _logger.LogWarning(
+                    "Duplicate sensor keys across collectors: {Keys} (repeated {RepeatCount} times)",
+                    decision.Key,
+                    decision.SuppressedRepeats);
+            }
         }
 
         // Ticket #6: the filter pipeline between collection and everything downstream —
@@ -456,5 +511,104 @@ public sealed class SamplingWorker : BackgroundService
 
         var duplicates = duplicateKeys.ToHashSet(StringComparer.Ordinal);
         return sensors.Where(sensor => !duplicates.Contains(sensor.Key)).ToList();
+    }
+
+    /// <summary>
+    /// Ticket #19: repeat-aware dedup gate for one family of per-cycle sampling warnings
+    /// (failed collectors, duplicate sensor keys). Extends the repo's established dedup
+    /// pattern — the collectors' <c>WarningOnceLogger</c>/<c>DebugOnceLogger</c> and this
+    /// worker's filter/estimation diagnostic gates: a lock-guarded condition set, decisions
+    /// taken under the lock, logging outside it — with the repeat handling the issue asks
+    /// for:
+    /// <list type="bullet">
+    /// <item><description>The FIRST occurrence of a condition key is logged immediately.</description></item>
+    /// <item><description>Identical repeats are suppressed and counted.</description></item>
+    /// <item><description>Once the condition has repeated <see cref="FirstRepeatGapCycles"/> cycles it is
+    /// re-logged with the number of suppressed repeats ("repeated N times"); the gap then
+    /// doubles per report (exponential backoff), capped at <see cref="MaxRepeatGapCycles"/>
+    /// cycles — at the minimum 1 s sampling interval a permanently failing collector goes
+    /// from 60 warnings/min to at most one report per capped gap.</description></item>
+    /// <item><description>A condition that stops occurring is forgotten, so it re-surfaces
+    /// with a fresh warning when it returns; a changed condition is a different key and
+    /// warns on its own immediately (the issue's "re-surfaces when the problem
+    /// changes/clears").</description></item>
+    /// </list>
+    /// Only the sampling loop thread calls <see cref="Process"/> (cycles run sequentially);
+    /// the lock mirrors the collectors' DebugOnceLogger posture (defensive, cheap).
+    /// </summary>
+    /// <typeparam name="TKey">The condition identity — for collector failures the
+    /// (name, message) tuple, for duplicate keys the joined duplicate-key set.</typeparam>
+    private sealed class RepeatWarningGate<TKey>
+        where TKey : notnull
+    {
+        /// <summary>
+        /// Cycles of identical repeats before the first backoff re-report. Also the lower
+        /// bound for a re-report's count (≥ 10, so "repeated N times" is always plural).
+        /// </summary>
+        private const int FirstRepeatGapCycles = 10;
+
+        /// <summary>
+        /// Upper bound for the doubling gap: at the minimum 1 s sampling interval a
+        /// permanently present condition is re-reported at most about every 85 minutes
+        /// (5120 s) — bounded visibility without unbounded growth (and no int overflow
+        /// from doubling forever).
+        /// </summary>
+        private const int MaxRepeatGapCycles = 5120;
+
+        private readonly Dictionary<TKey, ConditionState> _conditions = new();
+        private readonly Lock _lock = new();
+
+        /// <summary>
+        /// Processes this cycle's condition keys: forgets conditions that stopped occurring,
+        /// starts fresh states for new ones and advances the backoff for repeats. Returns
+        /// the conditions to log this cycle — first occurrences with a repeat count of 0,
+        /// due re-reports with the number of suppressed identical repeats. The caller logs
+        /// outside the lock (single loop thread; the lock is the defensive pattern posture).
+        /// </summary>
+        public IReadOnlyList<(TKey Key, int SuppressedRepeats)> Process(IReadOnlyList<TKey> currentKeys)
+        {
+            ArgumentNullException.ThrowIfNull(currentKeys);
+
+            var due = new List<(TKey Key, int SuppressedRepeats)>();
+            lock (_lock)
+            {
+                // A condition absent from this cycle has cleared — forget it so a return
+                // re-surfaces with a fresh warning instead of inheriting a stale count.
+                var current = currentKeys.ToHashSet();
+                foreach (var stale in _conditions.Keys.Where(key => !current.Contains(key)).ToList())
+                {
+                    _conditions.Remove(stale);
+                }
+
+                foreach (var key in currentKeys.Distinct())
+                {
+                    if (!_conditions.TryGetValue(key, out var state))
+                    {
+                        _conditions[key] = state = new ConditionState();
+                        due.Add((key, 0)); // first occurrence: log now
+                        continue;
+                    }
+
+                    state.CyclesSinceLastLog++;
+                    state.SuppressedRepeats++;
+                    if (state.CyclesSinceLastLog >= state.RepeatGapCycles)
+                    {
+                        due.Add((key, state.SuppressedRepeats));
+                        state.CyclesSinceLastLog = 0;
+                        state.SuppressedRepeats = 0;
+                        state.RepeatGapCycles = Math.Min(state.RepeatGapCycles * 2, MaxRepeatGapCycles);
+                    }
+                }
+            }
+
+            return due;
+        }
+
+        private sealed class ConditionState
+        {
+            public int CyclesSinceLastLog;
+            public int SuppressedRepeats;
+            public int RepeatGapCycles = FirstRepeatGapCycles;
+        }
     }
 }
