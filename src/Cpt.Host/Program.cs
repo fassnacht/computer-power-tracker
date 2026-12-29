@@ -21,12 +21,25 @@ using Serilog;
 // retained discovery configs for every published sensor and re-publishes them on every
 // (re)connect — always-on when publishing is enabled, no separate flag. Ticket #46: the
 // --diagnose one-shot capability report (config-free, read-only — see the branch below).
+// Ticket #98: the --version one-shot (config-free — see the branch below).
 
 var cli = CliParser.Parse(args);
 
 if (cli.HelpRequested)
 {
     Console.WriteLine(CliParser.UsageText);
+    return 0;
+}
+
+// Ticket #98: --version is a config-free one-shot like --help and --diagnose — print the
+// host assembly's informational version (AppVersion — the SAME string the HA discovery
+// payload reports) and exit 0. It never loads configuration, contacts no broker and starts
+// no sampling loop, so it works with a missing or broken config. Precedence: --help (above)
+// > --version > --diagnose > --list-sensors (below) — the cheapest one-shot wins, and like
+// --help it also wins over a parse error (the CliParser #17 discipline, extended by #98).
+if (cli.VersionRequested)
+{
+    Console.WriteLine(AppVersion.VersionLine);
     return 0;
 }
 
@@ -45,7 +58,8 @@ foreach (var warning in cli.Warnings)
 // monitor, and why not?"). It deliberately runs BEFORE the config is loaded: the diagnosis
 // must never read or write configuration, contact a broker or start the sampling loop — and
 // it has to work precisely when the config is missing or broken (the "the tool did nothing"
-// audience of the ticket). Precedence: --help (above) > --diagnose > --list-sensors (below).
+// audience of the ticket). Precedence: --help (above) > --version (above) > --diagnose >
+// --list-sensors (below).
 // Exit code: 0 = at least one readable power source found, 1 = none — the report itself is
 // always written to stdout; the code is the script-friendly signal (documented in --help).
 if (cli.DiagnoseRequested)
