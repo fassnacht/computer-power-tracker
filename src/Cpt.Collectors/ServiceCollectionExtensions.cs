@@ -1,4 +1,5 @@
 using Cpt.Collectors.Linux;
+using Cpt.Collectors.macOS;
 using Cpt.Collectors.Windows;
 using Cpt.Core.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,10 +21,10 @@ public static class ServiceCollectionExtensions
     /// <para>
     /// Selection: <c>collector.fake_hardware: true</c> registers the
     /// <see cref="FakeHardwareCollector"/>; on Linux the real hardware collectors from
-    /// ticket #3 (RAPL, hwmon, GPU) are registered alongside, and on Windows the
-    /// LibreHardwareMonitor collector from ticket #11. On other platforms the platform
-    /// registration is a no-op, so a non-fake run there simply has no collectors
-    /// registered.
+    /// ticket #3 (RAPL, hwmon, GPU) are registered alongside, on Windows the
+    /// LibreHardwareMonitor collector from ticket #11, and on macOS the powermetrics
+    /// collector from ticket #12. On other platforms the platform registration is a
+    /// no-op, so a non-fake run there simply has no collectors registered.
     /// </para>
     /// </summary>
     public static IServiceCollection AddSensorCollectors(this IServiceCollection services, CollectorOptions collectorOptions) =>
@@ -31,20 +32,22 @@ public static class ServiceCollectionExtensions
             services,
             collectorOptions,
             linux: OperatingSystem.IsLinux(),
-            windows: OperatingSystem.IsWindows());
+            windows: OperatingSystem.IsWindows(),
+            macOs: OperatingSystem.IsMacOS());
 
     /// <summary>
     /// Test seam: explicit platform flags instead of <see cref="OperatingSystem"/>
     /// checks, so each platform registration path can be verified on any OS (the public
     /// overload delegates here with the real platform checks). <paramref name="windows"/>
-    /// defaults to <c>false</c> so existing Linux-only seam calls stay unchanged; the
-    /// Windows path is exercised by passing <c>windows: true</c> explicitly.
+    /// and <paramref name="macOs"/> default to <c>false</c> so existing seam calls stay
+    /// unchanged; each platform path is exercised by passing its flag explicitly.
     /// </summary>
     internal static IServiceCollection AddSensorCollectors(
         this IServiceCollection services,
         CollectorOptions collectorOptions,
         bool linux,
-        bool windows = false)
+        bool windows = false,
+        bool macOs = false)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(collectorOptions);
@@ -112,6 +115,40 @@ public static class ServiceCollectionExtensions
             // power-only now) — the host then warns about duplicate keys. Demo mode + real
             // hardware is an edge case; the fake collector's key space is deliberately not
             // renamed (see GpuCollector).
+        }
+
+        if (macOs)
+        {
+            // Ticket #12: macOS SoC power via powermetrics (CPU + GPU) — the macOS analogue
+            // of RAPL (Linux, #3) and LHM (Windows, #11). Registered macOS-only (the public
+            // overload gates on OperatingSystem.IsMacOS; the release matrix ships osx-arm64,
+            // a mandatory leg of the release workflow). powermetrics is root-gated
+            // (spike-verified: a non-root run exits with "must be invoked as the
+            // superuser"), so the collector warns once per process when not elevated and
+            // degrades to zero sensors — the #77/#79/#80 elevation pattern. Battery and
+            // power-supply sensors are deliberately NOT collected (the #46 product
+            // decision; see the #12 spike conclusion).
+            //
+            // The IProcessRunner/ProcessRunner seam is shared with the Linux GPU collector's
+            // nvidia-smi path — the LhmCollector precedent for reusing Linux-namespace
+            // infrastructure across platforms. TryAddSingleton dedupes per implementation
+            // type, so a seam call with several platform flags set registers it once.
+            // RootAccessProbe's constructor is libc-free (the geteuid call sits behind its
+            // OperatingSystem.IsMacOS gate — the WmiSystemInfo pattern), so resolving the
+            // registration off-macOS stays safe.
+            services.TryAddSingleton(collectorOptions);
+            services.TryAddSingleton<IProcessRunner, ProcessRunner>();
+            services.TryAddSingleton<IRootAccessProbe, RootAccessProbe>();
+
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<ISensorCollector, PowerMetricsCollector>());
+
+            // Known overlap (accepted, review m2 precedent from the Linux/Windows blocks):
+            // with fake_hardware: true on a real Mac, the fake collector and
+            // PowerMetricsCollector both claim the cpu-*/gpu-* groups — the roles DIFFER
+            // (cpu-0.cpu_power vs cpu-0.package_power0/core_power0; gpu-0.gpu_power vs
+            // gpu-0.core_power), so no duplicate-key warning fires, but an energy dashboard
+            // would see both. Demo mode + real hardware is an edge case; the fake
+            // collector's key space is deliberately not renamed (see GpuCollector).
         }
 
         return services;

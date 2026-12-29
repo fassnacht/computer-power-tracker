@@ -3,7 +3,7 @@
 A lightweight, portable telemetry collector that reads hardware **power** data (power draw) from the machine it runs on (CPU, GPU, motherboard, storage), estimates the overall power draw, and publishes everything via **MQTT** with automatic **Home Assistant discovery**.
 
 - **Single portable executable** — no installation, no runtime dependencies (.NET 10, self-contained)
-- **Cross-platform** — Linux and Windows first, macOS planned
+- **Cross-platform** — Linux, Windows and macOS (Apple Silicon)
 - **No local storage** — pure telemetry collector; state lives in your MQTT broker
 - **Home Assistant auto-discovery** — sensors appear in HA without manual configuration
 - **Fully configurable** — YAML config in your home folder, per-component and per-sensor toggles
@@ -243,7 +243,7 @@ Downloads the latest release — no GitHub account or token required — verifie
 curl -fsSL https://github.com/fassnacht/computer-power-tracker/releases/latest/download/install.sh | bash -s -- --uninstall
 ```
 
-**Supported platforms:** `linux-x64` and `linux-arm64` (the installer above). Windows x64 works via manual download from the [Releases](https://github.com/fassnacht/computer-power-tracker/releases) page; macOS support is planned.
+**Supported platforms:** `linux-x64` and `linux-arm64` (the installer above). Windows x64 and macOS (Apple Silicon, `osx-arm64` — CPU/GPU power needs root, see [below](#macos-cpgpu-power-sensors-need-root)) work via manual download from the [Releases](https://github.com/fassnacht/computer-power-tracker/releases) page.
 
 ### Manual download
 
@@ -283,6 +283,30 @@ When the LibreHardwareMonitor monitor cannot open at all (VMs, locked-down syste
 CPT collects no Windows hardware sensors and logs one Information line with the basic
 system identity (CPU model, OS name) via a WMI fallback (#36) — identity context only,
 no sensors and no fabricated values.
+
+### macOS: CPU/GPU power sensors need root
+
+The macOS collector reads CPU and GPU power through **powermetrics** — Apple's own
+sampling tool — which **must be invoked as the superuser**: a non-root run exits with
+"powermetrics must be invoked as the superuser" (machine-verified, #12). CPT therefore
+collects no macOS hardware sensors unless it runs elevated, and logs **one warning per
+process** explaining exactly that (the same elevation pattern as the Windows PawnIO case
+above — never a fabricated value).
+
+**Remedy:** run `computer-power-tracker` elevated (e.g. `sudo computer-power-tracker`).
+The planned macOS service mode (#13) runs as a root LaunchDaemon and is unaffected.
+
+When elevated, you get `cpu-0.cpu_power` and `gpu-0.gpu_power` (W) — the tool's SoC
+energy-model estimates (its man page documents them as estimates, not metrology). Map
+them into the overall estimate via `aliases` like on any other platform
+(`cpu-0.cpu_power: cpu_power`, `gpu-0.gpu_power: gpu_power`).
+
+Battery/power-supply sensors are deliberately NOT collected — the product decision from
+#46 ("the product does not collect power-supply sensors"; the Windows/Linux `--diagnose`
+reports already state the battery as *present, not collected*). The battery discharge
+power is readable unprivileged on a MacBook (AppleSmartBattery V × A via ioreg — #12
+spike), but the product's scope is component power (CPU/GPU/motherboard/storage); a
+macOS diagnose probe is a planned follow-up.
 
 ## Building from source
 
