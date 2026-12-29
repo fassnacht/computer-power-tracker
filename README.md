@@ -254,6 +254,15 @@ grep computer-power-tracker-linux-x64 SHA256SUMS.txt | sha256sum -c -        # L
 grep computer-power-tracker-linux-x64 SHA256SUMS.txt | shasum -a 256 -c -   # macOS/BSD
 ```
 
+### Run as a service
+
+CPT also runs as a background **service** on Linux and Windows (#13):
+
+- **Linux:** a systemd **user service** is the documented default — sensor reads are read-only sysfs access that needs no root, and the config resolves from your home folder; boot-time start without login via `loginctl enable-linger`. The unit template ships at [packaging/systemd/computer-power-tracker.service](packaging/systemd/computer-power-tracker.service); a system-service variant is documented for boot-time/root-sensor cases.
+- **Windows:** native service support (`Microsoft.Extensions.Hosting.WindowsServices` — context-aware, console runs unaffected); the service runs as **LocalSystem**, which satisfies the PawnIO elevation requirement for CPU power sensors.
+
+`install.sh` installs the **binary only** — service setup is a separate, deliberate step. Full instructions (install/enable/verify/stop, the user-vs-system decision, troubleshooting): [docs/service-installation.md](docs/service-installation.md).
+
 ### Windows: CPU power sensors need the PawnIO driver
 
 The Windows collector reads CPU-side power sensors through **PawnIO** — a ring0 kernel
@@ -276,8 +285,9 @@ cannot read CPU-side power through it even with the driver installed and running
 every layer stays silent: LibreHardwareMonitor's install check is registry-only (it
 reports the driver as healthy), its read API zero-fills the failed device opens without
 signalling, and CPT cannot distinguish a denied read from a real 0 W. **Run CPT as
-administrator** for real CPU-side readings. The planned Windows service mode (#13) runs
-as SYSTEM and is unaffected. GPU power is unaffected either way (user-mode paths).
+administrator** for real CPU-side readings. The Windows service mode (#13) runs
+as SYSTEM and is unaffected — see [Run as a service](#run-as-a-service). GPU power is
+unaffected either way (user-mode paths).
 
 When the LibreHardwareMonitor monitor cannot open at all (VMs, locked-down systems),
 CPT collects no Windows hardware sensors and logs one Information line with the basic
