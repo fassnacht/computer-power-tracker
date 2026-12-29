@@ -127,6 +127,13 @@ jobs:
     # Ticket #52: default needs-success gating — the release fires only
     # when all four mandatory RIDs (and the checksums) succeeded. A missing
     # osx binary is a red run to investigate, never a silent notice.
+    # Ticket #54: `actions: write` is required by the final chained smoke
+    # dispatch (`gh workflow run`); the repo's default token permission is
+    # read, so it must be granted explicitly. A job-level permissions block
+    # REPLACES the workflow-level one, so `contents: write` is restated here.
+    permissions:
+      contents: write
+      actions: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -187,3 +194,44 @@ jobs:
             --title "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             $PRERELEASE
+
+      # Ticket #54: chained smoke dispatch. The release is created with
+      # GITHUB_TOKEN, and GitHub's recursion guard suppresses token-caused
+      # events — smoke.yml's `release:` trigger therefore never fires for
+      # tag-cut releases (evidence: v0.4.0 shipped unverified until a manual
+      # dispatch). Documented exception: workflow_dispatch events ALWAYS
+      # create workflow runs, even when issued with GITHUB_TOKEN (GitHub
+      # changelog 2022-09-08) — so we chain the dispatch explicitly here.
+      # The dispatched run resolves its matrix from the release assets via
+      # the tag input; by the time this step runs the release is fully
+      # published (gh release create uploads assets synchronously), so there
+      # is no read-after-create race.
+      #
+      # Ref choice: `--ref main` (the issue's option-1 choice) — branch refs
+      # are the canonical workflow_dispatch target, and smoke.yml's behavior
+      # is tag-driven via the input, not ref-driven. (Pinning the workflow
+      # file to the tag commit via `--ref "$TAG"` would be hermetic but is
+      # untested here; the smoke definition changes rarely.)
+      #
+      # Failure policy: the release is ALREADY published when this step
+      # runs, so a dispatch miss must NOT redden the release — a red run
+      # would misrepresent a perfectly good artifact. Log loudly instead
+      # (::error:: annotations + the exact manual-fallback command) and keep
+      # the run green: the manual escape hatch stays one paste away, which
+      # preserves the fire-and-forget intent of #44 without pretending the
+      # release failed.
+      - name: Chain smoke.yml dispatch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if ! gh workflow run smoke.yml \
+            --repo "$GITHUB_REPOSITORY" \
+            --ref main \
+            -f tag="$TAG"; then
+            echo "::error::smoke.yml dispatch FAILED for $TAG — the release is published but NOT smoke-verified. Manual fallback:"
+            echo "::error::gh workflow run smoke.yml --repo $GITHUB_REPOSITORY --ref main -f tag=$TAG"
+            exit 0
+          fi
+          echo "Dispatched smoke.yml for $TAG (workflow_dispatch). Track it: https://github.com/$GITHUB_REPOSITORY/actions/workflows/smoke.yml"

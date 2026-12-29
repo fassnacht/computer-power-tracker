@@ -20,13 +20,18 @@ jobs:
     outputs:
       legs: ${{ steps.legs.outputs.legs }}
     steps:
-      # A release may legitimately lack a platform asset (e.g. the hosted macOS runner
-      # capacity incident — actions/runner#4833 — evicts queued macos-latest jobs, so a
-      # release can ship without the osx binary; see the v0.2.0 release notes). Queue a
-      # smoke leg ONLY for platforms whose asset is actually published: an absent asset
-      # must not turn the run red, and — crucially — must not queue a runner that would
-      # then be evicted while waiting (the in-job check of #39 could never run in that
-      # case, because the job itself is cancelled before any step executes).
+      # Defensive asset check — queue a smoke leg ONLY for platforms whose
+      # asset is actually published for this tag. Since #52 this is moot for
+      # release-cut releases: release.yml makes all four assets mandatory and
+      # verifies the curated set before the release can go green, so the osx
+      # binary is always present there. The check still matters for pre-#52
+      # releases reached via manual workflow_dispatch — v0.2.0/v0.3.0 shipped
+      # without the osx binary after the hosted macOS runner capacity incident
+      # (actions/runner#4833 evicted queued macos-latest jobs; see the v0.2.0
+      # release notes): an absent asset must not turn the run red, and —
+      # crucially — must not queue a runner that would then be evicted while
+      # waiting (the in-job check of #39 could never run in that case, because
+      # the job itself is cancelled before any step executes).
       - name: Build leg list
         id: legs
         env:
