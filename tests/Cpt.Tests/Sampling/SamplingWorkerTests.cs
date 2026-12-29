@@ -80,8 +80,9 @@ public class SamplingWorkerTests
         await SamplingTestDoubles.WaitUntilAsync(() => healthy.ReadCount >= 2, because: "the loop must continue after a failure");
         await worker.StopAsync(CancellationToken.None);
 
-        // The warning repeats every cycle while the collector keeps failing (no dedup in
-        // ticket #14 scope) — assert the content, not the count.
+        // Ticket #19 dedups/backs off repeat warnings (pinned in
+        // SamplingWorkerWarningDedupTests) — this test only pins that the first warning's
+        // content is emitted.
         Assert.Contains(logger.Entries, e =>
             e.Level == LogLevel.Warning
             && e.Message.Contains("bad", StringComparison.Ordinal)
@@ -104,7 +105,9 @@ public class SamplingWorkerTests
             because: "duplicate keys should be warned about");
         await worker.StopAsync(CancellationToken.None);
 
-        // Repeats every cycle while the duplicate registration exists — assert content.
+        // Ticket #19 dedups/backs off repeat warnings (pinned in
+        // SamplingWorkerWarningDedupTests) — this test only pins that the first warning's
+        // content is emitted.
         Assert.Contains(logger.Entries, e =>
             e.Level == LogLevel.Warning
             && e.Message.Contains("cpu-0.package_power0", StringComparison.Ordinal));
