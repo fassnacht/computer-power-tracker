@@ -76,6 +76,15 @@ public static class AppConfigDefaults
           # Demo/test mode: emits a deterministic set of fake sensors instead of
           # reading hardware (see the README's demo section).
           fake_hardware: false
+          # Windows: CPU-side power sensors need the PawnIO ring0 driver — a dependency
+          # of the bundled LibreHardwareMonitor (>= 0.9.5) that CPT deliberately does
+          # NOT bundle or install itself. Without it, CPU power reads 0 (CPT warns once
+          # per process). Install PawnIO from https://pawnio.eu or run the
+          # LibreHardwareMonitor GUI once to be prompted; GPU power is unaffected.
+          # Elevation: the PawnIO device denies opens from non-elevated processes — even
+          # with the driver installed, CPU-side sensors read a silent 0 unless CPT runs
+          # elevated (run it as administrator; service mode, future #13, runs as SYSTEM
+          # and is unaffected).
 
           # Level 1: component groups (coarse on/off). Groups missing from the config
           # default to enabled; a disabled group is absolute.
