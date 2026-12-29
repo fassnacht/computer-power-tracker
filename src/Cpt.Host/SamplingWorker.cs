@@ -19,10 +19,11 @@ namespace Cpt.Host;
 /// summary followed by the aligned sensor table (reusing <see cref="SensorTableFormatter"/>,
 /// the same shape as <c>--list-sensors</c>). When the configured minimum level allows
 /// <c>debug</c>, every sensor is additionally logged as an individual <b>Debug</b> event
-/// (key, value, unit, component, name) for detailed inspection. Warnings — failed collectors
-/// and duplicate sensor keys — are emitted independently of the cycle level; ticket #19 keeps
-/// them from spamming the log: the first occurrence of each distinct condition is logged
-/// immediately, identical repeats are suppressed and re-reported with a repeat count after an
+/// (key, value, unit, component, name) for detailed inspection. Warnings — failed collectors,
+/// duplicate sensor keys and plausibility-guard zero episodes (ticket #78) — are emitted
+/// independently of the cycle level; ticket #19 keeps them from spamming the log: the first
+/// occurrence of each distinct condition is logged immediately, identical repeats are
+/// suppressed and re-reported with a repeat count after an
 /// exponentially growing backoff, and a condition that changes or clears re-surfaces with a
 /// fresh warning (see <see cref="RepeatWarningGate{TKey}"/>). The minimum
 /// level itself comes from <c>logging.level</c> (see <see cref="LoggingSetup"/>).
@@ -80,6 +81,20 @@ namespace Cpt.Host;
 /// logging policy — each distinct condition key at most ONCE PER RUN, the same
 /// posture as the filter diagnostics.
 /// </para>
+/// <para>
+/// <b>Plausibility guard (ticket #78):</b> the #53 machine session proved the
+/// zero-filled-read failure class — LibreHardwareMonitor zero-fills failed reads
+/// (absent PawnIO ring0 driver, or a driver device that denies the non-elevated
+/// token), so a power group can publish fabricated 0.0 W that the Value API cannot
+/// distinguish from a genuine zero. The guard (<see cref="PowerPlausibilityGuard"/>,
+/// owned by this loop — the collectors stay stateless per cycle) watches the FILTERED
+/// set per component group: when ALL of a group's published sensors read EXACTLY 0.0 W
+/// for <see cref="PowerPlausibilityGuard.ConsecutiveZeroCycles"/> consecutive completed
+/// collections (K = 3; incomplete collections per #42 are transparent — no evidence,
+/// no state change), it releases ONE warning per episode through the #19 gate above.
+/// WARN-ONLY v1: the sensor set is never touched — the readings keep publishing
+/// (estimation keeps consuming them; zeros undercount, documented behavior).
+/// </para>
 /// </summary>
 public sealed class SamplingWorker : BackgroundService
 {
@@ -131,6 +146,31 @@ public sealed class SamplingWorker : BackgroundService
     // of duplicate keys (one joined key); a changed set (key added/removed) re-surfaces
     // as a new condition.
     private readonly RepeatWarningGate<string> _duplicateKeyWarnings = new();
+
+    // Ticket #78 (F2a): the plausibility guard — a small dedicated component this loop
+    // owns (the collectors are deliberately stateless per cycle, so the K-cycle state
+    // lives here). Warn-only: one warning per episode (via the same #19 gate) when a
+    // group's published sensors ALL read exactly 0.0 W for K consecutive completed
+    // collections — the #53 zero-filled-read failure class. Incomplete collections
+    // (#42) are transparent to it.
+    private readonly PowerPlausibilityGuard _plausibilityGuard = new();
+
+    /// <summary>
+    /// Ticket #78: the plausibility guard's warning message (logged once per episode —
+    /// first occurrence, then #19 backoff re-reports with the suppressed count). Hedged
+    /// per #56's never-blame-definitively philosophy: "suspect zero-filled readings"
+    /// (the established #56/#71 phrase), never a definitive cause — the two possible
+    /// causes are the #53 machine-proven ones (driver absent; driver device denying the
+    /// non-elevated token). The warn-only clause matters: the zeros keep publishing, so
+    /// the message must not suggest they were dropped.
+    /// </summary>
+    private const string ZeroEpisodeMessage =
+        "Power group '{Group}': all {SensorCount} published sensor(s) read exactly 0.0 W for " +
+        "{ZeroCycleCount} consecutive sampling cycles — suspect zero-filled readings, not measured 0 W: " +
+        "a failed hardware read can surface as 0 W instead of failing. Possible causes: the PawnIO ring0 " +
+        "driver is not installed (CPU-side reads — install from https://pawnio.eu, see the README) or this " +
+        "process runs non-elevated (the driver device denies non-admin access — run as administrator). " +
+        "The readings keep being published (warn-only — no suppression).";
 
     private int _cycles;
 
@@ -308,6 +348,40 @@ public sealed class SamplingWorker : BackgroundService
         var filterResult = FilterService.Filter(outcome.Sensors, _collectorOptions);
         LogFilterDiagnostics(filterResult.Diagnostics);
         var filteredSensors = filterResult.Sensors;
+
+        // Ticket #78 (F2a): the plausibility guard — the #53 zero-filled-read failure class
+        // (LHM zero-fills failed reads: absent PawnIO driver, or a device that denies the
+        // non-elevated token) publishes fabricated 0.0 W that the Value API cannot
+        // distinguish from a genuine zero. The guard watches the FILTERED set (the
+        // collector readings — the derived estimation sensor is not a reading and must
+        // not mask a zero-filled motherboard group) per component group and releases one
+        // warning per episode through the #19 gate. WARN-ONLY: the sensor set is never
+        // touched — the readings keep publishing (estimation keeps consuming them).
+        // Incomplete collections (#42: any collector failed) are transparent — no
+        // evidence, no state change.
+        foreach (var warning in _plausibilityGuard.Evaluate(filteredSensors, outcome.FailedCollectors.Count == 0))
+        {
+            if (warning.SuppressedRepeats == 0)
+            {
+                _logger.LogWarning(
+                    ZeroEpisodeMessage,
+                    warning.Group.ToKey(),
+                    warning.SensorCount,
+                    warning.ZeroCycleCount);
+            }
+            else
+            {
+                // Backoff re-report: the count is the number of suppressed identical
+                // occurrences since the last report (always ≥ FirstRepeatGapCycles = 10,
+                // so the plural "times" is exact) — same #19 posture as the gates above.
+                _logger.LogWarning(
+                    ZeroEpisodeMessage + " (repeated {RepeatCount} times)",
+                    warning.Group.ToKey(),
+                    warning.SensorCount,
+                    warning.ZeroCycleCount,
+                    warning.SuppressedRepeats);
+            }
+        }
 
         // Ticket #7: the power estimation consumes the POST-FILTER set (the filter
         // pipeline's dedup rules already removed the double-counted sensors — the
@@ -522,104 +596,5 @@ public sealed class SamplingWorker : BackgroundService
 
         var duplicates = duplicateKeys.ToHashSet(StringComparer.Ordinal);
         return sensors.Where(sensor => !duplicates.Contains(sensor.Key)).ToList();
-    }
-
-    /// <summary>
-    /// Ticket #19: repeat-aware dedup gate for one family of per-cycle sampling warnings
-    /// (failed collectors, duplicate sensor keys). Extends the repo's established dedup
-    /// pattern — the collectors' <c>WarningOnceLogger</c>/<c>DebugOnceLogger</c> and this
-    /// worker's filter/estimation diagnostic gates: a lock-guarded condition set, decisions
-    /// taken under the lock, logging outside it — with the repeat handling the issue asks
-    /// for:
-    /// <list type="bullet">
-    /// <item><description>The FIRST occurrence of a condition key is logged immediately.</description></item>
-    /// <item><description>Identical repeats are suppressed and counted.</description></item>
-    /// <item><description>Once the condition has repeated <see cref="FirstRepeatGapCycles"/> cycles it is
-    /// re-logged with the number of suppressed repeats ("repeated N times"); the gap then
-    /// doubles per report (exponential backoff), capped at <see cref="MaxRepeatGapCycles"/>
-    /// cycles — at the minimum 1 s sampling interval a permanently failing collector goes
-    /// from 60 warnings/min to at most one report per capped gap.</description></item>
-    /// <item><description>A condition that stops occurring is forgotten, so it re-surfaces
-    /// with a fresh warning when it returns; a changed condition is a different key and
-    /// warns on its own immediately (the issue's "re-surfaces when the problem
-    /// changes/clears").</description></item>
-    /// </list>
-    /// Only the sampling loop thread calls <see cref="Process"/> (cycles run sequentially);
-    /// the lock mirrors the collectors' DebugOnceLogger posture (defensive, cheap).
-    /// </summary>
-    /// <typeparam name="TKey">The condition identity — for collector failures the
-    /// (name, message) tuple, for duplicate keys the joined duplicate-key set.</typeparam>
-    private sealed class RepeatWarningGate<TKey>
-        where TKey : notnull
-    {
-        /// <summary>
-        /// Cycles of identical repeats before the first backoff re-report. Also the lower
-        /// bound for a re-report's count (≥ 10, so "repeated N times" is always plural).
-        /// </summary>
-        private const int FirstRepeatGapCycles = 10;
-
-        /// <summary>
-        /// Upper bound for the doubling gap: at the minimum 1 s sampling interval a
-        /// permanently present condition is re-reported at most about every 85 minutes
-        /// (5120 s) — bounded visibility without unbounded growth (and no int overflow
-        /// from doubling forever).
-        /// </summary>
-        private const int MaxRepeatGapCycles = 5120;
-
-        private readonly Dictionary<TKey, ConditionState> _conditions = new();
-        private readonly Lock _lock = new();
-
-        /// <summary>
-        /// Processes this cycle's condition keys: forgets conditions that stopped occurring,
-        /// starts fresh states for new ones and advances the backoff for repeats. Returns
-        /// the conditions to log this cycle — first occurrences with a repeat count of 0,
-        /// due re-reports with the number of suppressed identical repeats. The caller logs
-        /// outside the lock (single loop thread; the lock is the defensive pattern posture).
-        /// </summary>
-        public IReadOnlyList<(TKey Key, int SuppressedRepeats)> Process(IReadOnlyList<TKey> currentKeys)
-        {
-            ArgumentNullException.ThrowIfNull(currentKeys);
-
-            var due = new List<(TKey Key, int SuppressedRepeats)>();
-            lock (_lock)
-            {
-                // A condition absent from this cycle has cleared — forget it so a return
-                // re-surfaces with a fresh warning instead of inheriting a stale count.
-                var current = currentKeys.ToHashSet();
-                foreach (var stale in _conditions.Keys.Where(key => !current.Contains(key)).ToList())
-                {
-                    _conditions.Remove(stale);
-                }
-
-                foreach (var key in currentKeys.Distinct())
-                {
-                    if (!_conditions.TryGetValue(key, out var state))
-                    {
-                        _conditions[key] = state = new ConditionState();
-                        due.Add((key, 0)); // first occurrence: log now
-                        continue;
-                    }
-
-                    state.CyclesSinceLastLog++;
-                    state.SuppressedRepeats++;
-                    if (state.CyclesSinceLastLog >= state.RepeatGapCycles)
-                    {
-                        due.Add((key, state.SuppressedRepeats));
-                        state.CyclesSinceLastLog = 0;
-                        state.SuppressedRepeats = 0;
-                        state.RepeatGapCycles = Math.Min(state.RepeatGapCycles * 2, MaxRepeatGapCycles);
-                    }
-                }
-            }
-
-            return due;
-        }
-
-        private sealed class ConditionState
-        {
-            public int CyclesSinceLastLog;
-            public int SuppressedRepeats;
-            public int RepeatGapCycles = FirstRepeatGapCycles;
-        }
     }
 }

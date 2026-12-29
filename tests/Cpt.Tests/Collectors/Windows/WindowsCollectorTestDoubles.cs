@@ -32,16 +32,19 @@ internal sealed class FakeHardwareMonitor : IHardwareMonitor
     /// <param name="unavailableReason">Reason reported when the open fails.</param>
     /// <param name="hardware">The snapshot <see cref="Read"/> returns while open.</param>
     /// <param name="ring0DriverInstalled">The injected PawnIO driver-health signal (ticket #53); default <c>null</c> = unknown/not-applicable, so tests that do not care are unaffected.</param>
+    /// <param name="zeroFillReads">The injected zero-filled-read failure mode (tickets #53/#78); default <c>false</c>, so tests that do not care are unaffected. See <see cref="ZeroFillReads"/>.</param>
     public FakeHardwareMonitor(
         bool openSucceeds = true,
         string? unavailableReason = null,
         IReadOnlyList<MonitorHardware>? hardware = null,
-        bool? ring0DriverInstalled = null)
+        bool? ring0DriverInstalled = null,
+        bool zeroFillReads = false)
     {
         _openSucceeds = openSucceeds;
         _unavailableReason = unavailableReason;
         Hardware = hardware ?? [];
         Ring0DriverInstalled = ring0DriverInstalled;
+        ZeroFillReads = zeroFillReads;
     }
 
     /// <summary>The snapshot <see cref="Read"/> returns while open — tests swap it between cycles.</summary>
@@ -53,6 +56,19 @@ internal sealed class FakeHardwareMonitor : IHardwareMonitor
     /// unknown/not-applicable (no warning). Tests flip it between cycles.
     /// </summary>
     public bool? Ring0DriverInstalled { get; set; }
+
+    /// <summary>
+    /// The injected zero-filled-read failure mode (tickets #53/#78): when <c>true</c>,
+    /// <see cref="Read"/> returns the snapshot with EVERY power reading replaced by a
+    /// fabricated 0.0 — the shape LibreHardwareMonitor produces when the PawnIO ring0
+    /// driver is absent or the device denies the non-elevated token (failed reads
+    /// zero-fill instead of failing; null power readings are included, because zero-fill
+    /// replaces them — exactly what makes the failure indistinguishable from a genuine
+    /// 0 W). Non-power sensors pass through unchanged (the collector consumes power
+    /// only). Tests flip it between cycles; the #53 machine session is the grounding
+    /// data (plausibility guard, ticket #78).
+    /// </summary>
+    public bool ZeroFillReads { get; set; }
 
     /// <summary>Number of <see cref="Open"/> calls (the collector may call it every cycle; the outcome is stable).</summary>
     public int OpenCalls { get; private set; }
@@ -78,7 +94,31 @@ internal sealed class FakeHardwareMonitor : IHardwareMonitor
     public IReadOnlyList<MonitorHardware> Read()
     {
         ReadCalls++;
-        return _open ? Hardware : [];
+        if (!_open)
+        {
+            return [];
+        }
+
+        if (!ZeroFillReads)
+        {
+            return Hardware;
+        }
+
+        // Zero-fill mode (tickets #53/#78): mirror LHM's failure shape — every power
+        // reading comes back as a fabricated 0.0 W (null readings included: zero-fill
+        // replaces them). Non-power sensors pass through unchanged.
+        return
+        [
+            .. Hardware.Select(node => node with
+            {
+                Sensors =
+                [
+                    .. node.Sensors.Select(sensor => sensor.Kind == MonitorSensorKind.Power
+                        ? sensor with { Value = 0.0 }
+                        : sensor),
+                ],
+            }),
+        ];
     }
 
     /// <inheritdoc />
