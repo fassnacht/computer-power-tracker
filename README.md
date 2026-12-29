@@ -47,8 +47,9 @@ VM/container, unsupported hardware), which sensor keys the collectors **would pu
 the readable sources (power sensors only, as a dry run — e.g. `cpu-0.package_power`,
 `gpu-0.core_power`), and a **coverage note**: what is measured directly from hardware versus
 what a future loss model would estimate (planned, roadmap Phase 5). Known collection gaps
-are reported as *present, not collected* (e.g. GPU power via the nouveau/radeon drivers)
-instead of silently disappearing.
+are reported as *present, not collected* (e.g. a battery — present, but the product does
+not collect power-supply sensors) instead of silently disappearing; the nouveau/radeon
+GPU-power gap is a separate, deliberate case — see [Known limitations](#known-limitations).
 
 The diagnosis is **read-only and config-free**: it never reads or writes the YAML config,
 contacts no broker and starts no sampling loop — so it also works when the config is missing
@@ -75,6 +76,27 @@ Sources checked:
 
 When several one-shot modes are combined, `--help` wins over `--diagnose`, which wins over
 `--list-sensors`.
+
+## Known limitations
+
+- **GPU power on the `nouveau`/`radeon` drivers is not collected** (Linux; the deliberate gap
+  behind #32 — decision: document, don't extend). The GPU collector covers **amdgpu** (sysfs
+  hwmon: `power1_average`/`power1_input`) and **NVIDIA** via `nvidia-smi`. Neither legacy
+  driver offers a power source the collector reads:
+  - `radeon` (legacy AMD) does register an hwmon chip, but it carries no power channel — its
+    attributes are temperature, PWM, frequency and voltage only — so there is nothing to read.
+  - `nouveau` (open-source NVIDIA) does expose GPU power in its hwmon chip, but only on cards
+    with current-sensing circuitry (iccsense) — a hardware-gated minority that most consumer
+    cards lack. The usual NVIDIA route, `nvidia-smi`, needs the proprietary driver, which
+    cannot run alongside `nouveau`.
+
+  The gap is deliberate: even an iccsense card's `power1_input` is not read, and readings
+  that are missing or unreadable are **skipped, never zero-filled**. The hwmon collector
+  skips `nouveau`/`radeon` chips so they never collide with the GPU key space. `--diagnose`
+  reports a radeon card as not-readable under a generic "(amdgpu)" label, and does not
+  surface nouveau cards in the GPU section — a labeling improvement is tracked in #64.
+  Workaround: use the `amdgpu` driver (supported AMD cards) or the proprietary NVIDIA
+  driver.
 
 ## Configuration
 
