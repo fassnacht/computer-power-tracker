@@ -66,6 +66,41 @@ public class LhmHardwareMonitorTests
         }
     }
 
+    [Fact]
+    public void ProbeRing0DeviceAccess_NeverThrows_AndIsStableAcrossCalls()
+    {
+        // Contract on every OS (ticket #79): the device probe never throws, and repeated
+        // reads agree — the monitor caches the outcome (the process token is fixed, so the
+        // probe runs at most once: no re-probing). On Windows the probe really opens the
+        // PawnIO device (the runner has no PawnIO — typically Absent — but the contract
+        // asserts stability, never a specific machine's device state). The collector warns
+        // only on the classified outcomes; Unknown/NotApplicable never warn (fail-open).
+        var monitor = new LhmHardwareMonitor();
+        try
+        {
+            var first = monitor.ProbeRing0DeviceAccess();
+            var second = monitor.ProbeRing0DeviceAccess();
+            Assert.Equal(first, second);
+        }
+        finally
+        {
+            monitor.Close();
+        }
+    }
+
+    [NonWindowsFact]
+    public void ProbeRing0DeviceAccess_OffWindows_IsNotApplicable()
+    {
+        // Non-Windows: NotApplicable — the probe is Windows-only, and the Linux/macOS
+        // paths must see zero behavior change (the collector never warns on NotApplicable;
+        // the production probe is the only source of this outcome on non-Windows).
+        var monitor = new LhmHardwareMonitor();
+
+        Assert.Equal(Ring0DeviceAccess.NotApplicable, monitor.ProbeRing0DeviceAccess());
+
+        monitor.Close();
+    }
+
     [NonWindowsFact]
     public void Ring0DriverInstalled_OffWindows_IsNull()
     {

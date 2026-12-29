@@ -526,6 +526,274 @@ public class LhmCollectorTests
         Assert.Single(WarnEntries(logger));
     }
 
+    // ---- Device-probe warnings (ticket #79) — via the fake seam, NO real driver access
+    // on any OS (the production probe is exercised only by LhmHardwareMonitorTests'
+    // contract tests). The fake's probe default is Unknown (fail-open), so every test
+    // above is unaffected by the new warning path unless it injects an outcome.
+
+    private static readonly MonitorHardware[] FabricatedCpuSnapshot =
+    [
+        HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/amdcpu/0", "AMD Ryzen 7 5800X",
+            HardwareFixture.Power("/amdcpu/0/power/0", "CPU Package Power", 0.0)), // the fabricated read
+    ];
+
+    [Fact]
+    public async Task ReadAsync_Ring0DeviceDenied_WarnsOnceWithElevationGuidance_AndNeverSuppresses()
+    {
+        // The #53 machine session's core case: the driver is installed (registry healthy)
+        // and the device is present, but THIS process's token is denied (non-elevated).
+        // Warn-only contract: exactly ONE Warning line per process (two cycles) carrying
+        // the elevation remedy + the README link, and the (fabricated) sensors are still
+        // published — suppression is F2a/upstream territory, never here.
+        var monitor = new FakeHardwareMonitor(
+            hardware: FabricatedCpuSnapshot,
+            ring0DriverInstalled: true,
+            ring0DeviceAccess: Ring0DeviceAccess.Denied);
+        var (collector, logger) = Create(monitor);
+
+        Assert.Single(await collector.ReadAsync()); // never suppressed — warn-only
+        Assert.Single(await collector.ReadAsync()); // second cycle: still no repeat
+
+        var warning = Assert.Single(WarnEntries(logger)); // once per process — Warning level
+        Assert.Contains("access denied", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("0 W", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("elevated", warning.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("administrator", warning.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("GPU power is unaffected", warning.Message, StringComparison.Ordinal);
+        Assert.Contains(
+            "https://github.com/fassnacht/computer-power-tracker#windows-cpu-power-sensors-need-the-pawnio-driver",
+            warning.Message,
+            StringComparison.Ordinal);
+        // The causes stay separate: no install guidance (that is F1's, for registry-absent).
+        Assert.DoesNotContain("not installed", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ReadAsync_Ring0DeviceDenied_RegistryUnknown_StillWarns()
+    {
+        // The registry check failed (null = unknown): the probe's Denied outcome is
+        // actionable on its own — the device EXISTS and this token is denied, whatever
+        // the registry says (ticket #79: the gate is "installed/unknown", != false).
+        var monitor = new FakeHardwareMonitor(
+            hardware: FabricatedCpuSnapshot,
+            ring0DriverInstalled: null,
+            ring0DeviceAccess: Ring0DeviceAccess.Denied);
+        var (collector, logger) = Create(monitor);
+
+        await collector.ReadAsync();
+
+        Assert.False(monitor.Ring0DriverInstalled.HasValue); // the test really injects "unknown"
+        var warning = Assert.Single(WarnEntries(logger));
+        Assert.Contains("access denied", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("elevated", warning.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task ReadAsync_Ring0DeviceDenied_RegistryAbsent_F1WarningOnly_NoContradiction()
+    {
+        // The interaction the ticket calls out: registry says definitively absent → F1 owns
+        // the warning (install guidance). The new warning's gate is F1's exact complement
+        // (installed/unknown) — it must not fire and contradict F1's advice, and the probe
+        // is not even consulted (the registry gate returns first).
+        var monitor = new FakeHardwareMonitor(
+            hardware: FabricatedCpuSnapshot,
+            ring0DriverInstalled: false,
+            ring0DeviceAccess: Ring0DeviceAccess.Denied);
+        var (collector, logger) = Create(monitor);
+
+        await collector.ReadAsync();
+
+        var warning = Assert.Single(WarnEntries(logger)); // exactly one — F1's
+        Assert.Contains("not installed", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("https://pawnio.eu", warning.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("access denied", warning.Message, StringComparison.Ordinal);
+        Assert.Equal(0, monitor.ProbeCalls); // the registry-absent case returns before the probe
+    }
+
+    [Fact]
+    public async Task ReadAsync_Ring0DeviceDenied_CpuGroupDisabled_DoesNotWarn()
+    {
+        // Same cpu scoping as F1: the cpu group is off → no CPU power is collected → the
+        // denied device fabricates nothing CPT publishes. The probe is not consulted.
+        var monitor = new FakeHardwareMonitor(
+            hardware:
+            [
+                HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/amdcpu/0", "AMD Ryzen 7 5800X",
+                    HardwareFixture.Power("/amdcpu/0/power/0", "CPU Package Power", 0.0)),
+                HardwareFixture.Hardware(MonitorHardwareKind.Gpu, "/gpu-nvidia/0", "NVIDIA GeForce RTX 4090",
+                    HardwareFixture.Power("/gpu-nvidia/0/power/0", "GPU Package", 250.0)),
+            ],
+            ring0DriverInstalled: true,
+            ring0DeviceAccess: Ring0DeviceAccess.Denied);
+        var (collector, logger) = Create(monitor, WithDisabledGroups(ComponentGroup.Cpu));
+
+        Assert.Single(await collector.ReadAsync()); // the gpu sensor is still collected
+        Assert.Empty(WarnEntries(logger));
+        Assert.Equal(0, monitor.ProbeCalls);
+    }
+
+    [Fact]
+    public async Task ReadAsync_Ring0DeviceDenied_NoCpuHardware_DoesNotWarn_AndDoesNotProbe()
+    {
+        // gpu-only snapshot: nothing CPU-side is read (or fabricated), so the denied device
+        // has no published consequence to explain (F1's scoping philosophy). The probe is
+        // not consulted — a warning that could fire decides whether the device is touched.
+        var monitor = new FakeHardwareMonitor(
+            hardware:
+            [
+                HardwareFixture.Hardware(MonitorHardwareKind.Gpu, "/gpu-nvidia/0", "NVIDIA GeForce RTX 4090",
+                    HardwareFixture.Power("/gpu-nvidia/0/power/0", "GPU Package", 250.0)),
+            ],
+            ring0DriverInstalled: true,
+            ring0DeviceAccess: Ring0DeviceAccess.Denied);
+        var (collector, logger) = Create(monitor);
+
+        Assert.Single(await collector.ReadAsync());
+        Assert.Empty(WarnEntries(logger));
+        Assert.Equal(0, monitor.ProbeCalls);
+    }
+
+    [Fact]
+    public async Task ReadAsync_Ring0DeviceAbsentDespiteInstalled_WarnsOnceWithNotLoadedGuidance()
+    {
+        // The design-option case (ticket #79): registry says installed, the device probe
+        // says NO device — registered but not loaded/stopped/blocked (the #53 session's
+        // "no *pawnio* service yet device loaded" mystery shows these states are not
+        // self-evident). Cause-specific wording: neither the install guidance (F1's) nor
+        // the elevation guidance (Denied's). Warn-only: the sensors are still published.
+        var monitor = new FakeHardwareMonitor(
+            hardware: FabricatedCpuSnapshot,
+            ring0DriverInstalled: true,
+            ring0DeviceAccess: Ring0DeviceAccess.Absent);
+        var (collector, logger) = Create(monitor);
+
+        Assert.Single(await collector.ReadAsync()); // never suppressed — warn-only
+        Assert.Single(await collector.ReadAsync()); // second cycle: still no repeat
+
+        var warning = Assert.Single(WarnEntries(logger));
+        Assert.Contains("registered as installed", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("not present", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("not loaded", warning.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("0 W", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("GPU power is unaffected", warning.Message, StringComparison.Ordinal);
+        // The causes stay separate: not the elevation case, not the install guidance.
+        Assert.DoesNotContain("access denied", warning.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("elevated", warning.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("pawnio.eu", warning.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ReadAsync_Ring0DeviceAbsent_RegistryUnknown_DoesNotWarn()
+    {
+        // Deliberate fail-open ruling (ticket #79): the cause-specific wording claims
+        // "registered as installed" — a claim that needs the POSITIVE registry signal
+        // (true). With the registry unknown there is no "should be there" to contradict:
+        // silence (F1's philosophy: never warn on an unknown detection). The probe IS
+        // consulted (the registry gate passes) — the warning is withheld on purpose.
+        var monitor = new FakeHardwareMonitor(
+            hardware: FabricatedCpuSnapshot,
+            ring0DriverInstalled: null,
+            ring0DeviceAccess: Ring0DeviceAccess.Absent);
+        var (collector, logger) = Create(monitor);
+
+        await collector.ReadAsync();
+
+        Assert.Equal(1, monitor.ProbeCalls); // consulted...
+        Assert.Empty(WarnEntries(logger)); // ...but no positive "registered" premise → silence
+    }
+
+    [Fact]
+    public async Task ReadAsync_Ring0DeviceAbsent_RegistryAbsent_F1WarningOnly()
+    {
+        // Registry definitively absent → F1 owns it (install guidance); the not-loaded
+        // warning's "registered as installed" premise is false. No double warning, and
+        // the probe is not consulted (the registry gate returns first).
+        var monitor = new FakeHardwareMonitor(
+            hardware: FabricatedCpuSnapshot,
+            ring0DriverInstalled: false,
+            ring0DeviceAccess: Ring0DeviceAccess.Absent);
+        var (collector, logger) = Create(monitor);
+
+        await collector.ReadAsync();
+
+        var warning = Assert.Single(WarnEntries(logger)); // exactly one — F1's
+        Assert.Contains("not installed", warning.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("not loaded", warning.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(0, monitor.ProbeCalls);
+    }
+
+    [Fact]
+    public async Task ReadAsync_Ring0DeviceAccessible_DoesNotWarn()
+    {
+        // The device opens for this process — whatever the registry says: real readings,
+        // silence (the healthy elevated case, and the healthy non-elevated case on systems
+        // whose device SD does not filter the token).
+        var (installed, installedLogger) = Create(new FakeHardwareMonitor(
+            hardware: FabricatedCpuSnapshot,
+            ring0DriverInstalled: true,
+            ring0DeviceAccess: Ring0DeviceAccess.Accessible));
+        Assert.Single(await installed.ReadAsync());
+        Assert.Empty(WarnEntries(installedLogger));
+
+        var (unknown, unknownLogger) = Create(new FakeHardwareMonitor(
+            hardware: FabricatedCpuSnapshot,
+            ring0DriverInstalled: null,
+            ring0DeviceAccess: Ring0DeviceAccess.Accessible));
+        Assert.Single(await unknown.ReadAsync());
+        Assert.Empty(WarnEntries(unknownLogger));
+    }
+
+    [Fact]
+    public async Task ReadAsync_Ring0DeviceProbeIndeterminate_DoesNotWarn()
+    {
+        // Fail-open (ticket #79): Unknown (indeterminate — any other Win32 error or probe
+        // failure) and NotApplicable (the production monitor's off-Windows outcome) never
+        // warn, even with a healthy registry: a wrong elevation warning is worse than
+        // silence. This also pins the non-Windows behavior at the collector level — the
+        // production seam reports NotApplicable off-Windows, zero behavior change.
+        var (unknown, unknownLogger) = Create(new FakeHardwareMonitor(
+            hardware: FabricatedCpuSnapshot,
+            ring0DriverInstalled: true,
+            ring0DeviceAccess: Ring0DeviceAccess.Unknown));
+        await unknown.ReadAsync();
+        Assert.Empty(WarnEntries(unknownLogger));
+
+        var (notApplicable, notApplicableLogger) = Create(new FakeHardwareMonitor(
+            hardware: FabricatedCpuSnapshot,
+            ring0DriverInstalled: true,
+            ring0DeviceAccess: Ring0DeviceAccess.NotApplicable));
+        await notApplicable.ReadAsync();
+        Assert.Empty(WarnEntries(notApplicableLogger));
+    }
+
+    [Fact]
+    public async Task ReadAsync_Ring0DeviceWarning_StaysOncePerProcess_AcrossFlips()
+    {
+        // Once per process per cause (mirror of F1's flip test): denied → warn; the
+        // registry flips (true → null → true) and the probe flips (Denied → Accessible →
+        // Denied) across cycles — the condition keys stay deduplicated for the
+        // collector's lifetime. (The production monitor caches its probe, so the probe
+        // flips are a fake-only device — the point is the collector-side dedup, not the
+        // probe's stability; see LhmHardwareMonitorTests for that contract.)
+        var monitor = new FakeHardwareMonitor(
+            hardware: FabricatedCpuSnapshot,
+            ring0DriverInstalled: true,
+            ring0DeviceAccess: Ring0DeviceAccess.Denied);
+        var (collector, logger) = Create(monitor);
+
+        await collector.ReadAsync(); // denied → warns
+        monitor.Ring0DriverInstalled = null;
+        await collector.ReadAsync(); // registry unknown → still denied → dedup (same key)
+        monitor.DeviceAccess = Ring0DeviceAccess.Accessible;
+        await collector.ReadAsync(); // accessible → silent
+        monitor.DeviceAccess = Ring0DeviceAccess.Denied;
+        await collector.ReadAsync(); // denied again → still silent (dedup by condition key)
+        monitor.Ring0DriverInstalled = true;
+        await collector.ReadAsync(); // registry healthy again → still silent
+
+        Assert.Single(WarnEntries(logger));
+    }
+
     // ---- WMI fallback for basic system info (ticket #36) — via the fake seam, no WMI call.
 
     [Fact]

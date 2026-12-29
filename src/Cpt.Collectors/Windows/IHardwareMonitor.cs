@@ -14,8 +14,8 @@ namespace Cpt.Collectors.Windows;
 /// </para>
 /// <para>
 /// <b>Contract:</b> no method ever throws — a monitoring failure degrades to
-/// <c>false</c>/<see cref="UnavailableReason"/>/an empty read, never an exception
-/// (the sampling loop must not see collector-internal failures as crashes).
+/// <c>false</c>/<see cref="UnavailableReason"/>/an empty read/<see cref="Ring0DeviceAccess.Unknown"/>,
+/// never an exception (the sampling loop must not see collector-internal failures as crashes).
 /// <see cref="Open"/> is idempotent: repeated calls return the cached outcome without
 /// re-opening (a failed open is not retried — driver/permission failures are persistent
 /// and <c>Computer.Open</c> is expensive). <see cref="Close"/> releases the hardware
@@ -72,6 +72,69 @@ public interface IHardwareMonitor
     /// interface contract: never throws; a failing detection degrades to <c>null</c>.
     /// </summary>
     bool? Ring0DriverInstalled { get; }
+
+    /// <summary>
+    /// Probes whether THIS process can open the PawnIO ring0 device (ticket #79) — the
+    /// device-level complement to <see cref="Ring0DriverInstalled"/> (registry-only): the
+    /// probe attempts the same device open the bundled LibreHardwareMonitor 0.9.6 performs
+    /// (CreateFile on the PawnIO device, OPEN_EXISTING, read/write, share r/w — the path is
+    /// version-pinned to the bundled library; see <see cref="Ring0DeviceProbe"/>) and classifies the
+    /// outcome (<see cref="Ring0DeviceAccess"/>). The registry says whether a driver is
+    /// INSTALLED; only the device open says whether this process can actually USE it — the
+    /// #53 machine session proved a non-elevated process is denied an installed, loaded
+    /// driver's device (and LHM zero-fills those reads silently, at every layer).
+    /// <para>
+    /// Cached: the process token is fixed per process, so the probe runs at most once per
+    /// monitor instance — the first outcome is the outcome (no re-probing, ticket #79).
+    /// Follows the interface contract: never throws; any indeterminate outcome degrades to
+    /// <see cref="Ring0DeviceAccess.Unknown"/> — consumers must never warn on ambiguity.
+    /// </para>
+    /// </summary>
+    Ring0DeviceAccess ProbeRing0DeviceAccess();
+}
+
+/// <summary>
+/// The outcome of the ticket #79 PawnIO device probe
+/// (<see cref="IHardwareMonitor.ProbeRing0DeviceAccess"/>): what THIS process's attempt to
+/// open the ring0 device — the same open the bundled LibreHardwareMonitor performs — found.
+/// The classification drives the collector's warn-once driver-health warnings
+/// (<c>LhmCollector</c>); <see cref="Unknown"/> and <see cref="NotApplicable"/> never warn
+/// (fail-open: never warn on ambiguity — a wrong elevation warning is worse than silence).
+/// </summary>
+public enum Ring0DeviceAccess
+{
+    /// <summary>
+    /// The device opened — this process CAN read CPU-side sensors through it (the probe
+    /// closes the handle immediately; it reads nothing).
+    /// </summary>
+    Accessible,
+
+    /// <summary>
+    /// Access denied (Win32 error 5, <c>ERROR_ACCESS_DENIED</c>): the device EXISTS but this
+    /// process's token is filtered — the elevation case proven on the #53 machine session
+    /// (the non-elevated open FAILED, the elevated open succeeded with the same installed
+    /// driver). The remedy is elevation, not installation.
+    /// </summary>
+    Denied,
+
+    /// <summary>
+    /// File not found (Win32 error 2, <c>ERROR_FILE_NOT_FOUND</c>): no device — the driver
+    /// is not loaded/registered (installed-but-not-loaded: service stopped, boot-blocked,
+    /// …). A registry check alone cannot tell this state from a healthy one.
+    /// </summary>
+    Absent,
+
+    /// <summary>
+    /// Not applicable: off-Windows — the probe is Windows-only; the Linux/macOS paths must
+    /// see zero behavior change. Never warns.
+    /// </summary>
+    NotApplicable,
+
+    /// <summary>
+    /// Indeterminate (any other Win32 error, or the probe itself failed): fail-open — the
+    /// collector must NEVER warn on ambiguity.
+    /// </summary>
+    Unknown,
 }
 
 /// <summary>

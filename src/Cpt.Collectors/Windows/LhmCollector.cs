@@ -54,7 +54,15 @@ namespace Cpt.Collectors.Windows;
 /// Driver health (ticket #53): when the PawnIO ring0 driver — LibreHardwareMonitor's
 /// ring0 dependency for CPU-side sensors — is definitively absent while cpu hardware is
 /// collected, one Warning line (once per process) explains the fabricated-0 W consequence
-/// and the install remedy; warn-only, sensors are never suppressed.
+/// and the install remedy; warn-only, sensors are never suppressed. Device-level
+/// complement (ticket #79): when the registry says installed/unknown but the DEVICE probe
+/// (<see cref="IHardwareMonitor.ProbeRing0DeviceAccess"/>) finds this process denied — the
+/// elevation case proven on the #53 machine session — or the device missing despite the
+/// registry, cause-specific Warning lines (once per process each) explain the consequence
+/// and the remedy (run elevated / check the driver is loaded). The new warnings' registry
+/// gates are exact complements of the F1 warning's (mutually exclusive — at most one
+/// driver-health warning fires per state), and indeterminate probe outcomes never warn
+/// (fail-open).
 /// </para>
 /// <para>
 /// <b>WMI fallback (ticket #36):</b> when the monitor cannot open AT ALL (the
@@ -166,6 +174,11 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
         // Ticket #53: check the PawnIO driver health BEFORE the fabricated-0 W CPU
         // readings flow downstream (warn-only — the sensors are published either way).
         WarnIfRing0DriverAbsent(hardware);
+
+        // Ticket #79: the device-level complement — an installed/unknown-but-inaccessible
+        // device (the #53 machine session's elevation case, or registered-but-not-loaded)
+        // fabricates the same 0 W; same warn-only placement, mutually exclusive gating.
+        WarnIfRing0DeviceInaccessible(hardware);
 
         // Stable instance order: sorted by the hardware's stable identifier (topology),
         // never by enumeration side effects (SensorKeys scheme).
@@ -429,6 +442,69 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
         _warningOnce.Log(
             "lhm:pawnio-absent",
             "LHM: the PawnIO ring0 driver is not installed — CPU power readings will be 0 W or unavailable (LibreHardwareMonitor reads CPU-side sensors through it). Install PawnIO (https://pawnio.eu) or run the LibreHardwareMonitor GUI once to be prompted; GPU power is unaffected.");
+    }
+
+    /// <summary>
+    /// Ticket #79: the device-level complement to the F1 warning above. The registry check
+    /// (<see cref="IHardwareMonitor.Ring0DriverInstalled"/>) cannot see two states that both
+    /// fabricate 0 W CPU readings: (a) the driver is installed/unknown but its DEVICE denies
+    /// this process — the elevation case proven on the #53 machine session (the non-elevated
+    /// open FAILED, the elevated open succeeded with the same driver) — and (b) the driver is
+    /// registered but NOT loaded (device absent: service stopped, boot-blocked — the #53
+    /// session's "no <c>*pawnio*</c> service yet device loaded" mystery shows these states are
+    /// not self-evident). The probe (<see cref="IHardwareMonitor.ProbeRing0DeviceAccess"/>)
+    /// opens the device exactly like the bundled LHM does and classifies the outcome; one
+    /// Warning per cause (cause-specific wording, same warn-once channel), warn-only —
+    /// sensors are never suppressed (the F2a plausibility guard is the broader backstop).
+    /// <para>
+    /// Gating — mutually exclusive with the F1 warning BY CONSTRUCTION (at most one
+    /// driver-health warning fires per registry/probe state): the cpu scoping mirrors F1
+    /// (gpu power rides the user-mode ADL/NVAPI paths; the warning only fires where
+    /// fabricated readings would actually be published), the registry gate is F1's exact
+    /// complement (F1 owns definitively-absent — install guidance; this owns installed/
+    /// unknown), and <see cref="Ring0DeviceAccess.Unknown"/>/
+    /// <see cref="Ring0DeviceAccess.NotApplicable"/> never warn (fail-open: never warn on
+    /// ambiguity). Deliberate ruling: Absent with an UNKNOWN registry does not warn — the
+    /// cause-specific wording claims "registered as installed", a claim that needs the
+    /// positive registry signal (F1's philosophy: never warn on an unknown detection).
+    /// </para>
+    /// </summary>
+    private void WarnIfRing0DeviceInaccessible(IReadOnlyList<MonitorHardware> hardware)
+    {
+        if (!ComponentToggles.IsEnabled(_options, ComponentGroup.Cpu)
+            || !hardware.Any(node => node.Kind == MonitorHardwareKind.Cpu))
+        {
+            return;
+        }
+
+        var installed = _monitor.Ring0DriverInstalled;
+        if (installed == false)
+        {
+            return; // F1's territory (registry says definitively absent) — its warning owns that case
+        }
+
+        var access = _monitor.ProbeRing0DeviceAccess();
+        if (access == Ring0DeviceAccess.Denied)
+        {
+            // installed is true or null here: the device EXISTS and this token is denied —
+            // actionable on its own, whatever the registry says (the registry state only
+            // changes the premise's wording, never the remedy).
+            _warningOnce.Log(
+                "lhm:pawnio-device-denied",
+                "LHM: the PawnIO device exists but this process cannot open it (access denied) — CPU power readings will be 0 W or unavailable. The device typically denies non-elevated (UAC-filtered) processes: run CPT elevated (as administrator) to collect CPU-side sensors; GPU power is unaffected. Details: https://github.com/fassnacht/computer-power-tracker#windows-cpu-power-sensors-need-the-pawnio-driver");
+        }
+        else if (access == Ring0DeviceAccess.Absent && installed == true)
+        {
+            // Registry positively says installed, the device probe says no device: registered
+            // but not loaded/stopped/blocked. (installed == null + Absent: no positive
+            // "should be there" signal to contradict — deliberate fail-open, see remarks.)
+            _warningOnce.Log(
+                "lhm:pawnio-device-not-loaded",
+                "LHM: the PawnIO driver is registered as installed, but its device is not present (no device found) — CPU power readings will be 0 W or unavailable. The driver is likely not loaded (service stopped, or blocked during boot): check the PawnIO service/driver state, or reboot after (re)installing PawnIO; GPU power is unaffected.");
+        }
+
+        // Accessible / NotApplicable / Unknown: nothing to report (Unknown = fail-open;
+        // Absent with an unknown registry: deliberate fail-open — see remarks).
     }
 
     /// <summary>

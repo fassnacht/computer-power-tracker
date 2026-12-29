@@ -33,18 +33,21 @@ internal sealed class FakeHardwareMonitor : IHardwareMonitor
     /// <param name="hardware">The snapshot <see cref="Read"/> returns while open.</param>
     /// <param name="ring0DriverInstalled">The injected PawnIO driver-health signal (ticket #53); default <c>null</c> = unknown/not-applicable, so tests that do not care are unaffected.</param>
     /// <param name="zeroFillReads">The injected zero-filled-read failure mode (tickets #53/#78); default <c>false</c>, so tests that do not care are unaffected. See <see cref="ZeroFillReads"/>.</param>
+    /// <param name="ring0DeviceAccess">The injected device-probe outcome (ticket #79); default <see cref="Ring0DeviceAccess.Unknown"/> = indeterminate (fail-open), so tests that do not care never see a probe warning.</param>
     public FakeHardwareMonitor(
         bool openSucceeds = true,
         string? unavailableReason = null,
         IReadOnlyList<MonitorHardware>? hardware = null,
         bool? ring0DriverInstalled = null,
-        bool zeroFillReads = false)
+        bool zeroFillReads = false,
+        Ring0DeviceAccess ring0DeviceAccess = Ring0DeviceAccess.Unknown)
     {
         _openSucceeds = openSucceeds;
         _unavailableReason = unavailableReason;
         Hardware = hardware ?? [];
         Ring0DriverInstalled = ring0DriverInstalled;
         ZeroFillReads = zeroFillReads;
+        DeviceAccess = ring0DeviceAccess;
     }
 
     /// <summary>The snapshot <see cref="Read"/> returns while open — tests swap it between cycles.</summary>
@@ -70,8 +73,20 @@ internal sealed class FakeHardwareMonitor : IHardwareMonitor
     /// </summary>
     public bool ZeroFillReads { get; set; }
 
+    /// <summary>
+    /// The injected device-probe outcome (ticket #79): what <see cref="ProbeRing0DeviceAccess"/>
+    /// reports. Tests flip it between cycles — unlike the production monitor (which caches
+    /// its probe: the token is fixed, no re-probing), the fake re-reads the property, so
+    /// tests can exercise the collector's warn-once dedup independently. Default
+    /// <see cref="Ring0DeviceAccess.Unknown"/> = indeterminate (fail-open: no warning).
+    /// </summary>
+    public Ring0DeviceAccess DeviceAccess { get; set; }
+
     /// <summary>Number of <see cref="Open"/> calls (the collector may call it every cycle; the outcome is stable).</summary>
     public int OpenCalls { get; private set; }
+
+    /// <summary>Number of <see cref="ProbeRing0DeviceAccess"/> calls (the collector consults the probe only when a probe warning could fire — cpu scoping + the registry gate come first).</summary>
+    public int ProbeCalls { get; private set; }
 
     /// <summary>Number of <see cref="Read"/> calls.</summary>
     public int ReadCalls { get; private set; }
@@ -126,6 +141,13 @@ internal sealed class FakeHardwareMonitor : IHardwareMonitor
     {
         CloseCalls++;
         _open = false;
+    }
+
+    /// <inheritdoc />
+    public Ring0DeviceAccess ProbeRing0DeviceAccess()
+    {
+        ProbeCalls++;
+        return DeviceAccess;
     }
 }
 
