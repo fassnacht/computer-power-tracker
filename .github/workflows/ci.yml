@@ -39,3 +39,29 @@ jobs:
           name: test-results-${{ matrix.os }}
           path: "**/TestResults/*.trx"
           if-no-files-found: ignore
+
+  publish-smoke-osx:
+    name: Publish smoke (osx-arm64, cross-RID)
+    # Ticket #52: the release pipeline publishes osx-arm64 on ubuntu (a
+    # mandatory leg, cross-RID — no hosted macOS runner). Run the EXACT
+    # release publish command here on every PR so an osx build break fails
+    # the PR, not the release. The output goes to a temp dir and is
+    # discarded — the publish succeeding IS the verification.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Publish osx-arm64 single-file (exact release command)
+        run: >
+          dotnet publish src/Cpt.Host -c Release -r osx-arm64
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:EnableCompressionInSingleFile=true
+          -p:DebugType=none
+          -o "$RUNNER_TEMP/publish-smoke"
