@@ -8,10 +8,12 @@ namespace Cpt.Tests.Estimation;
 /// The formula engine (ticket #86): the FIXED formula in code over the resolved 1:1
 /// alias parts (#83/#85) + the estimation config — pure computation, no I/O. Pins:
 /// the worked example (to the cent), the efficiency guard (≤ 0 → error, never divide
-/// by zero), both unresolved variants distinguished (no-mapping vs mapped-but-absent
-/// → no overall, never zero-filled), partial resolution (one part resolved + one
-/// unresolved → no overall), fixed watts NOT VRM-converted, the disabled posture and
-/// the precision posture (no rounding inside the engine). The engine is fed the REAL
+/// by zero), the #116 cpu gating (the MANDATORY cpu_power unresolved — no-mapping OR
+/// mapped-but-absent → no overall; an unresolved OPTIONAL part → excluded from the
+/// measured sum, the overall publishes WITHOUT it), both unresolved variants
+/// distinguished (no-mapping vs mapped-but-absent, never zero-filled), fixed watts
+/// NOT VRM-converted, the disabled posture and the precision posture (no rounding
+/// inside the engine). The engine is fed the REAL
 /// resolver's output (#85 consumed as-is — no re-implementation); the worked example
 /// uses the ticket's literal Dec-29 readings (deterministic, no hardware).
 /// </summary>
@@ -144,12 +146,14 @@ public class FormulaEngineTests
     }
 
     [Fact]
-    public void UnmappedPart_PartialResolution_NoOverall()
+    public void UnmappedOptionalPart_IsExcluded_TheOverallPublishesWithoutIt()
     {
-        // Partial resolution — cpu_power resolved, gpu_power UNMAPPED (no key mapped
-        // to it): no overall value (all-or-nothing 1:1), the resolved part still
-        // reports its decision, the unresolved part reports Unmapped + no value
-        // (never zero-filled — #53).
+        // #116 cpu gating — partial resolution: cpu_power resolved, gpu_power
+        // UNMAPPED (no key mapped to it). The optional part is EXCLUDED from the
+        // measured sum (contributes 0 W — it no longer blocks): the overall
+        // publishes WITHOUT it, 35.35 / 0.9 + 14. The resolved part still reports
+        // its decision; the excluded part reports Unmapped + no value (never
+        // zero-filled — #53) + Excluded=true (#116).
         var resolutions = Resolve(Aliases((CpuPackageKey, "cpu_power")), CpuPackageKey, GpuPackageKey);
         var sensors = new[]
         {
@@ -159,25 +163,29 @@ public class FormulaEngineTests
 
         var result = FormulaEngine.Evaluate(resolutions, sensors, new EstimationOptions());
 
-        Assert.Null(result.OverallWatts);
+        Assert.Equal(35.35 / 0.9 + DefaultFixedTotal, result.OverallWatts);
 
         var cpu = DecisionOf(result, "cpu_power");
         Assert.Equal(SensorAliasPartState.MappedPresent, cpu.State);
         Assert.Equal(35.35, cpu.ValueWatts);
+        Assert.False(cpu.Excluded); // resolved — contributing
 
         var gpu = DecisionOf(result, "gpu_power");
         Assert.Equal(SensorAliasPartState.Unmapped, gpu.State);
         Assert.Null(gpu.MappedKey);   // nothing is mapped — nothing to name
         Assert.Null(gpu.ValueWatts);  // no fabrication
+        Assert.True(gpu.Excluded);    // #116: optional + unresolved → excluded
     }
 
     [Fact]
-    public void MappedAbsentPart_PartialResolution_NoOverall()
+    public void MappedAbsentOptionalPart_IsExcluded_TheOverallPublishesWithoutIt()
     {
-        // Partial resolution — cpu_power resolved, gpu_power MAPPED BUT ABSENT (a key
-        // is mapped, but this machine does not publish it): no overall value; the
-        // decision names the configured key (it is a runtime data condition, NOT a
-        // resolution failure) and carries no value.
+        // #116 cpu gating — partial resolution: cpu_power resolved, gpu_power MAPPED
+        // BUT ABSENT (a key is mapped, but this machine does not publish it). The
+        // optional part is EXCLUDED from the measured sum: the overall publishes
+        // WITHOUT it, 35.35 / 0.9 + 14. The decision names the configured key (it
+        // is a runtime data condition, NOT a resolution failure), carries no value
+        // and Excluded=true (#116).
         var resolutions = Resolve(
             Aliases((CpuPackageKey, "cpu_power"), ("gpu-0.missing_power", "gpu_power")),
             CpuPackageKey,
@@ -190,16 +198,75 @@ public class FormulaEngineTests
 
         var result = FormulaEngine.Evaluate(resolutions, sensors, new EstimationOptions());
 
-        Assert.Null(result.OverallWatts);
+        Assert.Equal(35.35 / 0.9 + DefaultFixedTotal, result.OverallWatts);
 
         var cpu = DecisionOf(result, "cpu_power");
         Assert.Equal(SensorAliasPartState.MappedPresent, cpu.State);
         Assert.Equal(35.35, cpu.ValueWatts);
+        Assert.False(cpu.Excluded);
 
         var gpu = DecisionOf(result, "gpu_power");
         Assert.Equal(SensorAliasPartState.MappedAbsent, gpu.State);
         Assert.Equal("gpu-0.missing_power", gpu.MappedKey); // the configured key is still named
         Assert.Null(gpu.ValueWatts);                        // no fabrication
+        Assert.True(gpu.Excluded);                          // #116: optional + unresolved → excluded
+    }
+
+    [Fact]
+    public void UnmappedCpuPart_BlocksTheOverall_EvenWithGpuResolved()
+    {
+        // #116 cpu gating, other side: cpu_power is MANDATORY — unmapped, it blocks
+        // the overall even though gpu_power resolves and would contribute.
+        var resolutions = Resolve(Aliases((GpuPackageKey, "gpu_power")), CpuPackageKey, GpuPackageKey);
+        var sensors = new[]
+        {
+            PowerSensor(CpuPackageKey, ComponentGroup.Cpu, 35.35),
+            PowerSensor(GpuPackageKey, ComponentGroup.Gpu, 108.39),
+        };
+
+        var result = FormulaEngine.Evaluate(resolutions, sensors, new EstimationOptions());
+
+        Assert.Null(result.OverallWatts);
+
+        var cpu = DecisionOf(result, "cpu_power");
+        Assert.Equal(SensorAliasPartState.Unmapped, cpu.State);
+        Assert.False(cpu.Excluded); // required — blocking, NOT excluded
+
+        var gpu = DecisionOf(result, "gpu_power");
+        Assert.Equal(SensorAliasPartState.MappedPresent, gpu.State);
+        Assert.Equal(108.39, gpu.ValueWatts);
+        Assert.False(gpu.Excluded); // resolved — contributing (but the gate holds)
+    }
+
+    [Fact]
+    public void MappedAbsentCpuPart_BlocksTheOverall()
+    {
+        // #116 cpu gating: cpu_power mapped to a key this machine does not publish —
+        // still blocking (the mandatory part's data is missing), even with gpu_power
+        // resolved. The decision names the configured key (runtime data condition).
+        var resolutions = Resolve(
+            Aliases(("cpu-0.missing_power", "cpu_power"), (GpuPackageKey, "gpu_power")),
+            CpuPackageKey,
+            GpuPackageKey);
+        var sensors = new[]
+        {
+            PowerSensor(CpuPackageKey, ComponentGroup.Cpu, 35.35), // present, but NOT the mapped key
+            PowerSensor(GpuPackageKey, ComponentGroup.Gpu, 108.39),
+        };
+
+        var result = FormulaEngine.Evaluate(resolutions, sensors, new EstimationOptions());
+
+        Assert.Null(result.OverallWatts);
+
+        var cpu = DecisionOf(result, "cpu_power");
+        Assert.Equal(SensorAliasPartState.MappedAbsent, cpu.State);
+        Assert.Equal("cpu-0.missing_power", cpu.MappedKey);
+        Assert.Null(cpu.ValueWatts);
+        Assert.False(cpu.Excluded); // required — blocking, NOT excluded
+
+        var gpu = DecisionOf(result, "gpu_power");
+        Assert.Equal(SensorAliasPartState.MappedPresent, gpu.State);
+        Assert.Equal(108.39, gpu.ValueWatts);
     }
 
     [Fact]
@@ -240,9 +307,20 @@ public class FormulaEngineTests
 
         Assert.NotEqual(unmappedGpu.State, absentGpu.State);
 
-        // cpu_power is unmapped in BOTH scenarios (nothing is mapped to it).
-        Assert.Equal(SensorAliasPartState.Unmapped, DecisionOf(noMapping, "cpu_power").State);
-        Assert.Equal(SensorAliasPartState.Unmapped, DecisionOf(mappedAbsent, "cpu_power").State);
+        // #116: gpu_power is OPTIONAL — unresolved in BOTH variants, so BOTH
+        // decisions carry Excluded=true (excluded from the measured sum).
+        Assert.True(unmappedGpu.Excluded);
+        Assert.True(absentGpu.Excluded);
+
+        // cpu_power is unmapped in BOTH scenarios (nothing is mapped to it) and is
+        // the REQUIRED part — its unresolved decisions do NOT carry Excluded
+        // (they block the overall instead: OverallWatts null above).
+        var cpuNoMapping = DecisionOf(noMapping, "cpu_power");
+        var cpuMappedAbsent = DecisionOf(mappedAbsent, "cpu_power");
+        Assert.Equal(SensorAliasPartState.Unmapped, cpuNoMapping.State);
+        Assert.Equal(SensorAliasPartState.Unmapped, cpuMappedAbsent.State);
+        Assert.False(cpuNoMapping.Excluded);
+        Assert.False(cpuMappedAbsent.Excluded);
     }
 
     [Fact]
@@ -262,6 +340,12 @@ public class FormulaEngineTests
             Assert.Null(decision.MappedKey);
             Assert.Null(decision.ValueWatts);
         });
+
+        // #116: the blocking decision is the REQUIRED part (cpu_power — Excluded
+        // false); the optional part is excluded (Excluded true) but cannot carry
+        // the estimate alone.
+        Assert.False(DecisionOf(result, "cpu_power").Excluded);
+        Assert.True(DecisionOf(result, "gpu_power").Excluded);
     }
 
     [Fact]

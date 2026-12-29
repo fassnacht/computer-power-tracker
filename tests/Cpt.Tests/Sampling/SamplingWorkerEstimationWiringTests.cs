@@ -9,13 +9,16 @@ using Microsoft.Extensions.Options;
 namespace Cpt.Tests.Sampling;
 
 /// <summary>
-/// Host wiring of the formula engine (tickets #86/#87): the sampling loop resolves the
+/// Host wiring of the formula engine (tickets #86/#87/#116): the sampling loop resolves the
 /// alias parts (config <c>aliases</c>, #83/#85) and evaluates <see cref="FormulaEngine"/>
-/// between the filter pipeline and everything downstream — when EVERY part resolves, the
+/// between the filter pipeline and everything downstream — once the MANDATORY cpu_power
+/// part resolves (#116 cpu gating), the
 /// overall joins the cycle's set as a REGULAR sensor (<c>calculated.system.overall</c>,
 /// the #84 calculated contract: the stdout table, the per-sensor debug lines and the
-/// publisher hand-off all see it); ANY unresolved part publishes NOTHING + warns once per
-/// part (the #53 all-or-nothing posture, the two advice variants distinguished); the
+/// publisher hand-off all see it); an unresolved OPTIONAL part is EXCLUDED from the
+/// measured sum (the overall publishes WITHOUT it) + warns once; the mandatory part
+/// unresolved publishes NOTHING + warns once per part (the #53 blocking posture, the
+/// two advice variants distinguished); the
 /// remaining conditions (non-finite result, invalid fixed watts, topic-key collision with
 /// the overall key) follow their established warn-once postures. Both engine inputs come
 /// from ONE cycle's publishable set (the engine's value-source contract). The estimation
@@ -107,13 +110,14 @@ public class SamplingWorkerEstimationWiringTests
     }
 
     [Fact]
-    public async Task ExecuteAsync_UnmappedPart_PublishesNothing_AndWarnsPerPart()
+    public async Task ExecuteAsync_UnmappedOptionalPart_PublishesTheOverallWithoutIt_AndWarns()
     {
-        // The #53 all-or-nothing posture: only the cpu part is mapped — the gpu part
-        // is UNMAPPED, so the cycle publishes NO overall (no zero-fill, no
-        // fabrication) + a warning per unresolved part (once per RUN: the #19 gate
-        // suppresses identical repeats until the backoff). The RESOLVED part never
-        // warns — only the unresolved one is a condition.
+        // #116 cpu gating: only the cpu part is mapped — the gpu part is UNMAPPED,
+        // so it is EXCLUDED from the measured sum: the overall publishes WITHOUT it
+        // (62.5 / 0.9 + 14 — no zero-fill, no fabrication) + a warning per unresolved
+        // optional part (once per RUN: the #19 gate suppresses identical repeats
+        // until the backoff) — "computed WITHOUT it", NOT "NOT published". The
+        // RESOLVED part never warns — only the unresolved one is a condition.
         var collector = new StubSensorCollector("stub", CpuPower, GpuPower);
         var publisher = new RecordingSensorPublisher();
         var logger = new CapturingLogger();
@@ -130,32 +134,38 @@ public class SamplingWorkerEstimationWiringTests
         await SamplingTestDoubles.WaitUntilAsync(() => collector.ReadCount >= 3, because: "several cycles must run");
         await worker.StopAsync(CancellationToken.None);
 
-        // The measured sensors publish; the overall never does.
+        // The measured sensors publish AND the overall — computed without the gpu part.
         Assert.NotEmpty(publisher.Batches);
         Assert.All(publisher.Batches, batch =>
         {
             Assert.Contains(batch, s => s.Key == "cpu-0.package_power0");
             Assert.Contains(batch, s => s.Key == "gpu-0.core_power");
-            Assert.DoesNotContain(batch, s => s.Key == OverallKey);
+            var overall = Assert.Single(batch, s => s.Key == OverallKey);
+            Assert.Equal(62.5 / 0.9 + 14, overall.Value); // exact double expression
         });
 
-        // The unmapped-part warning: once per RUN, with the "add an alias" advice —
-        // and ONLY for the unresolved part.
+        // The unmapped-optional-part warning: once per RUN, with the "add an alias"
+        // advice + the "computed WITHOUT it" consequence — and ONLY for the
+        // unresolved part.
         var warnings = logger.Entries.Where(e => e.Level == LogLevel.Warning).ToList();
         var unmapped = Assert.Single(warnings, w => w.Message.Contains("formula part 'gpu_power'", StringComparison.Ordinal));
         Assert.Contains("No sensor is mapped to formula part 'gpu_power'", unmapped.Message, StringComparison.Ordinal);
         Assert.Contains("add an alias", unmapped.Message, StringComparison.Ordinal);
+        Assert.Contains("computed WITHOUT", unmapped.Message, StringComparison.Ordinal); // #116 consequence
+        Assert.DoesNotContain("NOT published", unmapped.Message, StringComparison.Ordinal); // optional — not blocking
         Assert.Contains(OverallKey, unmapped.Message, StringComparison.Ordinal); // the consequence is named
         Assert.DoesNotContain(warnings, w => w.Message.Contains("'cpu_power'", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task ExecuteAsync_MappedAbsentKey_PublishesNothing_AndWarnsWithTheHardwareVariant()
+    public async Task ExecuteAsync_MappedAbsentOptionalKey_PublishesTheOverallWithoutIt_AndWarnsWithTheHardwareVariant()
     {
-        // The alias for gpu_power points at a key this machine does not publish (a
-        // config written for another machine — a runtime data condition, not a config
-        // error): the MAPPED-ABSENT advice variant (check hardware/config — NOT "add
-        // an alias"), once per RUN; the overall is not published (all-or-nothing).
+        // #116 cpu gating: the alias for gpu_power points at a key this machine does
+        // not publish (a config written for another machine — a runtime data
+        // condition, not a config error): the optional part is EXCLUDED from the
+        // measured sum — the overall publishes WITHOUT it (62.5 / 0.9 + 14) — with
+        // the MAPPED-ABSENT advice variant (check hardware/config — NOT "add
+        // an alias"), once per RUN, and the #116 "computed WITHOUT it" consequence.
         var collector = new StubSensorCollector("stub", CpuPower); // no gpu sensor at all
         var publisher = new RecordingSensorPublisher();
         var logger = new CapturingLogger();
@@ -174,7 +184,11 @@ public class SamplingWorkerEstimationWiringTests
         await worker.StopAsync(CancellationToken.None);
 
         Assert.NotEmpty(publisher.Batches);
-        Assert.All(publisher.Batches, batch => Assert.DoesNotContain(batch, s => s.Key == OverallKey));
+        Assert.All(publisher.Batches, batch =>
+        {
+            var overall = Assert.Single(batch, s => s.Key == OverallKey);
+            Assert.Equal(62.5 / 0.9 + 14, overall.Value); // the gpu part excluded (0 W)
+        });
 
         var warnings = logger.Entries.Where(e => e.Level == LogLevel.Warning).ToList();
         var absent = Assert.Single(warnings, w => w.Message.Contains("formula part 'gpu_power'", StringComparison.Ordinal));
@@ -182,7 +196,79 @@ public class SamplingWorkerEstimationWiringTests
             "Mapped sensor key 'gpu-0.absent_power' for formula part 'gpu_power' is absent on this machine",
             absent.Message, StringComparison.Ordinal);
         Assert.Contains("check the hardware", absent.Message, StringComparison.Ordinal);
+        Assert.Contains("computed WITHOUT", absent.Message, StringComparison.Ordinal); // #116 consequence
         Assert.DoesNotContain("add an alias", absent.Message, StringComparison.Ordinal); // the variants stay distinct
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_UnmappedCpuPart_PublishesNothing_AndWarnsBlocking()
+    {
+        // #116 cpu gating, blocking side: cpu_power is MANDATORY — unmapped, the
+        // cycle publishes NO overall (no zero-fill, no fabrication) + the blocking
+        // warning ("MANDATORY" + "NOT published"), once per RUN. gpu_power resolving
+        // does NOT unblock — the mandatory part is the gate.
+        var collector = new StubSensorCollector("stub", CpuPower, GpuPower);
+        var publisher = new RecordingSensorPublisher();
+        var logger = new CapturingLogger();
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["gpu-0.core_power"] = "gpu_power", // cpu_power: nothing mapped
+        };
+        var worker = new SamplingWorker(
+            [collector], TimeSpan.FromMilliseconds(30), logger, publisher,
+            collectorOptions: new CollectorOptions(), estimationOptions: DefaultEstimation(),
+            aliases: aliases);
+
+        await worker.StartAsync(CancellationToken.None);
+        await SamplingTestDoubles.WaitUntilAsync(() => collector.ReadCount >= 3, because: "several cycles must run");
+        await worker.StopAsync(CancellationToken.None);
+
+        Assert.NotEmpty(publisher.Batches);
+        Assert.All(publisher.Batches, batch => Assert.DoesNotContain(batch, s => s.Key == OverallKey));
+
+        var warnings = logger.Entries.Where(e => e.Level == LogLevel.Warning).ToList();
+        var unmapped = Assert.Single(warnings, w => w.Message.Contains("formula part 'cpu_power'", StringComparison.Ordinal));
+        Assert.Contains("No sensor is mapped to formula part 'cpu_power'", unmapped.Message, StringComparison.Ordinal);
+        Assert.Contains("MANDATORY", unmapped.Message, StringComparison.Ordinal);
+        Assert.Contains("add an alias", unmapped.Message, StringComparison.Ordinal);
+        Assert.Contains("NOT published", unmapped.Message, StringComparison.Ordinal); // blocking consequence
+        Assert.Contains(OverallKey, unmapped.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_MappedAbsentCpuKey_PublishesNothing_AndWarnsBlocking()
+    {
+        // #116 cpu gating, blocking side (mapped-absent variant): the cpu alias
+        // points at a key this machine does not publish — the mandatory part's data
+        // is missing, so NO overall + the blocking MAPPED-ABSENT advice variant.
+        var collector = new StubSensorCollector("stub", GpuPower); // no cpu sensor at all
+        var publisher = new RecordingSensorPublisher();
+        var logger = new CapturingLogger();
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["cpu-0.absent_power"] = "cpu_power", // mapped, but absent on this machine
+            ["gpu-0.core_power"] = "gpu_power",
+        };
+        var worker = new SamplingWorker(
+            [collector], TimeSpan.FromMilliseconds(30), logger, publisher,
+            collectorOptions: new CollectorOptions(), estimationOptions: DefaultEstimation(),
+            aliases: aliases);
+
+        await worker.StartAsync(CancellationToken.None);
+        await SamplingTestDoubles.WaitUntilAsync(() => collector.ReadCount >= 3, because: "several cycles must run");
+        await worker.StopAsync(CancellationToken.None);
+
+        Assert.NotEmpty(publisher.Batches);
+        Assert.All(publisher.Batches, batch => Assert.DoesNotContain(batch, s => s.Key == OverallKey));
+
+        var warnings = logger.Entries.Where(e => e.Level == LogLevel.Warning).ToList();
+        var absent = Assert.Single(warnings, w => w.Message.Contains("formula part 'cpu_power'", StringComparison.Ordinal));
+        Assert.Contains(
+            "Mapped sensor key 'cpu-0.absent_power' for formula part 'cpu_power'",
+            absent.Message, StringComparison.Ordinal);
+        Assert.Contains("MANDATORY", absent.Message, StringComparison.Ordinal);
+        Assert.Contains("check the hardware", absent.Message, StringComparison.Ordinal);
+        Assert.Contains("NOT published", absent.Message, StringComparison.Ordinal); // blocking consequence
     }
 
     [Fact]
@@ -223,8 +309,8 @@ public class SamplingWorkerEstimationWiringTests
         // Two collectors claim one key (the registration bug the duplicate-key guard
         // warns about): the publisher drops BOTH copies — and the formula must not
         // feed on what the publisher drops either (the engine's input is the
-        // PUBLISHABLE set): the mapped cpu key is absent there, so the part resolves
-        // MAPPED-ABSENT and the cycle publishes NO overall (all-or-nothing).
+        // PUBLISHABLE set): the mapped cpu key is absent there, so the MANDATORY
+        // part (#116) resolves MAPPED-ABSENT and the cycle publishes NO overall.
         var first = new StubSensorCollector("first", CpuPower);
         var second = new StubSensorCollector("second", CpuPower, GpuPower); // same key claimed twice
         var publisher = new RecordingSensorPublisher();
@@ -250,8 +336,11 @@ public class SamplingWorkerEstimationWiringTests
             logger.Entries.Where(e => e.Level == LogLevel.Warning),
             w => w.Message.Contains("formula part 'cpu_power'", StringComparison.Ordinal));
         Assert.Contains(
-            "Mapped sensor key 'cpu-0.package_power0' for formula part 'cpu_power' is absent on this machine",
+            "Mapped sensor key 'cpu-0.package_power0' for formula part 'cpu_power'",
             absent.Message, StringComparison.Ordinal);
+        Assert.Contains("is absent on this machine", absent.Message, StringComparison.Ordinal);
+        Assert.Contains("MANDATORY", absent.Message, StringComparison.Ordinal);     // #116: the blocking marker
+        Assert.Contains("NOT published", absent.Message, StringComparison.Ordinal); // ...and its consequence
     }
 
     [Fact]

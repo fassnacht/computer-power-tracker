@@ -26,8 +26,18 @@ namespace Cpt.Core.Estimation;
 /// The mapped sensor's current value in watts — non-null ONLY for
 /// <see cref="SensorAliasPartState.MappedPresent"/> parts. Unresolved parts carry
 /// <see langword="null"/>: the engine never zero-fills and never fabricates (#53
-/// discipline — a fabricated 0 W is worse than silence).</param>
-public sealed record FormulaPartDecision(string Part, SensorAliasPartState State, string? MappedKey, double? ValueWatts);
+/// discipline — a fabricated 0 W is worse than silence; an excluded optional
+/// part's "contributes 0 W" is a SUM decision (#116), not a value on the
+/// decision).</param>
+/// <param name="Excluded">
+/// Ticket #116 (cpu-gated overall): <see langword="true"/> when the part is
+/// OPTIONAL (not one of <see cref="SensorAliases.RequiredParts"/>) and did not
+/// resolve — it is EXCLUDED from the measured sum (contributes 0 W) and does not
+/// block the overall. <see langword="false"/> for resolved parts and for
+/// unresolved REQUIRED parts (<c>cpu_power</c>): their unresolved state blocks the
+/// whole estimate (<see cref="FormulaEngineResult.OverallWatts"/> is then
+/// <see langword="null"/>).</param>
+public sealed record FormulaPartDecision(string Part, SensorAliasPartState State, string? MappedKey, double? ValueWatts, bool Excluded);
 
 /// <summary>
 /// The outcome of one <see cref="FormulaEngine.Evaluate"/> call (ticket #86): the
@@ -39,16 +49,20 @@ public sealed record FormulaPartDecision(string Part, SensorAliasPartState State
 /// The formula's result in watts at full precision (the engine never rounds —
 /// rounding once at the display layer is the established posture), or
 /// <see langword="null"/> when no overall value may be produced: estimation disabled
-/// (<c>estimation.enabled: false</c>), or ANY part unresolved — no-mapping or
-/// mapped-but-absent (all-or-nothing 1:1 semantics: a partial formula would
-/// fabricate a total the inputs do not support, #53 discipline). Consumers publish
+/// (<c>estimation.enabled: false</c>), or a REQUIRED part unresolved — no-mapping or
+/// mapped-but-absent (#116 cpu gating: <c>cpu_power</c> is mandatory, a total
+/// without it would be fabricated, #53 discipline). An unresolved OPTIONAL part
+/// never blocks: it is EXCLUDED from the measured sum (contributes 0 W — its
+/// decision carries <see cref="FormulaPartDecision.Excluded"/>). Consumers publish
 /// the value as-is; <see langword="null"/> means publish NOTHING (no zero-fill, no
 /// fallback estimate).</param>
 /// <param name="Decisions">
 /// One decision per resolution row, in the resolver's order (<see cref="SensorAliases.KnownParts"/>
 /// order via <see cref="SensorAliasResolver.Resolve"/> — deterministic). Resolved
 /// parts carry their contributed value; unresolved parts carry the state that
-/// distinguishes no-mapping from mapped-but-absent. EMPTY when the estimate is
+/// distinguishes no-mapping from mapped-but-absent PLUS #116's required/optional
+/// distinction (<see cref="FormulaPartDecision.Excluded"/>: excluded optional part
+/// vs blocking required part). EMPTY when the estimate is
 /// disabled — a decision, not a condition to warn about (#7's switch posture; empty
 /// decisions keep the wiring from warning about parts while the engine is off).</param>
 public sealed record FormulaEngineResult(double? OverallWatts, IReadOnlyList<FormulaPartDecision> Decisions);

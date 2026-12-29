@@ -14,6 +14,12 @@ namespace Cpt.Core.Configuration;
 /// renames or removes a sensor.
 /// </para>
 /// <para>
+/// <b>Cpu-gated overall (ticket #116):</b> <c>cpu_power</c> is the MANDATORY part
+/// (<see cref="RequiredParts"/>) — until it resolves, no overall is published.
+/// Every other part is OPTIONAL: an unresolved optional part is EXCLUDED from the
+/// formula's measured sum (contributes 0 W) instead of blocking the overall.
+/// </para>
+/// <para>
 /// <b>Validated at config load</b> (precision bar #67 — no silent typos): an unknown
 /// target part name and a part mapped by more than one sensor key are config errors;
 /// a sensor key mapped twice is rejected by the YAML parser (mapping keys are unique).
@@ -34,5 +40,21 @@ public static class SensorAliases
     [
         "cpu_power",
         "gpu_power",
+    ];
+
+    /// <summary>
+    /// The MANDATORY formula parts (ticket #116 — cpu-gated overall): the overall
+    /// estimate is published only while EVERY mandatory part resolves.
+    /// <c>cpu_power</c> is mandatory — the machine's baseline draw; a total without
+    /// it would be a fabrication (#53 discipline). Every other known part is
+    /// OPTIONAL: an unresolved optional part is EXCLUDED from the measured sum
+    /// (contributes 0 W — "what isn't mapped isn't used" stays true, it just no
+    /// longer blocks the overall) and warns once instead (#116). The list is fixed
+    /// in code like the parts themselves (#86) — there is no formula creation in
+    /// YAML.
+    /// </summary>
+    public static IReadOnlyList<string> RequiredParts { get; } =
+    [
+        "cpu_power",
     ];
 }
