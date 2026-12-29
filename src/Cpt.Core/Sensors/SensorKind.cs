@@ -9,12 +9,15 @@ namespace Cpt.Core.Sensors;
 /// <item><description><see cref="Hardware"/> — measured directly from hardware by a
 /// collector (the default; every collector-produced sensor is hardware).</description></item>
 /// <item><description><see cref="Calculated"/> — derived from other readings by a formula
-/// (the formula engine lands in ticket #86; this ticket establishes the key grammar and
-/// proves the publication contract with a test feed — no formula yet).</description></item>
+/// (ticket #84 established the key grammar and the publication contract; the formula
+/// engine landed in ticket #86 and is LIVE since ticket #87 — its overall is a
+/// <see cref="Calculated"/> sensor).</description></item>
 /// <item><description><see cref="Estimated"/> — derived by the loss-model estimation
-/// (ticket #7; the estimation sensor's kind tagging and the full type exposure across
-/// logs/payload/HA land in ticket #88 — the PowerEstimator is deliberately untouched
-/// here, so its sensor still carries the default <see cref="Hardware"/> until then).</description></item>
+/// (ticket #7). The sum-all estimator that carried it was RETIRED in ticket #87 (its
+/// <c>motherboard-0.estimated_total_power</c> sensor is replaced by the formula
+/// engine's <see cref="Calculated"/> overall), so NO producer carries this kind today;
+/// the taxonomy's full exposure across logs/payload/HA — and the kind's future — land
+/// in ticket #88.</description></item>
 /// </list>
 /// <b>Exposure (ticket #88):</b> the kind is model-level only in ticket #84 — nothing reads
 /// it in the logs, the MQTT state payload or the Home Assistant discovery configs yet

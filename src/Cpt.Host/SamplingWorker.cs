@@ -1,3 +1,4 @@
+using System.Globalization;
 using Cpt.Collectors;
 using Cpt.Core.Configuration;
 using Cpt.Core.Estimation;
@@ -43,7 +44,7 @@ namespace Cpt.Host;
 /// <para>
 /// <b>MQTT publishing (ticket #4):</b> when an enabled <see cref="ISensorPublisher"/> is
 /// registered (mqtt.host configured), every cycle's sensor set — the FILTERED set plus the
-/// ticket #7 estimation sensor — is additionally handed to it via <see cref="ISensorPublisher.Enqueue"/> — non-blocking, after the
+/// formula engine's calculated overall (ticket #87) — is additionally handed to it via <see cref="ISensorPublisher.Enqueue"/> — non-blocking, after the
 /// duplicate-key guard below. Disabled configurations register a no-op publisher;
 /// stdout-only runs never contact a broker. Ticket #42: the hand-off is a
 /// <see cref="SensorBatch"/> — the cycle's sensors plus the names of the collectors that
@@ -56,8 +57,8 @@ namespace Cpt.Host;
 /// <see cref="FilterService"/> (component toggles → include/exclude globs →
 /// per-sensor overrides → default dedup rules) BEFORE everything downstream — the
 /// stdout table, the per-sensor debug lines and the publisher hand-off all see the
-/// filtered set (the published set is the filtered, deduped set; the ticket #7
-/// estimation consumes it). The product is POWER-ONLY (ticket #45): every sensor is
+/// filtered set (the published set is the filtered, deduped set; the ticket #87
+/// formula engine consumes it). The product is POWER-ONLY (ticket #45): every sensor is
 /// Power-type, so the pipeline's former sensor-type allow-list stage was removed with
 /// the cut (a stale <c>sensor_filters.types</c> key is warned + inert at the loader).
 /// The pipeline is pure; its diagnostics (unknown/invalid override keys and values,
@@ -66,20 +67,29 @@ namespace Cpt.Host;
 /// condition recurring across cycles is the same condition, not a new one).
 /// </para>
 /// <para>
-/// <b>Power estimation (ticket #7):</b> after the filter pipeline, the cycle feeds
-/// <see cref="PowerEstimator"/> (config <c>estimation</c>: enabled switch,
-/// <c>vrm_efficiency</c>, <c>fixed_watts</c> — read once at construction, same
-/// no-hot-reload posture): estimate = (sum of the power sensors / vrm_efficiency) +
-/// fixed watts, injected back into the cycle's set as a REGULAR sensor
-/// (<c>motherboard-0.estimated_total_power</c>, Power type → unit W, HA device class
-/// <c>power</c>, state class <c>measurement</c>) — the stdout table, the debug lines
-/// and the publisher/HA discovery all see it like any other sensor, no further
-/// wiring. The estimation INPUT is the publishable set (the filtered set minus the
-/// raw duplicate keys — a registration bug must not inflate the estimate with what
-/// the publisher drops). No power sensors → fixed watts only + a Warning diagnostic:
-/// the estimator reports conditions as data (pure/stateless), this worker owns the
-/// logging policy — each distinct condition key at most ONCE PER RUN, the same
-/// posture as the filter diagnostics.
+/// <b>Formula engine (tickets #86/#87):</b> after the filter pipeline, the cycle
+/// resolves the 1:1 alias parts (<c>aliases</c> config, #83/#85) via
+/// <see cref="SensorAliasResolver"/> against the PUBLISHABLE set (the filtered set
+/// minus the raw duplicate keys — a registration bug must not feed the formula what
+/// the publisher drops) and evaluates the fixed formula (<see cref="FormulaEngine"/>,
+/// #86; config <c>estimation</c>: enabled switch, <c>vrm_efficiency</c>,
+/// <c>fixed_watts</c> — read once at construction, same no-hot-reload posture). The
+/// engine consumes BOTH from ONE cycle's set (its value-source contract). Every part
+/// resolved → the overall is injected as a REGULAR sensor
+/// (<c>calculated.system.overall</c> — the #84 calculated contract; Power type →
+/// unit W, HA device class <c>power</c>, state class <c>measurement</c>, kind
+/// <see cref="SensorKind.Calculated"/>) — the stdout table, the debug lines and the
+/// publisher/HA discovery all see it like any other sensor, no further wiring. ANY
+/// part unresolved → publish NOTHING (no overall, no zero-fill, no fabrication —
+/// #53) + warn-once per part through the #19 gate, the two advice variants
+/// distinguished (no-mapping: add an alias; mapped-but-absent: check
+/// hardware/config); a non-finite result is suppressed + warned (non-finite values
+/// must never reach the state payload). Invalid fixed-watt entries and a topic-key
+/// collision with the overall key are warned ONCE PER RUN (the same posture as the
+/// filter diagnostics). The retired sum-all estimator (#87): the old
+/// <c>motherboard-0.estimated_total_power</c> is GONE — this sensor replaces it
+/// (breaking, no migration; the meaning changed from "sum of all power sensors" to
+/// "fixed formula over the ONE mapped sensor per part").
 /// </para>
 /// <para>
 /// <b>Plausibility guard (ticket #78):</b> the #53 machine session proved the
@@ -93,7 +103,7 @@ namespace Cpt.Host;
 /// collections (K = 3; incomplete collections per #42 are transparent — no evidence,
 /// no state change), it releases ONE warning per episode through the #19 gate above.
 /// WARN-ONLY v1: the sensor set is never touched — the readings keep publishing
-/// (estimation keeps consuming them; zeros undercount, documented behavior).
+/// (the formula keeps consuming them; zeros undercount, documented behavior).
 /// </para>
 /// </summary>
 public sealed class SamplingWorker : BackgroundService
@@ -116,11 +126,18 @@ public sealed class SamplingWorker : BackgroundService
     private readonly CollectorOptions _collectorOptions;
 
     /// <summary>
-    /// The estimation config snapshot (ticket #7: <c>estimation.enabled</c>,
+    /// The estimation config snapshot (tickets #86/#87: <c>estimation.enabled</c>,
     /// <c>vrm_efficiency</c>, <c>fixed_watts</c>), read once at construction — same
     /// no-hot-reload posture as the interval and the filter config.
     /// </summary>
     private readonly EstimationOptions _estimationOptions;
+
+    /// <summary>
+    /// The alias map snapshot (ticket #83/#87: <c>aliases</c> — exact sensor keys mapped
+    /// 1:1 to formula parts), read once at construction — same no-hot-reload posture.
+    /// Empty = no aliases configured (every part resolves <see cref="SensorAliasPartState.Unmapped"/>).
+    /// </summary>
+    private readonly IReadOnlyDictionary<string, string> _aliases;
 
     // Ticket #6: filter diagnostic condition keys already reported this run (the
     // once-per-condition-key logging policy — see LogFilterDiagnostics). Only the
@@ -129,11 +146,31 @@ public sealed class SamplingWorker : BackgroundService
     private readonly HashSet<string> _loggedFilterDiagnostics = new(StringComparer.Ordinal);
     private readonly Lock _filterDiagnosticGate = new();
 
-    // Ticket #7: estimation diagnostic condition keys already reported this run —
-    // the same once-per-condition-key policy as above (a machine without power
-    // sensors must not spam the log every cycle). See LogEstimationDiagnostics.
+    // Ticket #87: estimation condition keys already reported this run — the same
+    // once-per-condition-key policy as above, for the STATIC config conditions of
+    // the formula wire-up (invalid fixed-watt entries, a topic-key collision with
+    // the overall key): the config is a construction-time snapshot, so each
+    // condition is either permanently present or permanently absent for the run —
+    // once per run is the right visibility (the recurring RUNTIME conditions —
+    // unresolved parts, a non-finite result — get the #19 gate below instead).
     private readonly HashSet<string> _loggedEstimationDiagnostics = new(StringComparer.Ordinal);
     private readonly Lock _estimationDiagnosticGate = new();
+
+    // Ticket #87: the #19 gate for the formula engine's UNRESOLVED-PART warnings —
+    // one condition per unresolved part (part + state + the configured key): a part
+    // that resolves stops being a condition (forgotten — a later absence re-surfaces
+    // fresh); a changed condition (e.g. a different mapped key) warns on its own.
+    // The two advice variants are distinguished by the state: Unmapped → "add an
+    // alias", MappedAbsent → "check hardware/config" (ticket #87, #53 discipline).
+    private readonly RepeatWarningGate<(string Part, SensorAliasPartState State, string? MappedKey)> _unresolvedPartWarnings = new();
+
+    // Ticket #87: the #19 gate for the non-finite-result condition (obligation of
+    // the #86 review): the engine can return a non-finite overall (a non-finite
+    // sensor value passed through as given, or overflow), which must NEVER reach
+    // the state payload — the sensor is suppressed for the cycle and the warning
+    // re-surfaces with the #19 backoff while the anomaly persists (a recurring
+    // runtime condition, not a static config one).
+    private readonly RepeatWarningGate<string> _nonFiniteResultWarnings = new();
 
     // Ticket #19: repeat-aware dedup/backoff for the merge warnings (failed collectors,
     // duplicate sensor keys) — the same lock-guarded condition-set pattern as the gates
@@ -156,6 +193,27 @@ public sealed class SamplingWorker : BackgroundService
     private readonly PowerPlausibilityGuard _plausibilityGuard = new();
 
     /// <summary>
+    /// Ticket #87: the key of the calculated overall sensor — <c>calculated.system.overall</c>,
+    /// built through the production grammar (<see cref="SensorKeys.BuildCalculated"/>, the #84
+    /// calculated contract), never a hand-typed literal. Fixed across runs — one overall
+    /// entity per machine, never per cycle or per hardware layout. Replaces the retired
+    /// <c>motherboard-0.estimated_total_power</c> (breaking, no migration — the key's
+    /// component surface is the calculated grammar; the sensor's COMPONENT group stays
+    /// Motherboard, the established home of system-wide derived readings — the payload's
+    /// component surface reshaping is #88 territory).
+    /// </summary>
+    internal static readonly string OverallSensorKey = SensorKeys.BuildCalculated("system", "overall");
+
+    /// <summary>
+    /// Ticket #87: the display name of the calculated overall sensor (HA entity name,
+    /// stdout table, MQTT payload) — fixed, human-readable, and free of the dedup rule
+    /// D1's "cpu"/"core"/"package" keywords (the same choice the #84 calculated test
+    /// feed documents). The sensor is injected post-filter, so D1 never applies to it
+    /// anyway — the name stays marker-free by convention.
+    /// </summary>
+    internal const string OverallSensorName = "System Overall Power";
+
+    /// <summary>
     /// Ticket #78: the plausibility guard's warning message (logged once per episode —
     /// first occurrence, then #19 backoff re-reports with the suppressed count). Hedged
     /// per #56's never-blame-definitively philosophy: "suspect zero-filled readings"
@@ -176,15 +234,15 @@ public sealed class SamplingWorker : BackgroundService
 
     /// <summary>
     /// DI constructor: the sampling period comes from <c>collector.interval_seconds</c>
-    /// (read once — no hot reload; a restart applies changes); the filter and estimation
-    /// configs from the same snapshot.
+    /// (read once — no hot reload; a restart applies changes); the filter, estimation
+    /// and alias configs from the same snapshot.
     /// </summary>
     public SamplingWorker(
         IEnumerable<ISensorCollector> collectors,
         IOptions<AppOptions> options,
         ILogger<SamplingWorker> logger,
         ISensorPublisher? publisher = null)
-        : this(collectors, GetSamplingPeriod(options), logger, publisher, options.Value.Collector, options.Value.Estimation)
+        : this(collectors, GetSamplingPeriod(options), logger, publisher, options.Value.Collector, options.Value.Estimation, options.Value.Aliases)
     {
     }
 
@@ -192,10 +250,12 @@ public sealed class SamplingWorker : BackgroundService
     /// Test seam: explicit sampling period instead of the configured one (tests run with
     /// sub-second periods; config validation keeps production intervals ≥ 1 s). The filter
     /// config defaults to the built-in defaults (pass-through) when not provided. The
-    /// ESTIMATION config defaults to DISABLED when not provided — the pre-ticket-#7 loop
-    /// behavior is what the existing wiring tests pin, and production always passes the
-    /// config section via the DI constructor (tests that exercise the estimation pass
-    /// <see cref="EstimationOptions"/> explicitly).
+    /// ESTIMATION config defaults to DISABLED when not provided — the formula engine
+    /// (ticket #87) then yields no overall and no part decisions, which is what the
+    /// existing wiring tests pin; production always passes the config section via the DI
+    /// constructor (tests that exercise the formula pass <see cref="EstimationOptions"/>
+    /// explicitly). The ALIAS map defaults to empty (every part unmapped) when not
+    /// provided.
     /// </summary>
     internal SamplingWorker(
         IEnumerable<ISensorCollector> collectors,
@@ -203,7 +263,8 @@ public sealed class SamplingWorker : BackgroundService
         ILogger<SamplingWorker> logger,
         ISensorPublisher? publisher = null,
         CollectorOptions? collectorOptions = null,
-        EstimationOptions? estimationOptions = null)
+        EstimationOptions? estimationOptions = null,
+        IReadOnlyDictionary<string, string>? aliases = null)
     {
         ArgumentNullException.ThrowIfNull(collectors);
         ArgumentNullException.ThrowIfNull(logger);
@@ -218,6 +279,7 @@ public sealed class SamplingWorker : BackgroundService
         _publisher = publisher;
         _collectorOptions = collectorOptions ?? new CollectorOptions();
         _estimationOptions = estimationOptions ?? new EstimationOptions { Enabled = false };
+        _aliases = aliases ?? new Dictionary<string, string>(StringComparer.Ordinal);
     }
 
     /// <inheritdoc />
@@ -275,10 +337,12 @@ public sealed class SamplingWorker : BackgroundService
     /// Runs one sampling cycle: read + merge (failures and duplicate keys warned, deduped
     /// and backed off per ticket #19), filter
     /// (ticket #6 — toggles/patterns/overrides/dedup, diagnostics logged once per run),
-    /// estimate (ticket #7 — the estimation sensor joins the cycle's set as a regular
-    /// sensor, diagnostics logged once per run), then log the cycle table at Information
+    /// formula engine (tickets #86/#87 — the cycle's publishable set feeds alias resolution
+    /// + the fixed formula; the overall joins the set as a regular sensor when every part
+    /// resolved, unresolved parts warn-once, the rest of the conditions follow their
+    /// established postures), then log the cycle table at Information
     /// and per-sensor detail at Debug. Everything downstream of the merge sees the
-    /// filtered + estimated set.
+    /// filtered + calculated set.
     /// </summary>
     private async Task RunCycleAsync(CancellationToken cancellationToken)
     {
@@ -353,10 +417,10 @@ public sealed class SamplingWorker : BackgroundService
         // (LHM zero-fills failed reads: absent PawnIO driver, or a device that denies the
         // non-elevated token) publishes fabricated 0.0 W that the Value API cannot
         // distinguish from a genuine zero. The guard watches the FILTERED set (the
-        // collector readings — the derived estimation sensor is not a reading and must
+        // collector readings — the derived overall sensor is not a reading and must
         // not mask a zero-filled motherboard group) per component group and releases one
         // warning per episode through the #19 gate. WARN-ONLY: the sensor set is never
-        // touched — the readings keep publishing (estimation keeps consuming them).
+        // touched — the readings keep publishing (the formula keeps consuming them).
         // Incomplete collections (#42: any collector failed) are transparent — no
         // evidence, no state change.
         foreach (var warning in _plausibilityGuard.Evaluate(filteredSensors, outcome.FailedCollectors.Count == 0))
@@ -383,29 +447,77 @@ public sealed class SamplingWorker : BackgroundService
             }
         }
 
-        // Ticket #7: the power estimation consumes the POST-FILTER set (the filter
-        // pipeline's dedup rules already removed the double-counted sensors — the
-        // ticket's "deduplicated sum"). The estimation INPUT is the PUBLISHABLE set:
-        // the filtered set minus the raw duplicate keys (two collectors claiming one
-        // key is a registration bug warned about above — the estimate must not
-        // double-count what the publisher drops). Pure call; the host owns the
-        // logging policy (below), the estimator is stateless.
-        var estimation = PowerEstimator.Estimate(
-            ForPublishing(filteredSensors, outcome.DuplicateKeys),
-            _estimationOptions);
-        LogEstimationDiagnostics(estimation.Diagnostics);
+        // Ticket #87: the formula engine wire-up. The engine consumes BOTH inputs from
+        // ONE cycle's set (its value-source contract): the resolver's published keys and
+        // the engine's value source are the SAME set — the PUBLISHABLE set (the filtered
+        // set minus the raw duplicate keys; two collectors claiming one key is a
+        // registration bug warned about above — the formula must not feed on what the
+        // publisher drops). Both calls are pure; this worker owns the logging policy
+        // (the gates + the once-per-run conditions below).
+        var publishableSensors = ForPublishing(filteredSensors, outcome.DuplicateKeys);
+        var resolutions = SensorAliasResolver.Resolve(
+            _aliases,
+            publishableSensors.Select(sensor => sensor.Key).ToList());
+        var formula = FormulaEngine.Evaluate(resolutions, publishableSensors, _estimationOptions);
 
-        // The estimation sensor joins the cycle's set as a REGULAR sensor — the table,
-        // the debug lines and the publisher hand-off below all see it like any other
-        // sensor (no further wiring: unit W / HA device class power / state class
-        // measurement derive from its Power type).
+        // Unresolved parts → the two advice variants through the #19 gate (warn-once per
+        // part condition, re-reported with the suppressed count after the backoff; a part
+        // that resolves stops being a condition and is forgotten — a later absence
+        // re-surfaces fresh). Disabled estimation yields EMPTY decisions — a decision,
+        // not a condition to warn about (#7's switch posture), so the gate sees nothing.
+        WarnUnresolvedParts(formula.Decisions);
+
+        // Invalid fixed-watt entries (the loader filters fixed watts by KEYS only — the
+        // VALUES pass through, so the condition is production-reachable): the engine
+        // contributes 0 W for them silently (no diagnostic channel — #86's output spec),
+        // so the WIRING surfaces them (obligation of the #86 review), mirroring the
+        // retired estimator's warning + 0 W posture. A static config condition → once
+        // per run, the same posture as the filter diagnostics.
+        WarnInvalidFixedWatts();
+
+        // The overall sensor joins the cycle's set as a REGULAR sensor when the formula
+        // produced a finite value — the table, the debug lines and the publisher hand-off
+        // below all see it like any other sensor (no further wiring: unit W / HA device
+        // class power / state class measurement derive from its Power type; the kind is
+        // Calculated — model-level until #88 exposes it).
+        //
+        // Failure posture (#53 discipline — no zero-fill, no fabrication):
+        //   • ANY part unresolved (OverallWatts null) → publish NOTHING (the warnings
+        //     above are the user-facing signal);
+        //   • non-finite result → suppress the sensor for this cycle + warn (the #19
+        //     gate; non-finite values must never reach the state payload — the serializer
+        //     rejects them; obligation of the #86 review: the engine can produce +∞ via a
+        //     non-finite input reading or an overflow, and the wiring cannot assume the
+        //     result is guarded);
+        //   • a sensor already carrying the overall key (reachable via a topic_key
+        //     override, or a collector bug) → the explicit user intent wins (the
+        //     established posture): warn once per run + skip the injection (no duplicate
+        //     topic/entity).
         IReadOnlyList<HardwareSensor> sensors;
-        if (estimation.Sensor is { } estimatedSensor)
+        if (formula.OverallWatts is double overallWatts)
         {
-            sensors = [.. filteredSensors, estimatedSensor];
+            if (!double.IsFinite(overallWatts))
+            {
+                WarnNonFiniteResult(overallWatts);
+                sensors = filteredSensors;
+            }
+            else if (publishableSensors.Any(sensor => string.Equals(sensor.Key, OverallSensorKey, StringComparison.Ordinal)))
+            {
+                LogEstimationConditionOnce(
+                    "estimation:topic-key-collision",
+                    $"A sensor already uses the overall key '{OverallSensorKey}' (e.g. via a sensor_filters " +
+                    "topic_key override) — the overall estimate is NOT injected (it would duplicate an MQTT " +
+                    "topic / Home Assistant entity); make the override's topic key unique to get the estimate back.");
+                sensors = filteredSensors;
+            }
+            else
+            {
+                sensors = [.. filteredSensors, BuildOverallSensor(overallWatts)];
+            }
         }
         else
         {
+            // Unresolved (decisions carry the per-part reasons) or disabled — publish nothing.
             sensors = filteredSensors;
         }
 
@@ -413,14 +525,15 @@ public sealed class SamplingWorker : BackgroundService
         // publisher buffers while the broker is unreachable). The duplicate-key guard applies
         // here too (carried over from the --list-sensors TODO): sensors whose key is claimed
         // by more than one collector are NOT published — the warning above is the
-        // user-facing signal. The estimation sensor's key is fixed and collision-checked
-        // by the estimator against its INPUT, so it normally survives this guard —
-        // pathological edge: TWO collectors claiming `motherboard-0.estimated_total_power`
-        // in the RAW set put the key into duplicateKeys, which blinds the estimator's
-        // collision check (the claimants are stripped from its input) and makes this guard
-        // drop the injected estimate too. The outcome stays safe (no duplicate topic; the
+        // user-facing signal. The overall sensor's key is fixed and collision-checked above
+        // against the PUBLISHABLE set, so it normally survives this guard — pathological
+        // edge: TWO sources claiming `calculated.system.overall` in the RAW set (e.g. two
+        // test feeds) put the key into duplicateKeys, which blinds the collision check (the
+        // claimants are stripped from the publishable input) and makes this guard drop the
+        // injected overall too. The outcome stays safe (no duplicate topic; the
         // duplicate-key warning above already fired; the stdout table still shows the
-        // estimate) — it needs a hardware label sanitizing to the exact slug, claimed twice.
+        // overall) — the calculated grammar is produced by CPT itself, so it needs a
+        // registration bug to reach this.
         // Skipped while shutting down: a cancelled cycle must not start new publish work.
         // Ticket #42: the hand-off is a SensorBatch carrying the collection-completeness
         // context — the names of the collectors that failed THIS cycle (the warnings above
@@ -453,10 +566,10 @@ public sealed class SamplingWorker : BackgroundService
             // from "the filter dropped everything" — a machine whose sensors are
             // ALL filtered out (e.g. an aggressive exclude glob, a disabled
             // component group) publishes nothing, and the log must explain why.
-            // The messages describe the FILTERED set; the estimation sensor
-            // (ticket #7) is appended regardless, so the cycle table below may
-            // still carry the estimate alone (the zero-power-sensors warning
-            // explains it).
+            // The messages describe the FILTERED set; the overall sensor (ticket
+            // #87) is appended only when every formula part resolved — which an
+            // EMPTY publishable set can never deliver — so an empty filtered set
+            // means no overall either (the unresolved-part warnings explain it).
             if (outcome.Sensors.Count > 0)
             {
                 _logger.LogInformation(
@@ -471,7 +584,7 @@ public sealed class SamplingWorker : BackgroundService
 
             if (sensors.Count == 0)
             {
-                return; // no estimation injected: the cycle's user-visible output ends here
+                return; // no overall injected: the cycle's user-visible output ends here
             }
         }
 
@@ -543,36 +656,150 @@ public sealed class SamplingWorker : BackgroundService
     }
 
     /// <summary>
-    /// Ticket #7 logging policy for the estimation's diagnostics: each distinct
-    /// <see cref="EstimationDiagnostic.ConditionKey"/> is logged at most ONCE PER RUN —
-    /// the same posture as the filter diagnostics (a machine without power sensors, or
-    /// an invalid config value, recurs every cycle but must not spam the log). Every
-    /// estimation diagnostic is Warning-severity (see <see cref="EstimationDiagnostic"/>'s
-    /// remarks); the estimator stays pure (it reports conditions as data), this is
-    /// where they reach the log.
+    /// Ticket #87: logs ONE estimation condition the first time its condition key is seen
+    /// this run (once-per-condition-key — the same posture as the filter diagnostics): the
+    /// conditions fed here are STATIC config conditions (an invalid fixed-watt entry, a
+    /// topic-key collision with the overall key), so each is either permanently present or
+    /// permanently absent for the run and warns exactly once. The recurring RUNTIME
+    /// conditions (unresolved parts, a non-finite result) go through the #19 gates instead
+    /// (re-visibility with the suppressed count).
     /// </summary>
-    private void LogEstimationDiagnostics(IReadOnlyList<EstimationDiagnostic> diagnostics)
+    private void LogEstimationConditionOnce(string conditionKey, string message)
     {
-        foreach (var diagnostic in diagnostics)
+        bool firstOfRun;
+        lock (_estimationDiagnosticGate)
         {
-            bool firstOfRun;
-            lock (_estimationDiagnosticGate)
-            {
-                firstOfRun = _loggedEstimationDiagnostics.Add(diagnostic.ConditionKey);
-            }
+            firstOfRun = _loggedEstimationDiagnostics.Add(conditionKey);
+        }
 
-            if (!firstOfRun)
-            {
-                continue;
-            }
+        if (!firstOfRun)
+        {
+            return;
+        }
 
-            // The message is a ready-to-log string built by the estimator (config values
-            // like fixed-watt components and efficiency numbers are echoed — they are
-            // not secrets); the single-placeholder template keeps any braces inside it
-            // from being reinterpreted (same posture as the filter diagnostics).
-            _logger.LogWarning("{Message}", diagnostic.Message);
+        // The message is a ready-to-log string built here (config values like fixed-watt
+        // components and sensor keys are echoed — they are not secrets); the
+        // single-placeholder template keeps any braces inside it from being reinterpreted
+        // (same posture as the filter diagnostics).
+        _logger.LogWarning("{Message}", message);
+    }
+
+    /// <summary>
+    /// Ticket #87: the unresolved-part warnings through the #19 gate — one condition per
+    /// unresolved part (part + state + the configured key), so a part that resolves stops
+    /// being a condition (forgotten — a later absence re-surfaces fresh) and the two advice
+    /// variants stay distinct: UNMAPPED → "no sensor mapped to part X (add an alias)";
+    /// MAPPED-ABSENT → "mapped key Y is absent on this machine (check hardware/config)"
+    /// (the ticket's non-negotiable #53 distinction — the engine's
+    /// <see cref="FormulaPartDecision"/> carries exactly it). First occurrence logs
+    /// immediately; identical repeats are suppressed and re-reported with the count after
+    /// the #19 backoff (the gate's established treatment of recurring runtime conditions).
+    /// </summary>
+    private void WarnUnresolvedParts(IReadOnlyList<FormulaPartDecision> decisions)
+    {
+        var conditions = decisions
+            .Where(decision => decision.State != SensorAliasPartState.MappedPresent)
+            .Select(decision => (decision.Part, decision.State, decision.MappedKey))
+            .ToList();
+
+        foreach (var due in _unresolvedPartWarnings.Process(conditions))
+        {
+            var (part, state, mappedKey) = due.Key;
+            var advice = state switch
+            {
+                SensorAliasPartState.Unmapped =>
+                    $"No sensor is mapped to formula part '{part}' (add an alias — config section 'aliases', " +
+                    $"e.g. '<sensor-key>: {part}'); until EVERY part resolves, the overall estimate " +
+                    $"({OverallSensorKey}) is NOT published.",
+                SensorAliasPartState.MappedAbsent =>
+                    $"Mapped sensor key '{mappedKey}' for formula part '{part}' is absent on this machine " +
+                    "(check the hardware — is the sensor expected? — or the config — is the alias key " +
+                    $"correct?); until EVERY part resolves, the overall estimate ({OverallSensorKey}) is NOT published.",
+                _ => state.ToString(),
+            };
+
+            var message = due.SuppressedRepeats == 0
+                ? advice
+                : advice + $" (repeated {due.SuppressedRepeats} times)";
+            _logger.LogWarning("{Message}", message);
         }
     }
+
+    /// <summary>
+    /// Ticket #87 (obligation of the #86 review): surfaces INVALID FIXED-WATT entries —
+    /// the loader filters the <c>estimation.fixed_watts</c> map by KEYS only (unknown
+    /// components are dropped with a warning), the VALUES pass through untouched, so an
+    /// invalid value is production-reachable. The engine contributes 0 W for them silently
+    /// (no diagnostic channel — #86's output spec is the value + the part decisions), so
+    /// the WIRING warns (mirroring the retired estimator's posture: warn + the component
+    /// contributes 0 W). The map is a construction-time snapshot — the condition is
+    /// checked every cycle but logged once per run (<see cref="LogEstimationConditionOnce"/>).
+    /// </summary>
+    private void WarnInvalidFixedWatts()
+    {
+        if (!_estimationOptions.Enabled || _estimationOptions.FixedWatts is null)
+        {
+            return; // disabled = a decision, not a condition (#7's switch posture)
+        }
+
+        foreach (var (component, watts) in _estimationOptions.FixedWatts)
+        {
+            if (!double.IsFinite(watts) || watts < 0)
+            {
+                LogEstimationConditionOnce(
+                    "estimation:invalid-fixed-watts:" + component,
+                    $"estimation.fixed_watts.{component} '{watts.ToString(CultureInfo.InvariantCulture)}' is " +
+                    "invalid (must be a finite number >= 0) — ignored; the component contributes 0 W to " +
+                    "the overall estimate.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Ticket #87 (obligation of the #86 review): the non-finite-result posture. The engine
+    /// returns <c>measuredWatts / efficiency + fixedWatts</c> with no result-finiteness
+    /// check — it CAN produce +∞ two ways (a non-finite sensor value passed through as
+    /// given; overflow — an absurd measured sum through a tiny efficiency), and the wiring
+    /// cannot assume the result is guarded. The retired estimator's posture applies: a
+    /// non-finite value must NEVER reach the state payload (the serializer rejects them),
+    /// so the sensor is suppressed for this cycle and the warning goes through the #19
+    /// gate (a recurring runtime condition — re-reported with the suppressed count after
+    /// the backoff while the anomaly persists).
+    /// </summary>
+    private void WarnNonFiniteResult(double overallWatts)
+    {
+        foreach (var due in _nonFiniteResultWarnings.Process(["estimation:non-finite-result"]))
+        {
+            var message =
+                $"The overall estimate is not finite ({overallWatts.ToString(CultureInfo.InvariantCulture)}) — " +
+                $"the overall sensor ({OverallSensorKey}) is NOT published this cycle (non-finite values must " +
+                "never reach the state payload). A non-finite sensor reading passed through the formula, or " +
+                "an overflow (an absurd measured sum through the VRM efficiency), is the likely cause.";
+            if (due.SuppressedRepeats > 0)
+            {
+                message += $" (repeated {due.SuppressedRepeats} times)";
+            }
+
+            _logger.LogWarning("{Message}", message);
+        }
+    }
+
+    /// <summary>
+    /// Ticket #87: builds the calculated overall sensor from the engine's result — the #84
+    /// calculated contract (key grammar, topics, discovery identity) with the established
+    /// fixture choices documented at <see cref="OverallSensorKey"/> /
+    /// <see cref="OverallSensorName"/>. The kind is <see cref="SensorKind.Calculated"/>
+    /// (the formula engine's output; model-level until #88 exposes the taxonomy).
+    /// </summary>
+    private static HardwareSensor BuildOverallSensor(double overallWatts) => new()
+    {
+        Key = OverallSensorKey,
+        Component = ComponentGroup.Motherboard, // see OverallSensorKey's remarks — the payload's component surface reshaping is #88 territory
+        Type = SensorType.Power,
+        Kind = SensorKind.Calculated,
+        Value = overallWatts,
+        Name = OverallSensorName,
+    };
 
     /// <summary>
     /// Ticket #4 duplicate-key guard for the publishing path: sensors whose key is claimed
@@ -581,9 +808,9 @@ public sealed class SamplingWorker : BackgroundService
     /// MQTT topics and Home Assistant entities). The cycle warning above stays the
     /// user-facing signal; publishing simply skips the ambiguous keys. Ticket #6: the guard
     /// runs on the FILTERED set (the duplicate keys are still computed from the raw set —
-    /// a registration bug is a registration bug, filters or not). Ticket #7: the guard
-    /// doubles as the estimation INPUT filter — the estimate must not count what the
-    /// publisher drops.
+    /// a registration bug is a registration bug, filters or not). Ticket #87: the guard
+    /// doubles as the formula INPUT filter — the engine must not feed on what the publisher
+    /// drops.
     /// </summary>
     private static IReadOnlyList<HardwareSensor> ForPublishing(
         IReadOnlyList<HardwareSensor> sensors,

@@ -24,8 +24,9 @@ public class SensorKindTests
     public void HardwareSensor_KindDefaultsToHardware()
     {
         // Collector-produced sensors are hardware by construction — the default must not
-        // require every construction site to say so (the pre-#84 producers keep compiling
-        // unchanged; PowerEstimator is deliberately untouched until #88).
+        // require every construction site to say so (the collector producers keep compiling
+        // unchanged; the formula engine's overall — live since #87 — sets the kind
+        // explicitly to Calculated).
         var sensor = new HardwareSensor
         {
             Key = SensorKeys.Build(ComponentGroup.Cpu, 0, "package_power0"),

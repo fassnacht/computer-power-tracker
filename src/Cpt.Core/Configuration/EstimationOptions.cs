@@ -3,8 +3,11 @@ using System.ComponentModel.DataAnnotations;
 namespace Cpt.Core.Configuration;
 
 /// <summary>
-/// Total power estimation settings (YAML section <c>estimation</c>).
-/// Estimated total power = deduplicated sum of measured sensors + loss model.
+/// Total power estimation settings (YAML section <c>estimation</c>). The overall is a
+/// FIXED formula in code (tickets #86/#87): the ONE sensor mapped to each formula part
+/// (<c>aliases</c> config) sums into the measured parts, divided by the VRM efficiency,
+/// plus the fixed watts — published as <c>calculated.system.overall</c> only when EVERY
+/// part resolves (an unresolved part publishes nothing + warns; #53 discipline).
 /// </summary>
 public sealed class EstimationOptions
 {

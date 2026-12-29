@@ -15,9 +15,10 @@ namespace Cpt.Tests.EndToEnd;
 
 /// <summary>
 /// The end-to-end pipeline suite (ticket #8): the WHOLE product pipeline — fake hardware
-/// collector → sampling loop → filter pipeline → power estimation → MQTT publishing →
-/// Home Assistant discovery — runs IN-PROCESS against MQTTnet's embedded broker (no
-/// docker, no network, no real hardware; deterministic on every platform and CI runner).
+/// collector → sampling loop → filter pipeline → formula engine (overall) → MQTT
+/// publishing → Home Assistant discovery — runs IN-PROCESS against MQTTnet's embedded
+/// broker (no docker, no network, no real hardware; deterministic on every platform and
+/// CI runner).
 /// <para>
 /// <b>Wiring:</b> the production DI extensions (<c>AddMqttPublishing</c>,
 /// <c>AddHomeAssistantDiscovery</c>, <c>AddHostedService&lt;SamplingWorker&gt;</c>) in the
@@ -37,8 +38,8 @@ namespace Cpt.Tests.EndToEnd;
 /// race): the first connect re-publishes ALL tracked configs (ticket #5), so the burst is
 /// the 5 fresh configs when the connect wins it, or 10 (every config twice) when cycle 1's
 /// TrackBatch wins — a count-sensitive settle signal must not assume either size, and the
-/// first estimate-config capture is NOT a full-burst signal (in the 10-config burst the
-/// estimate topic is captured twice — the first capture lands mid-burst). The
+/// first overall-config capture is NOT a full-burst signal (in the 10-config burst the
+/// overall topic is captured twice — the first capture lands mid-burst). The
 /// full-burst settle is the drain-empty state PLUS the broker-side total-count
 /// discriminator (5 or 10): the drain dequeues a config BEFORE awaiting its publish, so
 /// "pending count == 0" alone empties one publish-round-trip BEFORE the last capture and
@@ -52,21 +53,24 @@ namespace Cpt.Tests.EndToEnd;
 /// <b>Scenarios:</b>
 /// <list type="number">
 /// <item><description>The happy path: fake sensors (with the filter pipeline's exclude
-/// glob + name/multiplier overrides applied) and the estimation sensor reach the broker as
-/// state topics + retained discovery configs; the estimation formula is verified from the
-/// cycle's own published values; graceful shutdown announces <c>offline</c> cleanly.</description></item>
+/// glob + name/multiplier overrides applied) and the formula engine's calculated overall
+/// reach the broker as state topics + retained discovery configs; the formula (1:1 over
+/// the ALIASED parts) is verified from the cycle's own published values; graceful
+/// shutdown announces <c>offline</c> cleanly.</description></item>
 /// <item><description>Steady state: the loop keeps publishing (new cycle groups), the
-/// discovery configs do NOT flood (first-seen-keys-only), and the estimation recomputes
+/// discovery configs do NOT flood (first-seen-keys-only), and the overall recomputes
 /// from each cycle's live jittered values.</description></item>
 /// <item><description>Ticket #42 through the full loop: a failing collector freezes the
 /// discovery absence counting (NO entity removal during the outage — the pre-#42 behavior
 /// would have destroyed every entity of the failing collector), the loop survives and keeps
 /// warning (ticket #19: exactly one plain warning), and after recovery only the GENUINELY
-/// vanished sensor is removed (2-cycle grace) while the estimate follows it out of the sum.</description></item>
+/// vanished sensor is removed (2-cycle grace) — the overall is unaffected (the formula is
+/// 1:1 over the mapped parts; the vanished sensor was never part of it).</description></item>
 /// <item><description>Ticket #84's calculated test feed: a second source producing
 /// <c>calculated.system.overall</c> flows through the full publication path — state topics +
-/// HA discovery configs under the new key grammar (estimation disabled for the run; the
-/// formula/wire-up tickets #86/#87 own the live semantics).</description></item>
+/// HA discovery configs under the new key grammar (the engine is disabled for the run to
+/// isolate the feed's contract — the wire-up is LIVE since #87; the other scenarios and
+/// the worker wiring tests pin the engine's live semantics).</description></item>
 /// </list>
 /// </para>
 /// </summary>
@@ -80,13 +84,13 @@ public class EndToEndPipelineTests
     internal const string GpuKey = "gpu-0.core_power";
     internal const string NvmeKey = "storage-0.nvme0_power";
     internal const string SataKey = "storage-0.sata0_power"; // excluded — must NEVER be published
-    internal static readonly string EstimateKey = PowerEstimator.EstimatedTotalPowerKey; // motherboard-0.estimated_total_power
+    internal static readonly string OverallKey = SamplingWorker.OverallSensorKey; // calculated.system.overall — the #87 wiring's production constant
 
-    /// <summary>The keys every complete cycle publishes (4 measured + the estimate).</summary>
-    private static readonly string[] PublishedKeys = [CpuPackageKey, CpuCoreKey, GpuKey, NvmeKey, EstimateKey];
+    /// <summary>The keys every complete cycle publishes (4 measured + the calculated overall).</summary>
+    private static readonly string[] PublishedKeys = [CpuPackageKey, CpuCoreKey, GpuKey, NvmeKey, OverallKey];
 
     /// <summary>The keys every complete cycle publishes in the #84 calculated test-feed
-    /// scenario (4 measured + the feed; the estimate is disabled in that scenario — see
+    /// scenario (4 measured + the feed; the engine is disabled in that scenario — see
     /// <see cref="EndToEndPipeline.StartAsync"/>).</summary>
     private const int CalculatedCycleKeyCount = 5;
 
@@ -103,24 +107,24 @@ public class EndToEndPipelineTests
 
         // CYCLE ARITHMETIC: the worker's first cycle runs immediately at startup (the
         // PeriodicTimer fires its first tick right away); a complete cycle is a group of 5
-        // states sharing ONE timestamp (4 measured sensors + the estimation sensor).
+        // states sharing ONE timestamp (4 measured sensors + the calculated overall).
         //
-        // The discovery conjunct is the broker-side estimate-config capture: cycle 1's
+        // The discovery conjunct is the broker-side overall-config capture: cycle 1's
         // discovery configs have flowed. That is all THIS test needs — every discovery
         // assertion below is a per-topic contract check on `.First(...)` (count-
         // insensitive: a duplicated config is invisible to them), never a count
         // invariance. It is NOT a full-burst settle signal, though: the startup burst is
         // size-nondeterministic (the connect-vs-cycle-1 race — 5 configs, or 10 when the
-        // first connect re-queues all tracked configs; the estimate topic is then captured
+        // first connect re-queues all tracked configs; the overall topic is then captured
         // TWICE and its FIRST capture lands mid-burst). The outage test's per-topic
         // snapshot therefore settles on the drain-empty + total-discriminator condition
         // instead (phase A there). (The #42-style ">= 2 configs per topic" fix does NOT
         // transfer here either: the startup config count is nondeterministic — 5 vs 10.)
         await SamplingTestDoubles.WaitUntilAsync(
             () => GroupedCycles(broker).Any(group => group.Count == PublishedKeys.Length)
-                 && broker.CapturedDiscovery.Any(message => message.Topic == DiscoveryTopicOf(EstimateKey)),
+                 && broker.CapturedDiscovery.Any(message => message.Topic == DiscoveryTopicOf(OverallKey)),
             timeoutMilliseconds: 5000,
-            because: "cycle 1 (4 measured sensors + the estimate) should reach the broker, and cycle 1's discovery configs should be flowing broker-side");
+            because: "cycle 1 (4 measured sensors + the calculated overall) should reach the broker, and cycle 1's discovery configs should be flowing broker-side");
 
         // --- Cycle 1's state payloads: the full contract per sensor. ---
         var cycle1 = GroupedCycles(broker).First(group => group.Count == PublishedKeys.Length);
@@ -137,19 +141,21 @@ public class EndToEndPipelineTests
         }
 
         // Names: the override folded into the cpu package sensor (stage 3), the rest carry
-        // the collector's names, the estimate the fixed one.
+        // the collector's names, the overall the fixed one.
         Assert.Equal("CPU Package (E2E)", samples[CpuPackageKey].Name);
         Assert.Equal("CPU Core Power", samples[CpuCoreKey].Name);
         Assert.Equal("GPU Core Power", samples[GpuKey].Name);
         Assert.Equal("NVMe 0 Power", samples[NvmeKey].Name);
-        Assert.Equal("Estimated Total Power", samples[EstimateKey].Name);
+        Assert.Equal("System Overall Power", samples[OverallKey].Name);
 
-        // Components (the payload's group keys).
+        // Components (the payload's group keys — the overall's component surface is
+        // Motherboard, the established home of system-wide derived readings; the
+        // payload's component reshaping is #88 territory).
         Assert.Equal("cpu", samples[CpuPackageKey].Component);
         Assert.Equal("cpu", samples[CpuCoreKey].Component);
         Assert.Equal("gpu", samples[GpuKey].Component);
         Assert.Equal("storage", samples[NvmeKey].Component);
-        Assert.Equal("motherboard", samples[EstimateKey].Component);
+        Assert.Equal("motherboard", samples[OverallKey].Component);
 
         // Broker-side message flags: mqtt.retain defaults to true, mqtt.qos defaults to 1,
         // everything published by the pinned client.
@@ -169,11 +175,14 @@ public class EndToEndPipelineTests
         Assert.InRange(samples[GpuKey].Value, 270.0, 300.0); // 285 ± 15
         Assert.InRange(samples[NvmeKey].Value, 3.2, 5.2); // 4.2 ± 1
 
-        // The estimation formula — verified against the SAME cycle's published values (the
-        // estimation input is the publishable set): (Σ measured / efficiency) + fixed watts.
-        // This pins the whole estimation path broker-side: filter → estimate → inject → publish.
-        var measured = samples[CpuPackageKey].Value + samples[CpuCoreKey].Value + samples[GpuKey].Value + samples[NvmeKey].Value;
-        Assert.Equal(measured / Efficiency + FixedWatts, samples[EstimateKey].Value, precision: 6);
+        // The formula — verified against the SAME cycle's published values (the engine's
+        // input is the publishable set): the parts are the ALIASED sensors, 1:1 — the cpu
+        // package + the gpu core (the cpu core and the nvme sensor are published but NOT
+        // mapped, so they do NOT contribute): (cpu + gpu) / efficiency + fixed watts.
+        // This pins the whole formula path broker-side: filter → resolve → evaluate →
+        // inject → publish.
+        var measured = samples[CpuPackageKey].Value + samples[GpuKey].Value;
+        Assert.Equal(measured / Efficiency + FixedWatts, samples[OverallKey].Value, precision: 6);
 
         // --- Discovery configs (the HA contract, broker-side): one per published sensor. ---
         var gpuRaw = broker.CapturedDiscovery.First(message => message.Topic == DiscoveryTopicOf(GpuKey));
@@ -196,13 +205,14 @@ public class EndToEndPipelineTests
         Assert.False(string.IsNullOrWhiteSpace(gpuConfig.Device.Model), "the model carries the platform family + architecture");
         Assert.StartsWith("0.4.0", gpuConfig.Device.SwVersion, StringComparison.Ordinal); // the assembly version
 
-        // The estimation sensor reaches discovery like ANY other sensor (ticket #7's
-        // "no further wiring" contract) — and the override's resolved name/topic show up.
-        var estimateConfig = DiscoveryConfigPayload.FromCaptured(
-            broker.CapturedDiscovery.First(message => message.Topic == DiscoveryTopicOf(EstimateKey)));
-        Assert.Equal("Estimated Total Power", estimateConfig.Name);
-        Assert.Equal($"cpt_{EndToEndPipeline.HostSegment}_{EstimateKey}", estimateConfig.UniqueId);
-        Assert.Equal("power", estimateConfig.DeviceClass);
+        // The calculated overall reaches discovery like ANY other sensor (ticket #87's
+        // "no further wiring" contract — the #84 calculated identity: the RAW key in the
+        // unique id, dots kept) — and the override's resolved name/topic shows up.
+        var overallConfig = DiscoveryConfigPayload.FromCaptured(
+            broker.CapturedDiscovery.First(message => message.Topic == DiscoveryTopicOf(OverallKey)));
+        Assert.Equal("System Overall Power", overallConfig.Name);
+        Assert.Equal($"cpt_{EndToEndPipeline.HostSegment}_{OverallKey}", overallConfig.UniqueId);
+        Assert.Equal("power", overallConfig.DeviceClass);
         var cpuConfig = DiscoveryConfigPayload.FromCaptured(
             broker.CapturedDiscovery.First(message => message.Topic == DiscoveryTopicOf(CpuPackageKey)));
         Assert.Equal("CPU Package (E2E)", cpuConfig.Name); // the override folded into the config too
@@ -233,7 +243,7 @@ public class EndToEndPipelineTests
         var broker = pipeline.Broker;
 
         // Two COMPLETE cycles (groups of 5 states — one shared timestamp per cycle): the
-        // loop keeps publishing, and the estimation recomputes from each cycle's LIVE
+        // loop keeps publishing, and the overall recomputes from each cycle's LIVE
         // (jittered) values — the formula holds for every complete cycle group observed.
         await SamplingTestDoubles.WaitUntilAsync(
             () => GroupedCycles(broker).Count(group => group.Count == PublishedKeys.Length) >= 2,
@@ -243,8 +253,8 @@ public class EndToEndPipelineTests
         foreach (var cycle in GroupedCycles(broker).Where(group => group.Count == PublishedKeys.Length))
         {
             var samples = cycle.ToDictionary(sample => SensorKeyOf(sample.Topic), sample => sample);
-            var measured = samples[CpuPackageKey].Value + samples[CpuCoreKey].Value + samples[GpuKey].Value + samples[NvmeKey].Value;
-            Assert.Equal(measured / Efficiency + FixedWatts, samples[EstimateKey].Value, precision: 6);
+            var measured = samples[CpuPackageKey].Value + samples[GpuKey].Value; // the ALIASED parts, 1:1
+            Assert.Equal(measured / Efficiency + FixedWatts, samples[OverallKey].Value, precision: 6);
         }
 
         // No config flood: discovery configs are queued for FIRST-SEEN keys only — after
@@ -277,15 +287,16 @@ public class EndToEndPipelineTests
         // Ticket #84's contract proof: the calculated test feed (a second source producing
         // calculated.system.overall every cycle) flows through the FULL publication path —
         // sampler → filter → MQTT publisher → broker state topics + HA discovery configs —
-        // exactly like a hardware sensor, with the estimation disabled for the run (see
-        // EndToEndPipeline.StartAsync: an enabled estimator would sum the feed's value into
-        // the estimate; the formula/wire-up decisions are #86/#87 territory).
+        // exactly like a hardware sensor, with the engine disabled for the run (see
+        // EndToEndPipeline.StartAsync: the wire-up is LIVE since #87 — with the suite's
+        // aliases configured an enabled engine would collide with the feed's key and be
+        // skipped; the scenario keeps the engine OFF to isolate the feed's contract proof).
         await using var pipeline = await EndToEndPipeline.StartAsync("cpt-e2e-calc-feed", withCalculatedTestFeed: true);
         var broker = pipeline.Broker;
 
         // CYCLE ARITHMETIC: the first cycle runs immediately at startup; a complete cycle is
         // a group of 5 states sharing ONE timestamp (4 measured sensors — sata excluded by
-        // the glob — + the calculated feed; no estimate, estimation disabled).
+        // the glob — + the calculated feed; no engine overall — it is disabled).
         // The settle conjunct differs from the other scenarios': the calculated key sorts
         // FIRST ordinally (the sampler's stable key sort), so its discovery config is the
         // FIRST message of the startup burst — its capture says nothing about the others.
@@ -343,9 +354,13 @@ public class EndToEndPipelineTests
         // hardware discovery level (the disjointness is pinned at the builder level too).
         Assert.Equal($"homeassistant/sensor/{EndToEndPipeline.HostSegment}/calculated_system_overall/config", calculatedRaw.Topic);
 
-        // Negative pins: the estimation is disabled in this scenario — no estimated_total_power
-        // config ever reaches the broker (the feed proves the calculated contract alone).
-        Assert.DoesNotContain(broker.CapturedDiscovery, message => message.Topic.Contains("estimated_total_power", StringComparison.Ordinal));
+        // Negative pins: the engine is disabled in this scenario — it contributes nothing
+        // (the feed's 42.0, asserted verbatim above, is the cycle's ONLY overall value),
+        // and a disabled engine is silent: no unresolved-part warnings (a decision, not a
+        // condition) — the scenario's log carries no warnings at all. (The retired sum-all
+        // key has no producer anywhere in the product since #87 — the calculated grammar
+        // is produced by the feed alone here.)
+        Assert.DoesNotContain(pipeline.LoggerProvider.Entries, entry => entry.Level == LogLevel.Warning);
     }
 
     [Fact]
@@ -360,11 +375,12 @@ public class EndToEndPipelineTests
         // invariance check, so the settle signal must guarantee that EVERY burst config
         // reached the broker. The burst SIZE is nondeterministic (the connect-vs-cycle-1
         // race): the first connect wins → its re-publish-on-connect re-queue sees an
-        // empty tracked set → the burst is the 5 fresh configs (estimate last); cycle 1's
-        // TrackBatch wins → the connect re-queues all 5 tracked configs → the burst is 10
-        // (every config twice — the same double-publish the #42 integration test pins as
-        // its deterministic baseline). The estimate-capture signal is NOT a full-burst
-        // settle for the 10-config burst: the estimate topic is captured TWICE and its
+        // empty tracked set → the burst is the 5 fresh configs (overall last — the
+        // injected sensor is appended after the sorted set); cycle 1's TrackBatch wins →
+        // the connect re-queues all 5 tracked configs → the burst is 10 (every config
+        // twice — the same double-publish the #42 integration test pins as its
+        // deterministic baseline). The overall-capture signal is NOT a full-burst
+        // settle for the 10-config burst: the overall topic is captured TWICE and its
         // FIRST capture (burst position 5) lands while the re-queue tail is still in
         // flight — a mid-burst snapshot undercounts, and the quiet-window invariance
         // check then fails on the tail landing (the captured #61 flake: Expected 1,
@@ -375,7 +391,7 @@ public class EndToEndPipelineTests
         // client's publish-await resumption (PUBACK) — so "PendingConfigCount == 0"
         // leaves at most the LAST config in flight (everything before it captured). The
         // total-count discriminator closes that one-round-trip gap: a drain-empty
-        // mid-burst snapshot reads total 4 (5-config case: the estimate in flight) or 9
+        // mid-burst snapshot reads total 4 (5-config case: the overall in flight) or 9
         // (10-config case: the last re-queue in flight) — neither 5 nor 10 — while
         // total == 5 or == 10 with the drain empty means the WHOLE burst is captured.
         // Accepted residual (review N1 — strictly narrower than the flake this
@@ -413,9 +429,10 @@ public class EndToEndPipelineTests
         // The flag is set right after phase A (< 1 s in), so at worst cycle 2 slipped in
         // before it: reads 3-5 fail → cycles 3 AND 4 completed with failed batches — ≥ 2
         // incomplete cycles enqueued, past the 2-cycle removal grace window. A pre-#42 loop
-        // would have removed every tracked entity by now. (The failed cycles' batches are
-        // not EMPTY: the estimator's zero-power posture keeps the fixed-watts-only estimate
-        // in the cycle — it does not affect the removal freeze asserted below.)
+        // would have removed every tracked entity by now. (The failed cycles' batches ARE
+        // empty: with no sensor readings no formula part resolves and no overall is
+        // injected — the empty, incomplete batch still carries the failed-collector
+        // provenance, so the removal freeze asserted below is unaffected.)
         collector.FailReads(fail: true);
         await SamplingTestDoubles.WaitUntilAsync(
             () => collector.ReadCount >= 5,
@@ -478,19 +495,20 @@ public class EndToEndPipelineTests
             message => message.Payload.Length == 0 && message.Topic != DiscoveryTopicOf(NvmeKey));
 
         // The pipeline resumed: the recovery cycles publish the REMAINING sensors + the
-        // recomputed estimate. Cycle groups are unambiguous by size (5 before the outage,
-        // 4 after — nvme is gone from the published set). The estimate follows the vanished
-        // sensor out of the sum.
+        // recomputed overall. Cycle groups are unambiguous by size (5 before the outage,
+        // 4 after — nvme is gone from the published set). The overall is UNAFFECTED by
+        // the vanished sensor: the formula is 1:1 over the ALIASED parts (cpu + gpu) —
+        // the nvme sensor was never part of it.
         await SamplingTestDoubles.WaitUntilAsync(
             () => GroupedCycles(broker).Any(group => group.Count == PublishedKeys.Length - 1),
             timeoutMilliseconds: 8000,
-            because: "a complete recovery cycle (3 measured sensors + the estimate) should reach the broker");
+            because: "a complete recovery cycle (3 measured sensors + the overall) should reach the broker");
 
         var recoveryCycle = GroupedCycles(broker).First(group => group.Count == PublishedKeys.Length - 1);
         var recoverySamples = recoveryCycle.ToDictionary(sample => SensorKeyOf(sample.Topic), sample => sample);
         Assert.DoesNotContain(NvmeKey, recoverySamples.Keys);
-        var measured = recoverySamples[CpuPackageKey].Value + recoverySamples[CpuCoreKey].Value + recoverySamples[GpuKey].Value;
-        Assert.Equal(measured / Efficiency + FixedWatts, recoverySamples[EstimateKey].Value, precision: 6);
+        var measured = recoverySamples[CpuPackageKey].Value + recoverySamples[GpuKey].Value;
+        Assert.Equal(measured / Efficiency + FixedWatts, recoverySamples[OverallKey].Value, precision: 6);
     }
 
     /// <summary>The captured states grouped into sampling cycles (one shared timestamp per cycle).</summary>
@@ -516,12 +534,13 @@ public class EndToEndPipelineTests
 
 /// <summary>
 /// The end-to-end harness (ticket #8): one embedded broker + one fully wired production
-/// host (fake-hardware collector → sampling loop → filter → estimation → MQTT publisher →
-/// HA discovery) per test. The registration order mirrors <c>Program.cs</c> (publishing →
-/// discovery → sampling; the generic host constructs ALL hosted services before starting
-/// any — the discovery subscriptions are in place before the first connect — and stops in
-/// reverse order, so sampling stops enqueuing before the publisher winds down). The
-/// collector is the fault-injecting fake registered as the single <see cref="ISensorCollector"/>.
+/// host (fake-hardware collector → sampling loop → filter → formula engine → MQTT
+/// publisher → HA discovery) per test. The registration order mirrors <c>Program.cs</c>
+/// (publishing → discovery → sampling; the generic host constructs ALL hosted services
+/// before starting any — the discovery subscriptions are in place before the first
+/// connect — and stops in reverse order, so sampling stops enqueuing before the publisher
+/// winds down). The collector is the fault-injecting fake registered as the single
+/// <see cref="ISensorCollector"/>.
 /// </summary>
 internal sealed class EndToEndPipeline : IAsyncDisposable
 {
@@ -587,12 +606,13 @@ internal sealed class EndToEndPipeline : IAsyncDisposable
     /// <paramref name="withCalculatedTestFeed"/> (ticket #84) registers the
     /// <see cref="CalculatedTestFeedCollector"/> as a SECOND source next to the fake
     /// hardware and DISABLES the estimation for the run: the feed proves the calculated
-    /// key's publication contract (topics + discovery) through the real pipeline, while
-    /// the disabled estimation keeps the cycle's published set unambiguous — an enabled
-    /// estimator would sum the feed's value into <c>motherboard-0.estimated_total_power</c>
-    /// (it sums every power sensor; the formula-engine/wire-up decisions are #86/#87
-    /// territory, and pinning the transitional double-count here would bake in semantics
-    /// those tickets must change).
+    /// key's publication contract (topics + discovery) through the real pipeline, and
+    /// the disabled engine keeps the cycle's published set unambiguous. (The wire-up is
+    /// LIVE since #87: with the suite's aliases configured, an enabled engine would
+    /// produce the overall too — colliding with the feed's key, the feed winning and the
+    /// injection skipped with a warning. The scenario pins the feed's contract in
+    /// isolation; the engine's live semantics are pinned by the other scenarios and the
+    /// worker wiring tests.)
     /// </para>
     /// </summary>
     public static async Task<EndToEndPipeline> StartAsync(string clientId, bool withCalculatedTestFeed = false)
@@ -661,6 +681,10 @@ internal sealed class EndToEndPipeline : IAsyncDisposable
     /// <item><description>the filter pipeline exercised end to end: the exclude glob drops
     /// the fake's zero-value SATA edge case, the override folds a name + a 2× multiplier
     /// into the cpu package sensor (the published value is the calibrated one).</description></item>
+    /// <item><description>the formula inputs (ticket #87): the aliases map both fixed parts
+    /// 1:1 — cpu_power ← the cpu package sensor (the CALIBRATED value the formula
+    /// consumes), gpu_power ← the gpu sensor; the cpu core + nvme sensors stay published
+    /// but unmapped (they never contribute).</description></item>
     /// <item><description>the estimation: enabled (the defaults) EXCEPT in the calculated
     /// test-feed scenario, where it is disabled — see <see cref="StartAsync"/>.</description></item>
     /// </list>
@@ -697,5 +721,11 @@ internal sealed class EndToEndPipeline : IAsyncDisposable
         Estimation = withCalculatedTestFeed
             ? new EstimationOptions { Enabled = false } // the #84 feed scenario — see StartAsync
             : new EstimationOptions(), // defaults: enabled, efficiency 0.9, fixed watts 5+3+4+2 = 14
+        Aliases = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            // The suite's 1:1 mapping (the part names are the fixed KnownParts).
+            [EndToEndPipelineTests.CpuPackageKey] = "cpu_power",
+            [EndToEndPipelineTests.GpuKey] = "gpu_power",
+        },
     };
 }

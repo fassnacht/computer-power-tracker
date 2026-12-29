@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Cpt.Collectors;
 using Cpt.Core.Sensors;
+using Cpt.Host;
 using Cpt.Tests.Mqtt;
 using Microsoft.Extensions.Logging;
 
@@ -86,25 +87,26 @@ internal sealed class OutageInjectingFakeCollector : ISensorCollector
 /// The calculated test feed of the end-to-end suite (ticket #84): a fake/test source that
 /// produces ONE calculated sensor — <c>calculated.system.overall</c> — every cycle, so the
 /// calculated key contract (state topics + HA discovery, the new key grammar) can be proven
-/// through the FULL publication path without the formula engine (#86) and without the live
-/// wire-up (#87). This is the ticket's "test feed": the sensor flows through the real
-/// pipeline (sampler → filter → publisher → discovery) exactly like a hardware sensor; its
-/// VALUE is a fixed constant (no jitter — the contract proof needs determinism, not
-/// telemetry realism) and its <see cref="SensorKind"/> is <see cref="SensorKind.Calculated"/>
-/// (model-level until #88 exposes the kind across logs/payload/HA).
+/// through the FULL publication path independently of the formula engine's live values.
+/// This is the ticket's "test feed": the sensor flows through the real pipeline (sampler →
+/// filter → publisher → discovery) exactly like a hardware sensor; its VALUE is a fixed
+/// constant (no jitter — the contract proof needs determinism, not telemetry realism) and
+/// its <see cref="SensorKind"/> is <see cref="SensorKind.Calculated"/> (model-level until
+/// #88 exposes the kind across logs/payload/HA). The engine is LIVE since #87 but DISABLED
+/// in the feed scenario — see <see cref="EndToEndPipeline.StartAsync"/>.
 /// <para>
 /// <b>Fixture-level choices (test code, not product contract):</b>
 /// <list type="bullet">
 /// <item><description><see cref="ComponentGroup.Motherboard"/> — the sensor model requires a
 /// component group and the payload/table consumers require a real one; Motherboard is the
-/// established home of system-wide DERIVED readings (the estimation sensor's documented
-/// choice — <c>PowerEstimator</c> class remarks). The KEY stays the calculated grammar
+/// established home of system-wide DERIVED readings (the same choice the live engine's
+/// overall documents — <see cref="SamplingWorker"/>). The KEY stays the calculated grammar
 /// (<c>calculated.system.overall</c> — no component in it); the reshaping of the payload's
 /// component surface is #88 territory.</description></item>
 /// <item><description>The display name carries NO dedup D1 marker ("cpu"/"core"/"package") —
 /// a Motherboard-group sensor with such a name would be suppressed by rule D1 when a CPU
-/// power source is present (pinned by FilterServiceTests). Future calculated sensors (#86)
-/// must weigh the same when naming.</description></item>
+/// power source is present (pinned by FilterServiceTests). The live calculated sensor
+/// (#87's overall) weighs the same when naming.</description></item>
 /// </list>
 /// </summary>
 internal sealed class CalculatedTestFeedCollector : ISensorCollector
@@ -121,8 +123,8 @@ internal sealed class CalculatedTestFeedCollector : ISensorCollector
 
     /// <summary>
     /// The sensor's key — <c>calculated.system.overall</c>, built through the production
-    /// grammar (<see cref="SensorKeys.BuildCalculated"/>, the same call #86/#87's producers
-    /// will use), never a hand-typed literal.
+    /// grammar (<see cref="SensorKeys.BuildCalculated"/>, the same call the live engine's
+    /// wiring uses — <see cref="SamplingWorker"/>), never a hand-typed literal.
     /// </summary>
     public static readonly string OverallKey = SensorKeys.BuildCalculated("system", "overall");
 
