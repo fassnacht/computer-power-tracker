@@ -190,7 +190,7 @@ Every second the log shows one cycle: the fake sensors (`cpu-0.package_power0`, 
 | Option | Purpose |
 |---|---|
 | `--config <path>` | Load the configuration from `<path>` instead of the default location (precedence: `--config` > `CPT_CONFIG_PATH` > default). |
-| `--list-sensors` | Print all currently discovered sensors as a table (key, component group, type, value, unit, name) and exit. Works with `collector.fake_hardware`; a failing collector is warned about and skipped, duplicate keys across collectors are flagged. It bypasses the sampling loop — and with it filtering and estimation — so it is the quickest "is my hardware visible at all?" check. |
+| `--list-sensors` | Print all currently discovered sensors as a table (key, component group, type, value, unit, name) and exit. Works with `collector.fake_hardware`; a failing collector is warned about and skipped, duplicate keys across collectors are flagged. It bypasses the sampling loop — and with it filtering and estimation — so it is the quickest "is my hardware visible at all?" check. Below the table, the alias-resolution section (see `aliases:` in `config.example.yaml`) shows which sensor feeds which formula part, which mapped keys are absent on this machine and which sensors exist but are not mapped — display only, no warnings. |
 | `--diagnose` | One-shot power-source capability report — see [Diagnose](#diagnose-what-can-this-machine-monitor) above. |
 | `-h`, `--help` | Show usage and exit. |
 

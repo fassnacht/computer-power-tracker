@@ -102,6 +102,41 @@ public class SensorAliasConfigTests : IDisposable
         Assert.Contains("unknown part", exception.Message);
     }
 
+    [Fact]
+    public void NullPartValue_Fails_NamingTheMissingValue_NotAnEmptyPart()
+    {
+        // Ticket #85 (carry-over from the #83 review): a YAML key with no value binds
+        // to a null part. The error must name the actual defect ("maps to no part
+        // value"), never the cryptic "unknown part ''" — the reviewer ruled against
+        // pinning the imprecise message, so fix + pin land together.
+        var exception = Assert.Throws<ConfigFileException>(
+            () => Load("""
+                aliases:
+                  cpu-0.package_power0:
+                """));
+
+        Assert.Equal(ConfigErrorKind.ValidationFailed, exception.Kind);
+        Assert.Contains("cpu-0.package_power0", exception.Message);
+        Assert.Contains("maps to no part value", exception.Message);
+        Assert.Contains("cpu_power, gpu_power", exception.Message); // the expected parts are named
+        Assert.DoesNotContain("unknown part ''", exception.Message);
+
+        // Two value-less keys aggregate as two "no part value" errors — the 1:1 part
+        // grouping must NOT add a cryptic "part ''" duplicate error: a missing value
+        // is no part value, not a part two sensors claim.
+        var doubleException = Assert.Throws<ConfigFileException>(
+            () => Load("""
+                aliases:
+                  cpu-0.package_power0:
+                  gpu-0.core_power:
+                """));
+
+        Assert.Equal(ConfigErrorKind.ValidationFailed, doubleException.Kind);
+        Assert.Contains("maps to no part value", doubleException.Message);
+        Assert.DoesNotContain("more than one sensor key", doubleException.Message);
+        Assert.DoesNotContain("unknown part ''", doubleException.Message);
+    }
+
     [Theory]
     [InlineData("aliases: {}\n")]             // explicit empty map
     [InlineData("aliases:\n")]                // explicit empty (null) section
