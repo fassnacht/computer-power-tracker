@@ -114,7 +114,7 @@ collector:
     # Default dedup (avoid double counting): when a CPU power sensor is present
     # (e.g. RAPL "cpu-0.package_power0"), motherboard power channels that measure
     # CPU power (display name containing "cpu", "core" or "package") are
-    # suppressed — the published set is the deduped set (Phase 5's estimation
+    # suppressed — the published set is the deduped set (the formula engine
     # consumes it). An `enabled: true` override re-adds such a sensor when it is
     # a genuinely separate rail. Note: a `name` override does NOT re-admit a
     # suppressed sensor (rule D1 keys off the raw collector name) — use
@@ -130,31 +130,43 @@ collector:
     #     multiplier: 1.0             # calibration factor
 
 estimation:
-  # Estimated total power — published as a regular power sensor (key
-  # motherboard-0.estimated_total_power, device_class power, unit W):
+  # Overall power estimate — a FIXED formula in code (tickets #86/#87), published as
+  # a regular calculated power sensor (key calculated.system.overall — the calculated
+  # key grammar: `calculated.<subsystem>.<name>`, lowercase alphanumerics per segment
+  # (no `_`, no `-`), DISJOINT from the hardware scheme `<component>-<index>.<role>`
+  # — see the README's MQTT topic layout; calculated sensors are injected post-filter,
+  # so they are never `sensor_filters` override targets), device_class power, unit W:
   #
-  #   estimate = (sum of the measured power sensors / vrm_efficiency) + sum(fixed_watts)
+  #   overall = (cpu_power + gpu_power) / vrm_efficiency + sum(fixed_watts)
   #
-  # The measured sum is the DEDUPLICATED, post-filter power set (the
-  # collector.sensor_filters pipeline output — only power-type sensors enter the
-  # sum). Division by the efficiency: the sensors measure the power the
-  # components receive AFTER the voltage-regulator losses, so the wall draw is
-  # the measured sum DIVIDED by the efficiency (0.9 ≈ 11% VRM loss → the
-  # estimate grows). The fixed watts estimate unmeasured component draws and
-  # are added afterwards, UNADJUSTED (the knob is specifically the VRM's
-  # efficiency).
+  # The two measured parts are fed 1:1 by the sensors mapped in the `aliases` section
+  # below — no summing anywhere: each part takes exactly the ONE sensor you mapped.
+  # Division by the efficiency: the sensors measure the power the components receive
+  # AFTER the voltage-regulator losses, so the wall draw is the measured draw DIVIDED
+  # by the efficiency (0.9 ≈ 11% VRM loss → the estimate grows). The fixed watts
+  # estimate unmeasured component draws and are added afterwards, UNADJUSTED (the
+  # knob is specifically the VRM's efficiency).
   #
-  # No power sensors available (e.g. no RAPL) → the estimate is the fixed
-  # watts only, with a warning log (once per run).
-  # Master switch: false publishes no estimate at all (silently).
+  # The formula's input is the PUBLISHABLE set (the collector.sensor_filters pipeline
+  # output minus duplicate-key sensors — the formula must not feed on what the
+  # publisher drops). ALL-OR-NOTHING: until EVERY part resolves (a mapping exists AND
+  # its key is present among the machine's sensors), NO overall is published — never
+  # zero-filled, never fabricated. Each unresolved part warns (recurring conditions
+  # back off; the advice differs per variant: unmapped → add an alias;
+  # mapped-but-absent → check hardware/config). A non-finite result is suppressed +
+  # warned (non-finite values never reach the state payload).
+  # Master switch: false publishes no overall at all (silently — a disabled engine
+  # is a decision, not a warning condition).
   enabled: true
   # VRM efficiency: must be > 0 and <= 1 (0 would divide by zero; > 1 is not
   # a loss). Invalid values are rejected at startup; a runtime guard (direct
-  # construction) skips the loss adjustment (efficiency 1.0) with a warning.
+  # construction) fails fast — the formula never runs on a non-loss-model
+  # efficiency.
   vrm_efficiency: 0.9
   # Fixed watt estimates for components without sensors — summed as configured
   # (missing components fall back to the defaults below; 0 disables a
-  # component; negative/invalid values are ignored with a warning).
+  # component; negative/invalid values are ignored with a warning — they
+  # contribute 0 W).
   fixed_watts:
     ram: 5
     storage: 3

@@ -21,10 +21,12 @@ public static class DiagnoseFormatter
         Directly measured: every sensor key above is backed by a hardware sensor or counter
         on this machine (RAPL power is derived from energy-counter deltas over the sampling
         interval, not a direct watt reading).
-        Not measured: the overall power draw combines the measured sum with a loss model
-        (VRM efficiency + fixed watts for components without sensors — RAM, storage,
-        fans, USB); that estimation shipped in v0.4.0 (#7) — no estimated
-        values are part of this report.
+        Not measured: the overall power draw is a fixed formula — the ONE sensor mapped to
+        each formula part (the aliases config) divided by the VRM efficiency, plus fixed
+        watts for components without sensors (RAM, storage, fans, USB) — published as
+        calculated.system.overall only when every part resolves (#87). This diagnosis is
+        config-free by design (#46): no alias resolution is shown here, and no estimated
+        values are part of this report — --list-sensors shows the full alias view.
         Note: this diagnosis verifies readability only; it reports no sample values.
         The dry-run keys assume the default collector.components toggles — non-default
         toggles can suppress individual keys.

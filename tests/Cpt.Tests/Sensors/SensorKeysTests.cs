@@ -225,7 +225,7 @@ public class SensorKeysTests
             SensorKeys.Build(ComponentGroup.Gpu, 1, "core_power"),
             SensorKeys.Build(ComponentGroup.Motherboard, 0, "power1"),
             SensorKeys.Build(ComponentGroup.Storage, 2, "sata0_power"),
-            "motherboard-0.estimated_total_power", // the estimation sensor's key shape
+            "motherboard-0.estimated_total_power", // a hardware-key-shape sample (the retired estimation sensor's key — still valid grammar)
         };
 
         foreach (var hardwareKey in hardwareKeys)

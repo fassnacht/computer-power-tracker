@@ -159,10 +159,12 @@ public class DiagnoseFormatterTests
         Assert.Contains("Coverage", text);
         Assert.Contains("hardware sensor or counter", text); // N3: keys are backed by sensors/counters ...
         Assert.Contains("energy-counter deltas", text);      // ... RAPL power being a counter delta, not a direct watt reading
-        Assert.Contains("shipped in v0.4.0 (#7)", text); // the estimation is referenced as shipped (#7) — not as roadmap
-        Assert.DoesNotContain("roadmap", text);            // the stale "planned / roadmap Phase 5" framing must not regress
+        Assert.Contains("calculated.system.overall", text);  // the #87 formula engine's overall is named ...
+        Assert.Contains("config-free by design (#46)", text); // ... and the config-free diagnose posture is stated (no alias resolution here)
+        Assert.DoesNotContain("roadmap", text);               // the stale "planned / roadmap Phase 5" framing must not regress
         Assert.Contains("no estimated", text);          // (fragments — the note wraps across lines)
         Assert.Contains("values are part of this report", text);
+        Assert.Contains("--list-sensors", text);        // the pointer to the full alias view
         Assert.Contains("reports no sample values", text);
         Assert.Contains("default collector.components toggles", text); // N2: the dry-run's toggle assumption
     }

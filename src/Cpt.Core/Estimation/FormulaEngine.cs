@@ -14,10 +14,10 @@ namespace Cpt.Core.Estimation;
 /// engine takes the resolver's per-part outcomes, one cycle's sensor values and the
 /// config POCO, and returns the estimate + its resolution outcomes as data
 /// (<see cref="FormulaEngineResult"/>). Stateless and synchronous. Wiring — the
-/// sampling/publish path, warn-once, retiring <see cref="PowerEstimator"/>'s
-/// <c>motherboard-0.estimated_total_power</c> — is ticket #87; until then the engine
-/// is deliberately unused (the dead-code window the ticket accepts: main stays green,
-/// the math/decisions review stays separated from the contract noise).
+/// sampling/publish path, warn-once, retiring the sum-all estimator's
+/// <c>motherboard-0.estimated_total_power</c> — is ticket #87: the engine is live
+/// (SamplingWorker resolves the aliases and evaluates it every cycle); the engine
+/// itself stays pure, the wiring owns every log side effect.
 /// </para>
 /// <para>
 /// <b>Formula (fixed in code):</b>
@@ -27,14 +27,14 @@ namespace Cpt.Core.Estimation;
 /// (<see cref="SensorAliases.KnownParts"/>) contributes exactly the value of the ONE
 /// sensor mapped to it, or nothing when unresolved. Under 1:1 the user owns the
 /// mapping choice — the engine never sums multiple sensors into one part, and the
-/// estimate is deliberately NOT value-identical to today's sum-all estimate (the
+/// estimate is deliberately NOT value-identical to the retired sum-all estimate (the
 /// replacement is a deliberate breaking change, #87).</description></item>
 /// <item><description><b>VRM efficiency — division, not multiplication:</b> the
 /// measured parts pass through the efficiency (the sensors measure the power the
 /// components receive AFTER the voltage-regulator losses, so the wall draw is the
 /// component draw DIVIDED by the efficiency — the same loss model as
-/// <see cref="PowerEstimator"/>). The fixed watts are NOT VRM-converted: they are
-/// end-component estimates, added unadjusted (same treatment as today).</description></item>
+/// the retired sum-all estimator). The fixed watts are NOT VRM-converted: they are
+/// end-component estimates, added unadjusted (same treatment as before).</description></item>
 /// <item><description><b>Efficiency guard:</b> <c>vrm_efficiency</c> must be a finite
 /// number in (0, 1] — ≤ 0 is a config error (the formula never divides by zero) and
 /// the valid domain mirrors <see cref="EstimationOptions.VrmEfficiency"/>'s DOCUMENTED
@@ -69,14 +69,14 @@ namespace Cpt.Core.Estimation;
 /// (fail fast on a wiring bug; unreachable in production). Since #45 every sensor is
 /// power (<see cref="SensorType"/> is single-valued), so the parts' values are power
 /// by construction — no type check. Values pass through as given: negative/non-finite
-/// readings are a collector bug outside this class's scope (same posture as
-/// <see cref="PowerEstimator"/>).
+/// readings are a collector bug outside this class's scope (the same posture the
+/// retired sum-all estimator stated).
 /// </para>
 /// <para>
 /// <b>Fixed watts:</b> the configured map is summed AS GIVEN (default merging for
-/// missing components and unknown-key filtering are the loader's job — mirrors
-/// <see cref="PowerEstimator"/>'s posture). An invalid entry (negative or non-finite —
-/// watts cannot subtract from the estimate) contributes 0 W: <see cref="PowerEstimator"/>'s
+/// missing components and unknown-key filtering are the loader's job — the retired
+/// estimator's posture). An invalid entry (negative or non-finite —
+/// watts cannot subtract from the estimate) contributes 0 W: the retired estimator's
 /// numeric posture. The engine has NO diagnostic channel (ticket #86's output spec is
 /// the value + the part decisions), so surfacing invalid fixed-watt entries is the
 /// wiring's (#87) concern, not the engine's.
@@ -95,7 +95,7 @@ namespace Cpt.Core.Estimation;
 /// is order-dependent in the last ULP: the parts sum in decision order
 /// (<see cref="SensorAliases.KnownParts"/> via the resolver) and the fixed watts sum
 /// in the config map's enumeration order — both deterministic per config (the same
-/// posture <see cref="PowerEstimator"/> states); the deviation is irrelevant at the
+/// posture the retired estimator stated); the deviation is irrelevant at the
 /// display precision.
 /// </para>
 /// </summary>
@@ -245,7 +245,7 @@ public static class FormulaEngine
     /// <summary>
     /// The fixed side of the sum: every entry of the configured map contributes its
     /// watts (the map is summed AS GIVEN — default merging is the loader's job,
-    /// mirroring <see cref="PowerEstimator"/>'s posture). An invalid entry (negative
+    /// the retired estimator's posture). An invalid entry (negative
     /// or non-finite — watts cannot subtract from the estimate) contributes 0 W. A
     /// <see langword="null"/> map (only reachable via direct construction — the
     /// loader and the POCO initializer never produce one) contributes nothing. The

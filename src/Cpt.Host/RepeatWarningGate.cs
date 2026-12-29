@@ -2,8 +2,10 @@ namespace Cpt.Host;
 
 /// <summary>
 /// Ticket #19: repeat-aware dedup gate for one family of per-cycle sampling warnings
-/// (failed collectors, duplicate sensor keys — and, since ticket #78, the plausibility
-/// guard's zero-episode warnings). Extends the repo's established dedup
+/// (failed collectors, duplicate sensor keys — since ticket #78 the plausibility
+/// guard's zero-episode warnings, and since ticket #87 the formula engine's
+/// unresolved-part warnings and the non-finite-result condition). Extends the repo's
+/// established dedup
 /// pattern — the collectors' <c>WarningOnceLogger</c>/<c>DebugOnceLogger</c> and the
 /// sampling worker's filter/estimation diagnostic gates: a lock-guarded condition set, decisions
 /// taken under the lock, logging outside it — with the repeat handling the issue asks
@@ -26,7 +28,9 @@ namespace Cpt.Host;
 /// </summary>
 /// <typeparam name="TKey">The condition identity — for collector failures the
 /// (name, message) tuple, for duplicate keys the joined duplicate-key set, for
-/// plausibility-guard episodes the component group (ticket #78).</typeparam>
+/// plausibility-guard episodes the component group (ticket #78), for the formula
+/// engine's unresolved parts the (part, state, mapped-key) tuple and for the
+/// non-finite result a fixed condition key (ticket #87).</typeparam>
 internal sealed class RepeatWarningGate<TKey>
     where TKey : notnull
 {

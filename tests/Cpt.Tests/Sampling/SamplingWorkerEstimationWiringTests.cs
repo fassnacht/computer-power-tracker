@@ -9,16 +9,22 @@ using Microsoft.Extensions.Options;
 namespace Cpt.Tests.Sampling;
 
 /// <summary>
-/// Host wiring of the power estimation (ticket #7): the sampling loop runs
-/// <see cref="PowerEstimator"/> between the filter pipeline and everything downstream —
-/// the estimation sensor joins the cycle's set as a REGULAR sensor (the stdout table,
-/// the per-sensor debug lines and the publisher hand-off all see it), the estimator's
-/// diagnostics are logged once per condition key per run, and the estimation config
-/// flows from the same <see cref="AppOptions"/> snapshot as everything else.
+/// Host wiring of the formula engine (tickets #86/#87): the sampling loop resolves the
+/// alias parts (config <c>aliases</c>, #83/#85) and evaluates <see cref="FormulaEngine"/>
+/// between the filter pipeline and everything downstream — when EVERY part resolves, the
+/// overall joins the cycle's set as a REGULAR sensor (<c>calculated.system.overall</c>,
+/// the #84 calculated contract: the stdout table, the per-sensor debug lines and the
+/// publisher hand-off all see it); ANY unresolved part publishes NOTHING + warns once per
+/// part (the #53 all-or-nothing posture, the two advice variants distinguished); the
+/// remaining conditions (non-finite result, invalid fixed watts, topic-key collision with
+/// the overall key) follow their established warn-once postures. Both engine inputs come
+/// from ONE cycle's publishable set (the engine's value-source contract). The estimation
+/// config AND the alias map flow from the same <see cref="AppOptions"/> snapshot as
+/// everything else.
 /// <para>
-/// The internal worker seam defaults the estimation to DISABLED (the pre-ticket-#7 loop
-/// behavior is what the existing wiring tests pin — see the seam constructor's remarks);
-/// these tests pass <see cref="EstimationOptions"/> explicitly.
+/// The internal worker seam defaults the estimation to DISABLED (the wiring posture the
+/// pre-#87 wiring tests pin — see the seam constructor's remarks); these tests pass
+/// <see cref="EstimationOptions"/> / the alias map explicitly.
 /// </para>
 /// </summary>
 public class SamplingWorkerEstimationWiringTests
@@ -29,21 +35,35 @@ public class SamplingWorkerEstimationWiringTests
     private static readonly HardwareSensor GpuPower =
         SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 45.0, "GPU Core Power");
 
+    private static readonly HardwareSensor BoardPower =
+        SamplingTestDoubles.Sensor("motherboard-0.power1", ComponentGroup.Motherboard, SensorType.Power, 10.0, "Board Power");
+
+    private static readonly string OverallKey = SamplingWorker.OverallSensorKey; // calculated.system.overall
+
+    // Both parts mapped 1:1 to the cycle's sensors (the happy-path alias config).
+    private static Dictionary<string, string> BothPartsMapped() => new(StringComparer.Ordinal)
+    {
+        ["cpu-0.package_power0"] = "cpu_power",
+        ["gpu-0.core_power"] = "gpu_power",
+    };
+
     // Default estimation config: efficiency 0.9, fixed watts ram 5 + storage 3 +
     // fans 4 + usb_peripherals 2 = 14 W.
     private static EstimationOptions DefaultEstimation() => new();
 
     [Fact]
-    public async Task ExecuteAsync_InjectsTheEstimationSensor_Everywhere()
+    public async Task ExecuteAsync_InjectsTheOverallSensor_Everywhere()
     {
-        // (62.5 + 45) / 0.9 + 14 — the estimate reaches the publisher AND the stdout
-        // table AND the per-sensor debug line, as a regular Power sensor (unit W).
+        // (62.5 + 45) / 0.9 + 14 — the overall reaches the publisher AND the stdout
+        // table AND the per-sensor debug line, as a regular Power sensor (unit W,
+        // kind Calculated — the #84 calculated contract).
         var collector = new StubSensorCollector("stub", CpuPower, GpuPower);
         var publisher = new RecordingSensorPublisher();
         var logger = new CapturingLogger();
         var worker = new SamplingWorker(
             [collector], TimeSpan.FromMilliseconds(30), logger, publisher,
-            collectorOptions: new CollectorOptions(), estimationOptions: DefaultEstimation());
+            collectorOptions: new CollectorOptions(), estimationOptions: DefaultEstimation(),
+            aliases: BothPartsMapped());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(
@@ -51,85 +71,119 @@ public class SamplingWorkerEstimationWiringTests
             because: "every cycle should enqueue");
         await worker.StopAsync(CancellationToken.None);
 
-        // Every cycle's batch carries the measured sensors AND the estimate.
+        // Every cycle's batch carries the measured sensors AND the overall.
         Assert.NotEmpty(publisher.Batches);
         Assert.All(publisher.Batches, batch =>
         {
             Assert.Contains(batch, s => s.Key == "cpu-0.package_power0");
             Assert.Contains(batch, s => s.Key == "gpu-0.core_power");
-            var estimate = Assert.Single(batch, s => s.Key == PowerEstimator.EstimatedTotalPowerKey);
-            Assert.Equal(107.5 / 0.9 + 14, estimate.Value); // exact double expression
-            Assert.Equal(SensorType.Power, estimate.Type);
-            Assert.Equal("W", estimate.Unit); // Type-derived: the HA device-class contract
-            Assert.Equal("Estimated Total Power", estimate.Name);
+            var overall = Assert.Single(batch, s => s.Key == OverallKey);
+            Assert.Equal(107.5 / 0.9 + 14, overall.Value); // exact double expression
+            Assert.Equal(SensorType.Power, overall.Type);
+            Assert.Equal("W", overall.Unit); // Type-derived: the HA device-class contract
+            Assert.Equal(SensorKind.Calculated, overall.Kind);
+            Assert.Equal("System Overall Power", overall.Name);
         });
 
         // ...and so does the stdout table (the first cycle's table — the loop keeps
         // ticking, so later cycles add further entries).
         var information = logger.Entries.First(e => e.Level == LogLevel.Information);
-        Assert.Contains(PowerEstimator.EstimatedTotalPowerKey, information.Message, StringComparison.Ordinal);
+        Assert.Contains(OverallKey, information.Message, StringComparison.Ordinal);
 
-        // The per-sensor debug line carries the estimate at display precision (2
+        // The per-sensor debug line carries the overall at display precision (2
         // decimals, SensorTableFormatter.FormatValue): 107.5/0.9 + 14 = 133.444...
         var debug = logger.Entries.First(e =>
-            e.Level == LogLevel.Debug && e.Message.Contains(PowerEstimator.EstimatedTotalPowerKey, StringComparison.Ordinal));
+            e.Level == LogLevel.Debug && e.Message.Contains(OverallKey, StringComparison.Ordinal));
         Assert.Contains("133.44", debug.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task ExecuteAsync_NoPowerSensors_PublishesFixedWattsOnly_AndWarnsOncePerRun()
+    public async Task ExecuteAsync_UnmappedPart_PublishesNothing_AndWarnsPerPart()
     {
-        // Ticket #7: no power sensors survive the filter — the cycle's only sensor is
-        // dropped by the exclude-glob stage (post-#45 there is no type filter; every
-        // sensor is Power) → the estimate is the fixed watts alone (14 W) + a Warning
-        // diagnostic — once per RUN, not once per cycle.
-        var collector = new StubSensorCollector("stub", GpuPower);
+        // The #53 all-or-nothing posture: only the cpu part is mapped — the gpu part
+        // is UNMAPPED, so the cycle publishes NO overall (no zero-fill, no
+        // fabrication) + a warning per unresolved part (once per RUN: the #19 gate
+        // suppresses identical repeats until the backoff). The RESOLVED part never
+        // warns — only the unresolved one is a condition.
+        var collector = new StubSensorCollector("stub", CpuPower, GpuPower);
         var publisher = new RecordingSensorPublisher();
         var logger = new CapturingLogger();
-        var options = new CollectorOptions();
-        options.SensorFilters.Exclude.Add("gpu-0.core_power"); // the sole sensor is filtered out
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["cpu-0.package_power0"] = "cpu_power", // gpu_power: nothing mapped
+        };
         var worker = new SamplingWorker(
             [collector], TimeSpan.FromMilliseconds(30), logger, publisher,
-            options, DefaultEstimation());
+            collectorOptions: new CollectorOptions(), estimationOptions: DefaultEstimation(),
+            aliases: aliases);
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(() => collector.ReadCount >= 3, because: "several cycles must run");
         await worker.StopAsync(CancellationToken.None);
 
-        // Every cycle publishes the fixed-watts-only estimate — the only sensor.
+        // The measured sensors publish; the overall never does.
         Assert.NotEmpty(publisher.Batches);
         Assert.All(publisher.Batches, batch =>
         {
-            var estimate = Assert.Single(batch);
-            Assert.Equal(PowerEstimator.EstimatedTotalPowerKey, estimate.Key);
-            Assert.Equal(14.0, estimate.Value);
+            Assert.Contains(batch, s => s.Key == "cpu-0.package_power0");
+            Assert.Contains(batch, s => s.Key == "gpu-0.core_power");
+            Assert.DoesNotContain(batch, s => s.Key == OverallKey);
         });
 
-        // The zero-power warning: once per RUN, not once per cycle.
-        var warnings = logger.Entries
-            .Where(e => e.Level == LogLevel.Warning && e.Message.Contains("No power sensors", StringComparison.Ordinal))
-            .ToList();
-        Assert.Single(warnings);
-
-        // The review-N2 message still explains the FILTERED set, and the cycle table
-        // carries the estimate alone (the two messages describe different sets).
-        Assert.Contains(
-            logger.Entries,
-            e => e.Level == LogLevel.Information
-                && e.Message.Contains("no sensors after filtering (1 filtered out)", StringComparison.Ordinal));
-        Assert.Contains(
-            logger.Entries,
-            e => e.Level == LogLevel.Information && e.Message.Contains("1 sensor(s)", StringComparison.Ordinal));
+        // The unmapped-part warning: once per RUN, with the "add an alias" advice —
+        // and ONLY for the unresolved part.
+        var warnings = logger.Entries.Where(e => e.Level == LogLevel.Warning).ToList();
+        var unmapped = Assert.Single(warnings, w => w.Message.Contains("formula part 'gpu_power'", StringComparison.Ordinal));
+        Assert.Contains("No sensor is mapped to formula part 'gpu_power'", unmapped.Message, StringComparison.Ordinal);
+        Assert.Contains("add an alias", unmapped.Message, StringComparison.Ordinal);
+        Assert.Contains(OverallKey, unmapped.Message, StringComparison.Ordinal); // the consequence is named
+        Assert.DoesNotContain(warnings, w => w.Message.Contains("'cpu_power'", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task ExecuteAsync_EstimationDisabled_NoEstimationSensorAndSilent()
+    public async Task ExecuteAsync_MappedAbsentKey_PublishesNothing_AndWarnsWithTheHardwareVariant()
     {
-        // estimation.enabled: false — no estimate anywhere, and NOT EVEN the
-        // zero-power warning (a disabled estimate is a decision, not a condition).
-        // The collector reports nothing: with estimation ENABLED this is exactly the
-        // zero-power posture (fixed watts only + warning); disabled = silent.
-        var collector = new StubSensorCollector("stub");
+        // The alias for gpu_power points at a key this machine does not publish (a
+        // config written for another machine — a runtime data condition, not a config
+        // error): the MAPPED-ABSENT advice variant (check hardware/config — NOT "add
+        // an alias"), once per RUN; the overall is not published (all-or-nothing).
+        var collector = new StubSensorCollector("stub", CpuPower); // no gpu sensor at all
+        var publisher = new RecordingSensorPublisher();
+        var logger = new CapturingLogger();
+        var aliases = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["cpu-0.package_power0"] = "cpu_power",
+            ["gpu-0.absent_power"] = "gpu_power", // mapped, but absent on this machine
+        };
+        var worker = new SamplingWorker(
+            [collector], TimeSpan.FromMilliseconds(30), logger, publisher,
+            collectorOptions: new CollectorOptions(), estimationOptions: DefaultEstimation(),
+            aliases: aliases);
+
+        await worker.StartAsync(CancellationToken.None);
+        await SamplingTestDoubles.WaitUntilAsync(() => collector.ReadCount >= 3, because: "several cycles must run");
+        await worker.StopAsync(CancellationToken.None);
+
+        Assert.NotEmpty(publisher.Batches);
+        Assert.All(publisher.Batches, batch => Assert.DoesNotContain(batch, s => s.Key == OverallKey));
+
+        var warnings = logger.Entries.Where(e => e.Level == LogLevel.Warning).ToList();
+        var absent = Assert.Single(warnings, w => w.Message.Contains("formula part 'gpu_power'", StringComparison.Ordinal));
+        Assert.Contains(
+            "Mapped sensor key 'gpu-0.absent_power' for formula part 'gpu_power' is absent on this machine",
+            absent.Message, StringComparison.Ordinal);
+        Assert.Contains("check the hardware", absent.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("add an alias", absent.Message, StringComparison.Ordinal); // the variants stay distinct
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_EstimationDisabled_NoOverallAndSilent()
+    {
+        // estimation.enabled: false — no overall anywhere and NOT EVEN the
+        // unresolved-part warnings (a disabled engine is a decision, not a
+        // condition). No aliases are configured: with estimation ENABLED this is
+        // exactly the unmapped-part posture (no overall + warnings); disabled = silent.
+        var collector = new StubSensorCollector("stub", CpuPower, GpuPower);
         var publisher = new RecordingSensorPublisher();
         var logger = new CapturingLogger();
         var worker = new SamplingWorker(
@@ -141,27 +195,34 @@ public class SamplingWorkerEstimationWiringTests
         await worker.StopAsync(CancellationToken.None);
 
         Assert.NotEmpty(publisher.Batches);
-        Assert.All(publisher.Batches, batch => Assert.Empty(batch));
+        Assert.All(publisher.Batches, batch =>
+        {
+            Assert.Contains(batch, s => s.Key == "cpu-0.package_power0");
+            Assert.Contains(batch, s => s.Key == "gpu-0.core_power");
+            Assert.DoesNotContain(batch, s => s.Key == OverallKey);
+        });
         Assert.DoesNotContain(
             logger.Entries,
-            e => e.Message.Contains(PowerEstimator.EstimatedTotalPowerKey, StringComparison.Ordinal));
+            e => e.Message.Contains(OverallKey, StringComparison.Ordinal));
         Assert.DoesNotContain(logger.Entries, e => e.Level == LogLevel.Warning);
     }
 
     [Fact]
-    public async Task ExecuteAsync_DuplicateKeys_NotDoubleCountedInTheEstimate()
+    public async Task ExecuteAsync_DuplicateKeys_DroppedFromTheFormulaInput()
     {
         // Two collectors claim one key (the registration bug the duplicate-key guard
-        // warns about): the publisher drops BOTH copies — and the estimate must not
-        // double-count them either (the estimation input is the PUBLISHABLE set):
-        // zero power sensors → fixed watts only + the zero-power warning.
+        // warns about): the publisher drops BOTH copies — and the formula must not
+        // feed on what the publisher drops either (the engine's input is the
+        // PUBLISHABLE set): the mapped cpu key is absent there, so the part resolves
+        // MAPPED-ABSENT and the cycle publishes NO overall (all-or-nothing).
         var first = new StubSensorCollector("first", CpuPower);
-        var second = new StubSensorCollector("second", CpuPower); // same key claimed twice
+        var second = new StubSensorCollector("second", CpuPower, GpuPower); // same key claimed twice
         var publisher = new RecordingSensorPublisher();
         var logger = new CapturingLogger();
         var worker = new SamplingWorker(
             [first, second], TimeSpan.FromMilliseconds(30), logger, publisher,
-            collectorOptions: new CollectorOptions(), estimationOptions: DefaultEstimation());
+            collectorOptions: new CollectorOptions(), estimationOptions: DefaultEstimation(),
+            aliases: BothPartsMapped());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(() => first.ReadCount >= 3, because: "several cycles must run");
@@ -171,70 +232,157 @@ public class SamplingWorkerEstimationWiringTests
         Assert.NotEmpty(publisher.Batches);
         Assert.All(publisher.Batches, batch =>
         {
-            var estimate = Assert.Single(batch, s => s.Key == PowerEstimator.EstimatedTotalPowerKey);
-            Assert.Equal(14.0, estimate.Value); // neither copy counted
+            Assert.Contains(batch, s => s.Key == "gpu-0.core_power"); // the unambiguous sensor publishes
+            Assert.DoesNotContain(batch, s => s.Key == OverallKey);
         });
+
+        var absent = Assert.Single(
+            logger.Entries.Where(e => e.Level == LogLevel.Warning),
+            w => w.Message.Contains("formula part 'cpu_power'", StringComparison.Ordinal));
         Assert.Contains(
-            logger.Entries,
-            e => e.Level == LogLevel.Warning && e.Message.Contains("No power sensors", StringComparison.Ordinal));
+            "Mapped sensor key 'cpu-0.package_power0' for formula part 'cpu_power' is absent on this machine",
+            absent.Message, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task ExecuteAsync_TopicKeyCollisionWithTheEstimation_SkipsEstimationAndWarnsOnce()
+    public async Task ExecuteAsync_TopicKeyCollisionWithTheOverall_SkipsInjectionAndWarnsOnce()
     {
-        // A user topic_key override resolving to the estimation key wins (the
+        // An explicit user topic_key override resolving to the overall key wins (the
         // established "explicit user intent beats a default rule" posture): the
-        // estimate is NOT injected (no duplicate topic/entity) + a Warning diagnostic,
-        // once per run.
-        var collector = new StubSensorCollector("stub", CpuPower);
+        // override sensor is published under the overall key, the INJECTED overall
+        // is skipped (no duplicate topic/entity) + a Warning, once per run. The
+        // overridden sensor is a NON-part sensor (motherboard), so both formula
+        // parts still resolve and the collision check is reached.
+        var collector = new StubSensorCollector("stub", CpuPower, GpuPower, BoardPower);
         var publisher = new RecordingSensorPublisher();
         var logger = new CapturingLogger();
         var options = new CollectorOptions();
-        options.SensorFilters.Overrides["cpu-0.package_power0"] = new SensorOverrideOptions
+        options.SensorFilters.Overrides["motherboard-0.power1"] = new SensorOverrideOptions
         {
-            TopicKey = PowerEstimator.EstimatedTotalPowerKey,
+            TopicKey = OverallKey,
         };
         var worker = new SamplingWorker(
-            [collector], TimeSpan.FromMilliseconds(30), logger, publisher, options, DefaultEstimation());
+            [collector], TimeSpan.FromMilliseconds(30), logger, publisher, options, DefaultEstimation(),
+            aliases: BothPartsMapped());
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(() => collector.ReadCount >= 3, because: "several cycles must run");
         await worker.StopAsync(CancellationToken.None);
 
-        // The override sensor is published under the estimation key — but the ESTIMATE
-        // (its own name) is not: exactly one sensor per batch, no duplicate topic.
+        // The override sensor is published under the overall key — but the INJECTED
+        // overall (its own name) is not: exactly one sensor per key, no duplicate topic.
         Assert.NotEmpty(publisher.Batches);
         Assert.All(publisher.Batches, batch =>
         {
-            Assert.DoesNotContain(batch, s => s.Name == "Estimated Total Power");
-            Assert.Contains(batch, s => s.Key == PowerEstimator.EstimatedTotalPowerKey);
+            Assert.DoesNotContain(batch, s => s.Name == "System Overall Power");
+            var claimant = Assert.Single(batch, s => s.Key == OverallKey);
+            Assert.Equal(10.0, claimant.Value); // the override sensor, not the estimate
         });
 
         // The collision warning: once per RUN.
         var warnings = logger.Entries
-            .Where(e => e.Level == LogLevel.Warning && e.Message.Contains("estimation key", StringComparison.Ordinal))
+            .Where(e => e.Level == LogLevel.Warning && e.Message.Contains("already uses the overall key", StringComparison.Ordinal))
             .ToList();
         Assert.Single(warnings);
 
-        // The table carries the override sensor under the estimation key — ONE row.
+        // The table carries the override sensor under the overall key — ONE row.
         var information = logger.Entries.First(e => e.Level == LogLevel.Information);
-        Assert.Equal(1, CountOccurrences(information.Message, PowerEstimator.EstimatedTotalPowerKey));
+        Assert.Equal(1, CountOccurrences(information.Message, OverallKey));
     }
 
     [Fact]
-    public async Task PublicConstructor_UsesTheEstimationConfigFromOptions()
+    public async Task ExecuteAsync_NonFiniteResult_SuppressesTheOverallAndWarns()
     {
-        // The DI constructor reads the estimation section from the SAME IOptions
-        // snapshot as the interval and the filter config: a custom efficiency (0.5) and
-        // a custom fixed map ({ram: 10}) flow into the published estimate —
-        // 62.5 / 0.5 + 10 = 135.
+        // Obligation of the #86 review: the engine passes readings through as given
+        // and CAN return a non-finite overall (a non-finite sensor value — a
+        // collector bug — or an overflow). The wiring must never let a non-finite
+        // value reach the state payload: the overall is suppressed for the cycle +
+        // warned (#19 gate). The suppression is scoped to the overall — the
+        // (buggy) measured reading keeps publishing like any other sensor.
+        var brokenCpu = SamplingTestDoubles.Sensor(
+            "cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, double.PositiveInfinity, "CPU Package Power");
+        var collector = new StubSensorCollector("stub", brokenCpu, GpuPower);
+        var publisher = new RecordingSensorPublisher();
+        var logger = new CapturingLogger();
+        var worker = new SamplingWorker(
+            [collector], TimeSpan.FromMilliseconds(30), logger, publisher,
+            collectorOptions: new CollectorOptions(), estimationOptions: DefaultEstimation(),
+            aliases: BothPartsMapped());
+
+        await worker.StartAsync(CancellationToken.None);
+        await SamplingTestDoubles.WaitUntilAsync(() => collector.ReadCount >= 2, because: "cycles keep running");
+        await worker.StopAsync(CancellationToken.None);
+
+        Assert.NotEmpty(publisher.Batches);
+        Assert.All(publisher.Batches, batch =>
+        {
+            Assert.Contains(batch, s => s.Key == "cpu-0.package_power0"); // the reading publishes ...
+            Assert.DoesNotContain(batch, s => s.Key == OverallKey);       // ... the non-finite overall does not
+        });
+
+        var warnings = logger.Entries
+            .Where(e => e.Level == LogLevel.Warning && e.Message.Contains("not finite", StringComparison.Ordinal))
+            .ToList();
+        Assert.NotEmpty(warnings);
+        Assert.All(warnings, w => Assert.Contains(OverallKey, w.Message, StringComparison.Ordinal)); // the consequence is named
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_InvalidFixedWatts_ContributesZeroAndWarnsOncePerRun()
+    {
+        // Obligation of the #86 review: the loader filters fixed watts by KEYS only —
+        // the VALUES pass through, so an invalid entry is production-reachable. The
+        // engine contributes 0 W for it silently (no diagnostic channel); the
+        // WIRING warns (once per RUN — a static config condition) and the rest of
+        // the formula is unaffected.
+        var collector = new StubSensorCollector("stub", CpuPower, GpuPower);
+        var publisher = new RecordingSensorPublisher();
+        var logger = new CapturingLogger();
+        var estimation = new EstimationOptions
+        {
+            FixedWatts = new Dictionary<string, double>(StringComparer.Ordinal) { ["ram"] = -5 },
+        };
+        var worker = new SamplingWorker(
+            [collector], TimeSpan.FromMilliseconds(30), logger, publisher,
+            collectorOptions: new CollectorOptions(), estimationOptions: estimation,
+            aliases: BothPartsMapped());
+
+        await worker.StartAsync(CancellationToken.None);
+        await SamplingTestDoubles.WaitUntilAsync(() => collector.ReadCount >= 3, because: "several cycles must run");
+        await worker.StopAsync(CancellationToken.None);
+
+        // The overall is still published — 107.5 / 0.9 + 0 (the invalid ram entry
+        // contributes 0 W; no other fixed entries are configured).
+        Assert.NotEmpty(publisher.Batches);
+        Assert.All(publisher.Batches, batch =>
+        {
+            var overall = Assert.Single(batch, s => s.Key == OverallKey);
+            Assert.Equal(107.5 / 0.9, overall.Value);
+        });
+
+        // The warning: once per RUN.
+        var warnings = logger.Entries
+            .Where(e => e.Level == LogLevel.Warning && e.Message.Contains("estimation.fixed_watts.ram", StringComparison.Ordinal))
+            .ToList();
+        Assert.Single(warnings);
+        Assert.Contains("is invalid", warnings[0].Message, StringComparison.Ordinal);
+        Assert.Contains("contributes 0 W", warnings[0].Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PublicConstructor_UsesTheEstimationAndAliasConfigFromOptions()
+    {
+        // The DI constructor reads the estimation section AND the alias map from the
+        // SAME IOptions snapshot as the interval and the filter config: a custom
+        // efficiency (0.5), a custom fixed map ({ram: 10}) and both aliases flow into
+        // the published overall — (62.5 + 45) / 0.5 + 10 = 225.
         var estimation = new EstimationOptions
         {
             VrmEfficiency = 0.5,
             FixedWatts = new Dictionary<string, double>(StringComparer.Ordinal) { ["ram"] = 10 },
         };
-        var options = Options.Create(new AppOptions { Estimation = estimation });
-        var collector = new StubSensorCollector("stub", CpuPower);
+        var options = Options.Create(new AppOptions { Estimation = estimation, Aliases = BothPartsMapped() });
+        var collector = new StubSensorCollector("stub", CpuPower, GpuPower);
         var publisher = new RecordingSensorPublisher();
         var logger = new CapturingLogger();
         var worker = new SamplingWorker([collector], options, logger, publisher);
@@ -243,30 +391,31 @@ public class SamplingWorkerEstimationWiringTests
         await SamplingTestDoubles.WaitUntilAsync(() => publisher.Batches.Count >= 1, because: "the first cycle should run immediately");
         await worker.StopAsync(CancellationToken.None);
 
-        var estimate = Assert.Single(publisher.Batches[0], s => s.Key == PowerEstimator.EstimatedTotalPowerKey);
-        Assert.Equal(62.5 / 0.5 + 10, estimate.Value);
+        var overall = Assert.Single(publisher.Batches[0], s => s.Key == OverallKey);
+        Assert.Equal(107.5 / 0.5 + 10, overall.Value);
     }
 
     [Fact]
-    public async Task SeamConstructor_WithoutEstimationOptions_DoesNotEstimate()
+    public async Task SeamConstructor_WithoutEstimationOptions_DoesNotProduceOverall()
     {
         // Pins the documented seam default: no estimationOptions → the estimation is
-        // DISABLED (the pre-ticket-#7 loop behavior the existing wiring tests pin).
-        var collector = new StubSensorCollector("stub", CpuPower);
+        // DISABLED (the wiring posture the pre-#87 tests pin) — even with aliases
+        // configured, no overall appears and nothing is logged about it.
+        var collector = new StubSensorCollector("stub", CpuPower, GpuPower);
         var publisher = new RecordingSensorPublisher();
         var logger = new CapturingLogger();
         var worker = new SamplingWorker(
             [collector], TimeSpan.FromMilliseconds(30), logger, publisher,
-            collectorOptions: new CollectorOptions()); // no estimationOptions
+            collectorOptions: new CollectorOptions(), aliases: BothPartsMapped()); // no estimationOptions
 
         await worker.StartAsync(CancellationToken.None);
         await SamplingTestDoubles.WaitUntilAsync(() => publisher.Batches.Count >= 1, because: "the cycle should enqueue");
         await worker.StopAsync(CancellationToken.None);
 
-        Assert.DoesNotContain(publisher.AllSensors, s => s.Key == PowerEstimator.EstimatedTotalPowerKey);
+        Assert.DoesNotContain(publisher.AllSensors, s => s.Key == OverallKey);
         Assert.DoesNotContain(
             logger.Entries,
-            e => e.Message.Contains(PowerEstimator.EstimatedTotalPowerKey, StringComparison.Ordinal));
+            e => e.Message.Contains(OverallKey, StringComparison.Ordinal));
     }
 
     private static int CountOccurrences(string haystack, string needle)

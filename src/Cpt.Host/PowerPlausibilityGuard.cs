@@ -13,7 +13,7 @@ namespace Cpt.Host;
 /// sensors read EXACTLY 0.0 W for <see cref="ConsecutiveZeroCycles"/> consecutive
 /// completed collections, releases ONE warning per episode through the #19
 /// <see cref="RepeatWarningGate{TKey}"/> (dedup/backoff/reset). WARN-ONLY v1: the
-/// guard never touches the sensor set — the readings keep publishing (estimation
+/// guard never touches the sensor set — the readings keep publishing (the formula
 /// keeps consuming them; zeros undercount, a documented behavior).
 /// <para>
 /// <b>Location:</b> the host sampling-loop level — <see cref="SamplingWorker"/> owns an
@@ -23,14 +23,15 @@ namespace Cpt.Host;
 /// <para>
 /// <b>Input:</b> the cycle's FILTERED sensor set (the collector readings that survive
 /// the filter pipeline — what the cycle says about each group). Two deliberate
-/// exclusions: the estimation sensor is CPT-derived, not a reading — counting it would
-/// make the guard's verdict depend on the estimation config and could never fire for
-/// the motherboard group (the estimate carries fixed watts); readings that never reach
-/// the set (null-valued, skipped by the collector) are invisible by design — the
-/// #56 "null/missing ≠ 0.0" discipline lives at the collector seam, and a group whose
-/// sensors are ALL missing produces no evidence (below). Duplicate-key sensors stay
-/// in the guard's view: a registration-bug collision does not change that a reading
-/// is zero, and the duplicate-key warning already covers the collision loudly.
+/// exclusions: the derived overall sensor (ticket #87) is CPT-derived, not a reading —
+/// counting it would make the guard's verdict depend on the estimation config and
+/// could never fire for the motherboard group (the overall carries fixed watts);
+/// readings that never reach the set (null-valued, skipped by the collector) are
+/// invisible by design — the #56 "null/missing ≠ 0.0" discipline lives at the collector
+/// seam, and a group whose sensors are ALL missing produces no evidence (below).
+/// Duplicate-key sensors stay in the guard's view: a registration-bug collision does
+/// not change that a reading is zero, and the duplicate-key warning already covers the
+/// collision loudly.
 /// </para>
 /// <para>
 /// <b>Per-group evidence rules</b> (per-group independence — a zero cpu group does not
@@ -91,7 +92,7 @@ internal sealed class PowerPlausibilityGuard
     /// </summary>
     /// <param name="sensors">
     /// The cycle's filtered sensor set (collector readings — NOT including the
-    /// derived estimation sensor; see the class remarks).
+    /// derived overall sensor; see the class remarks).
     /// </param>
     /// <param name="collectionComplete">
     /// <c>false</c> when any collector failed this cycle (#42 semantics): the cycle is

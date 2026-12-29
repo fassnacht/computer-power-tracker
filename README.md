@@ -23,14 +23,14 @@ A lightweight, portable telemetry collector that reads hardware **power** data (
 │ computer-power-tracker      │        │ Any other   │
 │  • collect sensor values    ├───────►│ MQTT client │
 │  • filter (YAML config)     │        └──────────────┘
-│  • estimate total power     │
-│    (measured + loss model)  │
+│  • estimate overall power   │
+│    (formula + loss model)   │
 └─────────────────────────────┘
 ```
 
 1. **Collect** — platform-specific collectors read every power sensor they can find (CPU package/core, GPU, motherboard and storage power channels) from CPU, GPU, motherboard, and storage. The product is power telemetry: temperature/fan/voltage collection was cut (ticket #45) — power is the only collected quantity.
 2. **Filter** — the YAML config lets you enable/disable component groups and individual sensors, rename them, and apply calibration factors. Every collected sensor is a **power** sensor, so the default config publishes everything it collects. Default dedup rules suppress sensors measuring the same quantity from more than one source (e.g. a motherboard CPU-power channel when RAPL package power is available), so nothing is double-counted.
-3. **Estimate** — an overall power estimation combines the deduplicated sum of measured sensors with a configurable loss model (VRM efficiency + fixed watts for components without sensors, e.g. RAM, storage, fans, USB).
+3. **Estimate** — the overall power draw is a **fixed formula in code**: the ONE sensor you map to each formula part (`aliases` config: `cpu_power`, `gpu_power`) is summed 1:1 (no summing across sensors), divided by the configurable VRM efficiency, plus configurable fixed watts for components without sensors (e.g. RAM, storage, fans, USB). Until every part resolves, no overall is published — unresolved parts warn instead of fabricating values.
 4. **Publish** — all values are published to MQTT; Home Assistant discovers them automatically via the MQTT discovery convention.
 
 ## Diagnose: what can this machine monitor?
@@ -46,8 +46,9 @@ It reports — per platform and per power source — whether the source **exists
 VM/container, unsupported hardware), which sensor keys the collectors **would publish** from
 the readable sources (power sensors only, as a dry run — e.g. `cpu-0.package_power`,
 `gpu-0.core_power`), and a **coverage note**: what is measured directly from hardware versus
-what the loss model estimates (shipped in v0.4.0, #7 — estimated values are not part of the
-diagnosis). Known collection gaps are reported as *present, not collected* (e.g. a battery —
+what the formula estimates (the overall is a fixed formula over the aliased sensors — #87; the
+diagnosis is config-free by design, so no estimated values are part of it — `--list-sensors`
+shows the full alias view). Known collection gaps are reported as *present, not collected* (e.g. a battery —
 present, but the product does not collect power-supply sensors) instead of silently
 disappearing; the nouveau/radeon GPU-power gap is a separate, deliberate case — see
 [Known limitations](#known-limitations).
@@ -130,7 +131,7 @@ logging:
   level: information
 ```
 
-The annotated [config.example.yaml](config.example.yaml) is the full schema reference: every option with its default, validation range and pitfalls — MQTT auth/TLS, sampling, component toggles, per-sensor filtering & calibration, the power-estimation loss model and logging. A drift-guarded test keeps its option coverage and default values in sync with the code — coverage or default-value drift fails the build.
+The annotated [config.example.yaml](config.example.yaml) is the full schema reference: every option with its default, validation range and pitfalls — MQTT auth/TLS, sampling, component toggles, per-sensor filtering & calibration, the power-estimation formula & loss model, the sensor aliases and logging. A drift-guarded test keeps its option coverage and default values in sync with the code — coverage or default-value drift fails the build.
 
 ### MQTT
 
@@ -148,26 +149,34 @@ The annotated [config.example.yaml](config.example.yaml) is the full schema refe
 
 ### Power estimation
 
-The headline number: **`estimated_total_power`** — one estimate of the machine's total wall draw, published like any other sensor (state topic `<topic_prefix>/<host>/motherboard-0.estimated_total_power/state`, Home Assistant discovery with `device_class: power`, `state_class: measurement`, unit `W`):
+The headline number: **`calculated.system.overall`** — one estimate of the machine's total wall draw, published like any other sensor as a **calculated** sensor (state topic `<topic_prefix>/<host>/calculated.system.overall/state`, Home Assistant discovery with `device_class: power`, `state_class: measurement`, unit `W`). The formula is **fixed in code** (#86/#87):
 
 ```
-estimate = (sum of the measured power sensors / vrm_efficiency) + sum(fixed_watts)
+overall = (cpu_power + gpu_power) / vrm_efficiency + sum(fixed_watts)
 ```
 
-- **`enabled`** (default `true`) — master switch; `false` publishes no estimate at all (silently).
-- **`vrm_efficiency`** (default `0.9`, must be `> 0` and `≤ 1`) — the VRM efficiency of the measured power path: the sensors measure the power the components receive *after* the regulator losses, so the wall draw is the measured sum **divided** by the efficiency (an invalid value is rejected at startup).
+- **`enabled`** (default `true`) — master switch; `false` publishes no overall at all (silently — a disabled engine is a decision, not a warning condition).
+- **`vrm_efficiency`** (default `0.9`, must be `> 0` and `≤ 1`) — the VRM efficiency of the measured power path: the sensors measure the power the components receive *after* the regulator losses, so the wall draw is the measured draw **divided** by the efficiency (an invalid value is rejected at startup).
 - **`fixed_watts`** — watt estimates for components without sensors (`ram`, `storage`, `fans`, `usb_peripherals`; defaults 5/3/4/2 W). Summed as configured; `0` disables a component. These are added **unadjusted** — the knob is specifically the VRM's efficiency.
 
-The measured sum is the **deduplicated, post-filter power set** (the `collector.sensor_filters` pipeline output — the estimator sums power sensors only). **No power sensors** available (e.g. a machine without RAPL) → the estimate is the fixed watts only, with a warning log (once per run). The estimate is injected as a regular sensor and flows through the same publishing/discovery machinery — an explicit `topic_key` override resolving to `motherboard-0.estimated_total_power` wins over the estimate (with a warning), so the estimate is never a duplicate topic/entity.
+The two measured parts (`cpu_power`, `gpu_power`) are fed **1:1 by the sensors you map in the `aliases` section** — no summing anywhere: each part takes exactly the ONE sensor you mapped. The formula's input is the **publishable set** (the `collector.sensor_filters` pipeline output minus duplicate-key sensors — the formula must not feed on what the publisher drops). **All-or-nothing:** until EVERY part resolves (a mapping exists AND its key is present among the machine's sensors), NO overall is published — never zero-filled, never fabricated; each unresolved part warns (recurring conditions back off) with the advice matching the variant: unmapped → add an alias; mapped-but-absent → check hardware/config. A non-finite result is suppressed + warned (non-finite values never reach the state payload). The overall is injected as a regular sensor and flows through the same publishing/discovery machinery — an explicit `topic_key` override resolving to `calculated.system.overall` wins over the overall (with a warning), so it is never a duplicate topic/entity.
+
+**Retired in #87 (breaking — no migration):** the sum-all estimator's `motherboard-0.estimated_total_power` is **gone** — this sensor replaces it, and the meaning changed from "sum of ALL power sensors" to "fixed formula over the ONE mapped sensor per part". Existing dashboards/entities must be re-pointed; the old topic is no longer published (a retained old state may linger on the broker until it is cleared or expires).
+
+### Sensor aliases
+
+The `aliases` section maps existing hardware sensors — by **exact sensor key** (no globs, no patterns) — to the formula's fixed parts (`cpu_power`, `gpu_power`), strictly **1:1** in both directions: one key maps to at most one part, one part is fed by at most one key (no summing — you pick the ONE sensor that represents the part; what isn't mapped is not used). Aliases are **additive**: a sensor keeps its own key, MQTT topic and Home Assistant identity — aliasing never renames or removes a sensor.
+
+The mapping is validated at config load (an unknown part name or a part mapped by two keys is a config error — no silent typos); whether a mapped key actually **exists on this machine** is deliberately not a load concern — a config written for one machine can run on another, and an unresolved key is a runtime condition: the formula wire-up warns about it (see above) and `--list-sensors` shows the alias-resolution view. Empty/missing = no aliases configured; every part stays unmapped (no overall published). One caveat on the inspection view: `--list-sensors` resolves aliases against the RAW discovered keys (it bypasses the filter pipeline), while the runtime formula resolves the PUBLISHABLE set (post-filter, `topic_key` overrides folded in) — at an override/filter edge touching a mapped sensor the two views can differ, and the runtime view is the load-bearing one (its failure is loud: a warning + no overall).
 
 ### Logging
 
 - **`level`** (default `information`) — one of `verbose`, `debug`, `information`, `warning`, `error`, `fatal` (case-insensitive). Every sampling cycle logs one Information event — a short summary plus the aligned sensor table; `debug` additionally logs every sensor as an individual line.
-- Repeated collector warnings are deduplicated, not spammed (#19): the first occurrence of each distinct condition (a failing collector, duplicate sensor keys) logs immediately; identical repeats are suppressed and re-reported with a repeat count after an exponentially growing backoff; a condition that clears is forgotten, so it re-surfaces with a fresh warning. Filter/estimation diagnostics follow the same once-per-run posture.
+- Repeated collector warnings are deduplicated, not spammed (#19): the first occurrence of each distinct condition (a failing collector, duplicate sensor keys) logs immediately; identical repeats are suppressed and re-reported with a repeat count after an exponentially growing backoff; a condition that clears is forgotten, so it re-surfaces with a fresh warning. Filter diagnostics and the formula's STATIC config conditions (an invalid fixed-watt entry, a topic-key collision with the overall key) follow the same once-per-run posture; the formula's recurring RUNTIME conditions (unresolved parts, a non-finite result) use the repeat gate above.
 
 ## Demo: try it without hardware
 
-`collector.fake_hardware: true` replaces hardware access with a deterministic set of fake power sensors — the whole pipeline (filtering, estimation, MQTT publishing, Home Assistant discovery) runs on top of them. It works on every supported platform: the release smoke tests run the published binaries exactly this way on native Windows/Linux/macOS runners.
+`collector.fake_hardware: true` replaces hardware access with a deterministic set of fake power sensors — the whole pipeline (filtering, the formula engine, MQTT publishing, Home Assistant discovery) runs on top of them. It works on every supported platform: the release smoke tests run the published binaries exactly this way on native Windows/Linux/macOS runners.
 
 A minimal demo config — pure stdout, no broker:
 
@@ -177,20 +186,23 @@ mqtt:
 collector:
   fake_hardware: true
   interval_seconds: 1   # a fast cycle for the demo
+aliases:
+  cpu-0.package_power0: cpu_power   # feed the formula's cpu part ...
+  gpu-0.core_power: gpu_power       # ... and its gpu part
 ```
 
 ```sh
 computer-power-tracker --config demo.yaml
 ```
 
-Every second the log shows one cycle: the fake sensors (`cpu-0.package_power0`, `cpu-0.core_power0`, `gpu-0.core_power`, `storage-0.nvme0_power`, `storage-0.sata0_power`) plus the estimated total (`motherboard-0.estimated_total_power`), as an aligned table. Values jitter around fixed base values from a seeded random source — reproducible sequences, no hardware involved. Point `mqtt.host` at a real broker (and drop `enabled: false`) to watch the full path — retained state topics, availability and Home Assistant discovery entities (see [MQTT topic layout](#mqtt-topic-layout)).
+Every second the log shows one cycle: the fake sensors (`cpu-0.package_power0`, `cpu-0.core_power0`, `gpu-0.core_power`, `storage-0.nvme0_power`, `storage-0.sata0_power`) plus the calculated overall (`calculated.system.overall` — the `aliases` config above maps the fake cpu/gpu sensors into the formula's parts, so the headline number publishes too), as an aligned table. Values jitter around fixed base values from a seeded random source — reproducible sequences, no hardware involved. Point `mqtt.host` at a real broker (and drop `enabled: false`) to watch the full path — retained state topics, availability and Home Assistant discovery entities (see [MQTT topic layout](#mqtt-topic-layout)).
 
 ## Command-line options
 
 | Option | Purpose |
 |---|---|
 | `--config <path>` | Load the configuration from `<path>` instead of the default location (precedence: `--config` > `CPT_CONFIG_PATH` > default). |
-| `--list-sensors` | Print all currently discovered sensors as a table (key, component group, type, value, unit, name) and exit. Works with `collector.fake_hardware`; a failing collector is warned about and skipped, duplicate keys across collectors are flagged. It bypasses the sampling loop — and with it filtering and estimation — so it is the quickest "is my hardware visible at all?" check. Below the table, the alias-resolution section (see `aliases:` in `config.example.yaml`) shows which sensor feeds which formula part, which mapped keys are absent on this machine and which sensors exist but are not mapped — display only, no warnings. |
+| `--list-sensors` | Print all currently discovered sensors as a table (key, component group, type, value, unit, name) and exit. Works with `collector.fake_hardware`; a failing collector is warned about and skipped, duplicate keys across collectors are flagged. It bypasses the sampling loop — and with it filtering and the formula wire-up — so it is the quickest "is my hardware visible at all?" check. Below the table, the alias-resolution section (see `aliases:` in `config.example.yaml`) shows which sensor feeds which formula part, which mapped keys are absent on this machine and which sensors exist but are not mapped — display only, no warnings. |
 | `--diagnose` | One-shot power-source capability report — see [Diagnose](#diagnose-what-can-this-machine-monitor) above. |
 | `-h`, `--help` | Show usage and exit. |
 
@@ -293,6 +305,7 @@ Download prebuilt executables from the [Releases](https://github.com/fassnacht/c
 - [x] Phase 4 — Sensor filter pipeline: component toggles, globs, overrides, dedup (PR #43, ships with v0.4.0; #45 removed the original "types" axis before shipping — the power-only product decision)
 - [x] **Power-only MVP (v0.4.0):** full cut to power telemetry (#45), power estimation (#7, pulled forward from Phase 5), the `--diagnose` capability report (#46)
 - [x] Phase 5 — E2E tests & docs (#8, #9)
+- [ ] **v0.6.0 — Formula engine:** the calculated overall (`calculated.system.overall`, #86 engine + #87 wire-up) replaces the sum-all estimation sensor — breaking, no migration
 - [ ] Phase 7 — macOS support, service installation & polish (v0.8.0 → v1.0.0)
 
 ## MQTT topic layout
@@ -306,6 +319,8 @@ Download prebuilt executables from the [Releases](https://github.com/fassnacht/c
 The `<host>` segment is the sanitized device identity — `mqtt.device_name` when set, else the machine hostname — and the default `client_id` derives from the same value (see [Configuration](#configuration) above), so topics and broker sessions of several machines stay cleanly separated.
 
 Sensor keys follow the scheme `<component>-<index>.<role>` (e.g. `cpu-0.package_power0`, `gpu-0.core_power`) and are single MQTT topic levels by design: `-` and `.` are neither level separators nor wildcards, so a key never breaks the layout above or subscription filters. The state topic uses the raw key — Home Assistant subscribes to the exact topic string carried in the discovery payload. The discovery topic is the exception: HA's discovery topic matcher only accepts `[a-zA-Z0-9_-]` in the host/key levels and silently ignores configs on topics containing anything else, so its `<host>` and `<sensor-key>` levels are sanitized (`.` → `_`): `cpu-0.package_power0` is discovered via `homeassistant/sensor/<host>/cpu-0_package_power0/config` while its state stays on `<topic_prefix>/<host>/cpu-0.package_power0/state`. Entity unique ids (`cpt_<host>_<sensor-key>`) also keep the raw dotted key — they accept any characters and identify the entity stably.
+
+Calculated sensors (ticket #84's second grammar — live since #87 as the formula's overall) follow a deliberately DISJOINT scheme: `calculated.<subsystem>.<name>` — e.g. `calculated.system.overall`. They are derived readings, not hardware instances: no component-index segment, and both segments are lowercase alphanumerics only (no `_`, no `-`). The two grammars can never produce the same key, so state topics (raw keys) and discovery topics (sanitized forms) cannot collide between them; a calculated key rides the SAME layout rules as above — single topic level, discovery topic sanitized `.` → `_` (`calculated.system.overall` is discovered via `homeassistant/sensor/<host>/calculated_system_overall/config`), raw key in the state topic and unique id.
 
 ### State payloads
 
@@ -324,10 +339,10 @@ Every state topic carries one JSON object (culture-invariant, camelCase keys):
 
 - **`value`** — the reading; **`unit`** — fixed per sensor type (`W` for every sensor: the product is power-only, #45).
 - **`type`** — the sensor type, lower-cased (today the only value is `power`).
-- **`name`** — the resolved display name (a filter `name` override is folded in); **`component`** — the component-group key (`cpu`, `gpu`, `motherboard`, `storage` — the estimate is a `motherboard` sensor).
+- **`name`** — the resolved display name (a filter `name` override is folded in); **`component`** — the component-group key (`cpu`, `gpu`, `motherboard`, `storage` — the calculated overall carries `motherboard`, the established home of system-wide derived readings; the payload's component-surface reshaping is #88 territory).
 - **`timestamp`** — the cycle's UTC timestamp; all sensors of one sampling cycle share it.
 
-The whole contract — topics, payload shape, availability/LWT semantics, discovery configs — is pinned end-to-end by the integration suite (fake hardware → in-process broker, #8): states, flags and the estimation formula are verified broker-side, and a graceful shutdown is asserted to leave exactly one `online` + one `offline` announcement (no last will).
+The whole contract — topics, payload shape, availability/LWT semantics, discovery configs — is pinned end-to-end by the integration suite (fake hardware → in-process broker, #8): states, flags and the formula are verified broker-side, and a graceful shutdown is asserted to leave exactly one `online` + one `offline` announcement (no last will).
 
 ### Availability, QoS & retain
 

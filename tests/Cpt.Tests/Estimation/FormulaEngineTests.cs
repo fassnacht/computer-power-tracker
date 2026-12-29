@@ -281,8 +281,8 @@ public class FormulaEngineTests
     [Fact]
     public void FixedWatts_SummedAsGiven_ZeroComponentContributesNothing()
     {
-        // The map is summed AS GIVEN (default merging is the loader's job — mirrors
-        // PowerEstimator): a component set to 0 legitimately contributes nothing.
+        // The map is summed AS GIVEN (default merging is the loader's job — the retired
+        // sum-all estimator's posture): a component set to 0 legitimately contributes nothing.
         var options = new EstimationOptions
         {
             FixedWatts = new Dictionary<string, double>(StringComparer.Ordinal)
@@ -307,9 +307,9 @@ public class FormulaEngineTests
     [Fact]
     public void InvalidFixedWatts_ContributeZeroW()
     {
-        // PowerEstimator's numeric posture: watts cannot subtract from the estimate
-        // — a negative or non-finite entry contributes 0 W. (The engine has no
-        // diagnostic channel — ticket #86's output spec is the value + part
+        // The retired sum-all estimator's numeric posture: watts cannot subtract from
+        // the estimate — a negative or non-finite entry contributes 0 W. (The engine has
+        // no diagnostic channel — ticket #86's output spec is the value + part
         // decisions; surfacing config defects is the wiring's (#87) concern.)
         var options = new EstimationOptions
         {
