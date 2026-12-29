@@ -7,9 +7,9 @@ namespace Cpt.Collectors;
 /// <c>collector.fake_hardware: true</c>). It always returns a fixed set of power sensors —
 /// the product is POWER telemetry (ticket #45), so the fake mirrors the real product:
 /// non-power fake sensors (temperature/fan/voltage) were removed with the cut. The set
-/// covers the power-bearing component groups (cpu, gpu, storage) and keeps the edge cases
-/// that exercise the downstream formatting/pipeline: a zero-valued power sensor (inactive
-/// port) and a high-value GPU power sensor.
+/// covers the power-bearing component groups (cpu, gpu, storage, system — #118) and keeps
+/// the edge cases that exercise the downstream formatting/pipeline: a zero-valued power
+/// sensor (inactive port) and a high-value GPU power sensor.
 /// <para>
 /// <b>Value policy:</b> each sensor has a fixed base value and a jitter amplitude. Every read
 /// jitters each value uniformly within ±jitter around its base, drawn from a seeded
@@ -30,7 +30,9 @@ namespace Cpt.Collectors;
 /// this collector always returns its full set; filtering happens downstream. Note: the fake
 /// emits no motherboard power channels, so the default dedup rule D1 (CPU power: RAPL
 /// preferred over motherboard channels) never fires on fake hardware — the rule itself is
-/// covered by the filter pipeline's unit tests.
+/// covered by the filter pipeline's unit tests. The #118 system sensor (system-0.system_power)
+/// is a simulated whole-system draw (a demo constant, NOT a physical claim — the fake set's
+/// values were never physically coherent to begin with, e.g. the 285 W GPU edge case).
 /// </para>
 /// </summary>
 public sealed class FakeHardwareCollector : ISensorCollector
@@ -51,6 +53,9 @@ public sealed class FakeHardwareCollector : ISensorCollector
         // Storage (sata0_power is the deliberate zero-value edge case: inactive port)
         new(ComponentGroup.Storage, "nvme0_power", 4.2, 1.0, "NVMe 0 Power"),
         new(ComponentGroup.Storage, "sata0_power", 0.0, 0.0, "SATA 0 Power"),
+        // System (ticket #118: the whole-system power sensor — the fake simulates it so the
+        // new component group flows through filtering/publishing/discovery like any other)
+        new(ComponentGroup.System, "system_power", 45.0, 5.0, "System Power"),
     ];
 
     private readonly Random _random;

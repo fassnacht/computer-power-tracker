@@ -87,9 +87,12 @@ public static class AppConfigDefaults
           # unaffected).
 
           # macOS: CPU/GPU power sensors are read through powermetrics, which must be
-          # invoked as the superuser — without elevation CPT collects no macOS hardware
+          # invoked as the superuser — without elevation CPT collects no CPU/GPU power
           # sensors (it warns once per process): run it elevated (e.g. sudo); the
           # planned service mode (#13) runs as a root LaunchDaemon and is unaffected.
+          # The whole-system power sensor (system-0.system_power) is NOT affected — it
+          # reads unprivileged ioreg sources (battery discharge / wall input; while the
+          # battery charges, the wall reading includes the charging power).
 
           # Level 1: component groups (coarse on/off). Groups missing from the config
           # default to enabled; a disabled group is absolute.
@@ -98,6 +101,7 @@ public static class AppConfigDefaults
             gpu:         { enabled: true }
             motherboard: { enabled: true }
             storage:     { enabled: true }
+            system:      { enabled: true }
 
           # Level 2: per-sensor filtering. Pipeline order: component toggles (above) →
           # include/exclude patterns → per-sensor overrides → default dedup rules.

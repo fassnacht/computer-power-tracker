@@ -34,8 +34,9 @@ public class FakeHardwareCollectorTests
 
         // The sensor table is fixed; pin the exact count so accidental additions/removals
         // are noticed (n2: exact assert, not a boundary range). The pre-#45 fake had 20
-        // sensors; the power-only cut keeps the 5 power sensors.
-        Assert.Equal(5, sensors.Count);
+        // sensors; the power-only cut kept 5; ticket #118 added the system-power sensor
+        // (system-0.system_power) — 6.
+        Assert.Equal(6, sensors.Count);
     }
 
     [Fact]
@@ -44,12 +45,28 @@ public class FakeHardwareCollectorTests
         var sensors = await new FakeHardwareCollector().ReadAsync();
 
         // Ticket #45: the fake mirrors the real product — power sensors only, in the
-        // groups that can carry power (cpu, gpu, storage). The fake emits no motherboard
+        // groups that can carry power (cpu, gpu, storage; #118 added system — the fake
+        // simulates the whole-system power sensor so the new group flows through
+        // filtering/publishing/discovery like any other). The fake emits no motherboard
         // power channels (D1's rule is covered by the filter pipeline's unit tests).
         var groups = sensors.Select(s => s.Component).Distinct().ToList();
         Assert.Equal(
-            new[] { ComponentGroup.Cpu, ComponentGroup.Gpu, ComponentGroup.Storage },
+            new[] { ComponentGroup.Cpu, ComponentGroup.Gpu, ComponentGroup.Storage, ComponentGroup.System },
             groups);
+    }
+
+    [Fact]
+    public async Task ReadAsync_EmitsTheSystemPowerSensor_Ticket118()
+    {
+        var sensors = await new FakeHardwareCollector().ReadAsync();
+
+        // The fake's whole-system power sensor (a simulated value — a demo constant, not
+        // a physical claim; the fake set's values were never physically coherent).
+        var system = Assert.Single(sensors, s => s.Component == ComponentGroup.System);
+        Assert.Equal("system-0.system_power", system.Key);
+        Assert.Equal("System Power", system.Name);
+        Assert.Equal(SensorType.Power, system.Type);
+        Assert.InRange(system.Value, 40.0, 50.0); // 45 ± 5 — the seeded jitter band
     }
 
     [Fact]

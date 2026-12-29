@@ -11,9 +11,10 @@ namespace Cpt.Core.Sensors;
 /// belong to cpu), <c>fans</c>, <c>voltages</c> and <c>temperatures</c> (cross-component
 /// groups for quantities the product no longer collects). The remaining groups are exactly
 /// the ones a power sensor can land in: cpu (RAPL package/core), gpu (amdgpu/nvidia-smi),
-/// motherboard (Super I/O/hwmon power channels — the D1 dedup context) and storage (nvme
-/// power). Config files that still carry the removed keys are inert: the loader warns
-/// "unknown configuration key 'collector.components.{key}' (ignored)" and drops them.
+/// motherboard (Super I/O/hwmon power channels — the D1 dedup context), storage (nvme
+/// power) and system (the macOS whole-system power sensor, ticket #118). Config files
+/// that still carry the removed keys are inert: the loader warns "unknown configuration
+/// key 'collector.components.{key}' (ignored)" and drops them.
 /// </para>
 /// </summary>
 public enum ComponentGroup
@@ -35,6 +36,13 @@ public enum ComponentGroup
 
     /// <summary>Storage device power sensors (NVMe/SATA).</summary>
     Storage,
+
+    /// <summary>
+    /// Whole-system power sensors (ticket #118, macOS first): the machine's total power
+    /// draw — battery discharge on battery, wall input on AC. One instance per machine
+    /// (index 0), key <c>system-0.system_power</c>.
+    /// </summary>
+    System,
 }
 
 /// <summary>
@@ -49,6 +57,7 @@ public static class ComponentGroupExtensions
         [ComponentGroup.Gpu] = "gpu",
         [ComponentGroup.Motherboard] = "motherboard",
         [ComponentGroup.Storage] = "storage",
+        [ComponentGroup.System] = "system",
     };
 
     private static readonly Dictionary<string, ComponentGroup> ByKey =

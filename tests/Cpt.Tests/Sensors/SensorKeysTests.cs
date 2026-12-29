@@ -16,6 +16,7 @@ public class SensorKeysTests
     [InlineData(ComponentGroup.Motherboard, 0, "power1", "motherboard-0.power1")]
     [InlineData(ComponentGroup.Storage, 1, "sata0_power", "storage-1.sata0_power")]
     [InlineData(ComponentGroup.Cpu, 1, "package_power0", "cpu-1.package_power0")]
+    [InlineData(ComponentGroup.System, 0, "system_power", "system-0.system_power")] // ticket #118
     public void Build_FollowsDocumentedScheme(ComponentGroup component, int index, string role, string expected)
     {
         Assert.Equal(expected, SensorKeys.Build(component, index, role));
