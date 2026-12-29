@@ -159,7 +159,8 @@ public class DiagnoseFormatterTests
         Assert.Contains("Coverage", text);
         Assert.Contains("hardware sensor or counter", text); // N3: keys are backed by sensors/counters ...
         Assert.Contains("energy-counter deltas", text);      // ... RAPL power being a counter delta, not a direct watt reading
-        Assert.Contains("roadmap Phase 5 (#7)", text); // the estimation stream is referenced, not invented
+        Assert.Contains("shipped in v0.4.0 (#7)", text); // the estimation is referenced as shipped (#7) — not as roadmap
+        Assert.DoesNotContain("roadmap", text);            // the stale "planned / roadmap Phase 5" framing must not regress
         Assert.Contains("no estimated", text);          // (fragments — the note wraps across lines)
         Assert.Contains("values are part of this report", text);
         Assert.Contains("reports no sample values", text);
