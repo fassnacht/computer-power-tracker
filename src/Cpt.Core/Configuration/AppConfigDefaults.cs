@@ -86,6 +86,11 @@ public static class AppConfigDefaults
           # elevated (run it as administrator; service mode (#13) runs as SYSTEM and is
           # unaffected).
 
+          # macOS: CPU/GPU power sensors are read through powermetrics, which must be
+          # invoked as the superuser — without elevation CPT collects no macOS hardware
+          # sensors (it warns once per process): run it elevated (e.g. sudo); the
+          # planned service mode (#13) runs as a root LaunchDaemon and is unaffected.
+
           # Level 1: component groups (coarse on/off). Groups missing from the config
           # default to enabled; a disabled group is absolute.
           components:
