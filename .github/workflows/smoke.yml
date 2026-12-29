@@ -97,8 +97,10 @@ jobs:
           logging:
             level: information
           # v0.6.0 publish defaults: {aliased hardware} + calculated (raw unaliased
-          # off, formula ALL-OR-NOTHING). The aliases map the fake-hardware keys to
-          # the formula parts so the formula resolves and the cycle publishes.
+          # off, formula cpu-gated #116: the mandatory cpu_power part must resolve,
+          # optional parts excluded when unresolved). The aliases map the
+          # fake-hardware keys to the formula parts so the formula resolves and the
+          # cycle publishes.
           aliases:
             cpu-0.package_power0: cpu_power
             gpu-0.core_power: gpu_power
@@ -116,8 +118,10 @@ jobs:
           logging:
             level: information
           # v0.6.0 publish defaults: {aliased hardware} + calculated (raw unaliased
-          # off, formula ALL-OR-NOTHING). The aliases map the fake-hardware keys to
-          # the formula parts so the formula resolves and the cycle publishes.
+          # off, formula cpu-gated #116: the mandatory cpu_power part must resolve,
+          # optional parts excluded when unresolved). The aliases map the
+          # fake-hardware keys to the formula parts so the formula resolves and the
+          # cycle publishes.
           aliases:
             cpu-0.package_power0: cpu_power
             gpu-0.core_power: gpu_power
