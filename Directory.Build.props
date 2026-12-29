@@ -8,7 +8,7 @@
     <Copyright>Copyright © Florian Faßnacht</Copyright>
     <RepositoryUrl>https://github.com/fassnacht/computer-power-tracker</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
-    <Version>0.2.0</Version>
+    <Version>0.4.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
 </Project>
