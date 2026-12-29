@@ -63,6 +63,13 @@ public sealed class LhmHardwareMonitor : IHardwareMonitor
     private MonitorState _state;
     private string? _unavailableReason;
 
+    /// <summary>
+    /// The cached ticket #79 device-probe outcome (<c>null</c> = not probed yet). The
+    /// process token is fixed per process and the probe must not re-run (ticket #79: no
+    /// re-probing) — the first outcome is the outcome.
+    /// </summary>
+    private Ring0DeviceAccess? _ring0DeviceAccess;
+
     /// <inheritdoc />
     public bool Open()
     {
@@ -143,6 +150,23 @@ public sealed class LhmHardwareMonitor : IHardwareMonitor
 
             return Ring0DriverInstalledWindows();
         }
+    }
+
+    /// <inheritdoc />
+    public Ring0DeviceAccess ProbeRing0DeviceAccess()
+    {
+        // LHM-free member (ticket #79): Ring0DeviceProbe references no LHM types, so this
+        // is JIT-safe on every OS — and the probe self-gates (NotApplicable off-Windows,
+        // WindowsBatteryStatusProbe pattern). Cached per instance: the process token is
+        // fixed, the first outcome is the outcome (no re-probing — ticket #79).
+        if (_ring0DeviceAccess is { } cached)
+        {
+            return cached;
+        }
+
+        var probed = Ring0DeviceProbe.Probe();
+        _ring0DeviceAccess = probed;
+        return probed;
     }
 
     // ---- Windows-only paths below: the ONLY members that reference LHM types.
