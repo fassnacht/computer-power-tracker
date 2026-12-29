@@ -83,6 +83,73 @@ internal sealed class OutageInjectingFakeCollector : ISensorCollector
 }
 
 /// <summary>
+/// The calculated test feed of the end-to-end suite (ticket #84): a fake/test source that
+/// produces ONE calculated sensor — <c>calculated.system.overall</c> — every cycle, so the
+/// calculated key contract (state topics + HA discovery, the new key grammar) can be proven
+/// through the FULL publication path without the formula engine (#86) and without the live
+/// wire-up (#87). This is the ticket's "test feed": the sensor flows through the real
+/// pipeline (sampler → filter → publisher → discovery) exactly like a hardware sensor; its
+/// VALUE is a fixed constant (no jitter — the contract proof needs determinism, not
+/// telemetry realism) and its <see cref="SensorKind"/> is <see cref="SensorKind.Calculated"/>
+/// (model-level until #88 exposes the kind across logs/payload/HA).
+/// <para>
+/// <b>Fixture-level choices (test code, not product contract):</b>
+/// <list type="bullet">
+/// <item><description><see cref="ComponentGroup.Motherboard"/> — the sensor model requires a
+/// component group and the payload/table consumers require a real one; Motherboard is the
+/// established home of system-wide DERIVED readings (the estimation sensor's documented
+/// choice — <c>PowerEstimator</c> class remarks). The KEY stays the calculated grammar
+/// (<c>calculated.system.overall</c> — no component in it); the reshaping of the payload's
+/// component surface is #88 territory.</description></item>
+/// <item><description>The display name carries NO dedup D1 marker ("cpu"/"core"/"package") —
+/// a Motherboard-group sensor with such a name would be suppressed by rule D1 when a CPU
+/// power source is present (pinned by FilterServiceTests). Future calculated sensors (#86)
+/// must weigh the same when naming.</description></item>
+/// </list>
+/// </summary>
+internal sealed class CalculatedTestFeedCollector : ISensorCollector
+{
+    /// <summary>Stable collector name (the feed never fails in the suite — the name stays
+    /// out of the log assertions; it exists for the batch provenance contract).</summary>
+    public const string CollectorName = "calculated-test-feed";
+
+    /// <summary>The sensor's fixed value (W) — deterministic, recognizable, jitter-free.</summary>
+    public const double OverallValue = 42.0;
+
+    /// <summary>The sensor's display name (D1-marker-free — see the class remarks).</summary>
+    public const string OverallName = "System Overall Power";
+
+    /// <summary>
+    /// The sensor's key — <c>calculated.system.overall</c>, built through the production
+    /// grammar (<see cref="SensorKeys.BuildCalculated"/>, the same call #86/#87's producers
+    /// will use), never a hand-typed literal.
+    /// </summary>
+    public static readonly string OverallKey = SensorKeys.BuildCalculated("system", "overall");
+
+    /// <inheritdoc />
+    public string Name => CollectorName;
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<HardwareSensor>> ReadAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return Task.FromResult<IReadOnlyList<HardwareSensor>>(
+        [
+            new HardwareSensor
+            {
+                Key = OverallKey,
+                Component = ComponentGroup.Motherboard, // see the class remarks — fixture choice
+                Type = SensorType.Power,
+                Kind = SensorKind.Calculated,
+                Value = OverallValue,
+                Name = OverallName,
+            },
+        ]);
+    }
+}
+
+/// <summary>
 /// Captures every log event of the end-to-end host (all categories) into a list — the E2E
 /// analogue of the sampling tests' <c>CapturingLogger</c>, but provider-based so it covers
 /// the WHOLE hosted pipeline (the sampling loop's cycle warnings are the user-facing

@@ -320,23 +320,33 @@ public static class FilterService
                 diagnostics.Add(new FilterDiagnostic(
                     FilterDiagnosticLevel.Warning,
                     "filter:override-key-invalid:" + key,
-                    $"Override key '{key}' is not a valid sensor key (<component>-<index>.<role>, e.g. " +
-                    "'cpu-0.package_power0') — ignored."));
+                    $"Override key '{key}' is not a valid sensor key (sensor key schemes: " +
+                    "<component>-<index>.<role>, e.g. 'cpu-0.package_power0'; or " +
+                    "calculated.<subsystem>.<name>, e.g. 'calculated.system.overall') — ignored."));
             }
         }
     }
 
     /// <summary>
-    /// Validates an override key against the <see cref="SensorKeys"/> scheme
-    /// <c>&lt;component&gt;-&lt;index&gt;.&lt;role&gt;</c>: a known component-group key
+    /// Validates an override key against the <see cref="SensorKeys"/> schemes: the hardware
+    /// scheme <c>&lt;component&gt;-&lt;index&gt;.&lt;role&gt;</c> — a known component-group key
     /// (lowercase — case-sensitive like the rest of the key grammar), a non-negative
     /// decimal index without leading zeros (the canonical form <see cref="SensorKeys.Build"/>
-    /// emits), and a non-empty role slug of <c>[a-z0-9_]</c>. Strictness is the point:
-    /// a near-miss key (e.g. <c>cpu-0.package_power</c> for <c>cpu-0.package_power0</c>)
-    /// is the typo the unknown-key warning exists to catch.
+    /// emits), and a non-empty role slug of <c>[a-z0-9_]</c> — OR the calculated scheme
+    /// <c>calculated.&lt;subsystem&gt;.&lt;name&gt;</c> (ticket #84; delegated to
+    /// <see cref="SensorKeys.TryParseCalculated"/>, the single source of that grammar's
+    /// acceptance rule). Strictness is the point: a near-miss key (e.g.
+    /// <c>cpu-0.package_power</c> for <c>cpu-0.package_power0</c>, or
+    /// <c>calculated.a.b.c</c> for <c>calculated.system.overall</c>) is the typo the
+    /// unknown-key warning exists to catch.
     /// </summary>
     private static bool IsValidSensorKeyShape(string key)
     {
+        if (SensorKeys.TryParseCalculated(key, out _, out _))
+        {
+            return true; // calculated scheme (ticket #84) — its own acceptance rule
+        }
+
         var roleSeparator = key.IndexOf(SensorKeys.RoleSeparator, StringComparison.Ordinal);
         if (roleSeparator <= 0)
         {

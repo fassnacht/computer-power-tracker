@@ -115,4 +115,154 @@ public class SensorKeysTests
     {
         Assert.Throws<ArgumentException>(() => SensorKeys.Build(ComponentGroup.Cpu, 0, role));
     }
+
+    // ---- calculated grammar (ticket #84): calculated.<subsystem>.<name> ----
+
+    [Theory]
+    [InlineData("system", "overall", "calculated.system.overall")]
+    [InlineData("system", "total", "calculated.system.total")]
+    [InlineData("cpu", "power", "calculated.cpu.power")]
+    [InlineData("s0", "n1", "calculated.s0.n1")]
+    public void BuildCalculated_FollowsTheDocumentedScheme(string subsystem, string name, string expected)
+    {
+        Assert.Equal(expected, SensorKeys.BuildCalculated(subsystem, name));
+    }
+
+    [Fact]
+    public void BuildCalculated_SameInput_SameKey_Deterministic()
+    {
+        Assert.Equal(
+            SensorKeys.BuildCalculated("system", "overall"),
+            SensorKeys.BuildCalculated("system", "overall"));
+    }
+
+    [Theory]
+    [InlineData("")]            // empty segment
+    [InlineData(" ")]           // whitespace
+    [InlineData("System")]      // uppercase — segments are lowercase [a-z0-9]
+    [InlineData("sys_tem")]     // underscore — deliberately excluded (discovery-sanitizer injectivity)
+    [InlineData("sys-tem")]     // dash — MQTT topic-level character, but excluded by the grammar
+    [InlineData("sys.tem")]     // dot — would add a topic level / a fourth segment
+    [InlineData("sys/tem")]     // MQTT level separator
+    [InlineData("sys+tem")]     // MQTT wildcard
+    [InlineData("sys#tem")]     // MQTT wildcard
+    [InlineData("sys tem")]     // whitespace
+    public void BuildCalculated_MalformedSegment_Throws(string segment)
+    {
+        Assert.Throws<ArgumentException>(() => SensorKeys.BuildCalculated(segment, "overall"));
+        Assert.Throws<ArgumentException>(() => SensorKeys.BuildCalculated("system", segment));
+    }
+
+    [Fact]
+    public void BuildCalculated_NullSegment_Throws()
+    {
+        Assert.Throws<ArgumentNullException>(() => SensorKeys.BuildCalculated(null!, "overall"));
+        Assert.Throws<ArgumentNullException>(() => SensorKeys.BuildCalculated("system", null!));
+    }
+
+    [Theory]
+    [InlineData("calculated.system.overall", "system", "overall")]
+    [InlineData("calculated.system.total", "system", "total")]
+    [InlineData("calculated.cpu.power", "cpu", "power")]
+    public void TryParseCalculated_AcceptsTheScheme(string key, string expectedSubsystem, string expectedName)
+    {
+        Assert.True(SensorKeys.TryParseCalculated(key, out var subsystem, out var name));
+        Assert.Equal(expectedSubsystem, subsystem);
+        Assert.Equal(expectedName, name);
+    }
+
+    [Fact]
+    public void TryParseCalculated_RoundTripsBuildCalculated()
+    {
+        var key = SensorKeys.BuildCalculated("system", "overall");
+
+        Assert.True(SensorKeys.TryParseCalculated(key, out var subsystem, out var name));
+        Assert.Equal("system", subsystem);
+        Assert.Equal("overall", name);
+        Assert.Equal(key, SensorKeys.BuildCalculated(subsystem!, name!));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("calculated")]                       // prefix alone — no segments
+    [InlineData("calculated.system")]                // two segments — name missing
+    [InlineData("calculated.system.overall.extra")]  // four segments — too many
+    [InlineData("calculated..overall")]              // empty subsystem
+    [InlineData("calculated.system.")]               // empty name
+    [InlineData("CALCULATED.system.overall")]        // prefix is case-sensitive
+    [InlineData("Calculated.system.overall")]
+    [InlineData("calculated.sys_tem.overall")]       // underscore segment — excluded
+    [InlineData("calculated.sys-tem.overall")]       // dash segment
+    [InlineData("calculated.sys.tem.overall")]       // dot inside a segment (four segments)
+    [InlineData("calculated.sys/tem.overall")]       // MQTT level separator
+    [InlineData("calculated.sys+tem.overall")]       // MQTT wildcard
+    [InlineData("calculated.sys#tem.overall")]       // MQTT wildcard
+    [InlineData("calculated.sys tem.overall")]       // whitespace
+    [InlineData("cpu-0.package_power0")]             // hardware key — the other grammar
+    [InlineData("motherboard-0.estimated_total_power")]
+    [InlineData("xcalculated.system.overall")]       // prefix must be the WHOLE first segment
+    [InlineData("calculatedx.system.overall")]
+    public void TryParseCalculated_MalformedOrForeignKey_IsRejected(string? key)
+    {
+        Assert.False(SensorKeys.TryParseCalculated(key, out var subsystem, out var name));
+        Assert.Null(subsystem);
+        Assert.Null(name);
+    }
+
+    [Fact]
+    public void CalculatedKeys_NeverCollideWithTheHardwareGrammar()
+    {
+        // The disjointness the topic scheme rests on (SensorKeys class remarks): a hardware
+        // key ALWAYS matches ^[a-z]+-[0-9]+\.[a-z0-9_]+$ (component key, dash, index, ONE
+        // dot) and no component group is named "calculated"; a calculated key ALWAYS starts
+        // with "calculated." and carries exactly TWO dots. Sample both grammars: no key of
+        // one is parseable/valid as the other, and the state topics (raw keys) can never
+        // collide.
+        var hardwareKeys = new[]
+        {
+            SensorKeys.Build(ComponentGroup.Cpu, 0, "package_power0"),
+            SensorKeys.Build(ComponentGroup.Gpu, 1, "core_power"),
+            SensorKeys.Build(ComponentGroup.Motherboard, 0, "power1"),
+            SensorKeys.Build(ComponentGroup.Storage, 2, "sata0_power"),
+            "motherboard-0.estimated_total_power", // the estimation sensor's key shape
+        };
+
+        foreach (var hardwareKey in hardwareKeys)
+        {
+            Assert.Matches("^[a-z]+-[0-9]+\\.[a-z0-9_]+$", hardwareKey);
+            Assert.False(hardwareKey.StartsWith(SensorKeys.CalculatedPrefix + SensorKeys.RoleSeparator, StringComparison.Ordinal));
+            Assert.False(SensorKeys.TryParseCalculated(hardwareKey, out _, out _));
+            Assert.Equal(1, hardwareKey.Count(c => c == '.'));
+        }
+
+        var calculatedKeys = new[]
+        {
+            SensorKeys.BuildCalculated("system", "overall"),
+            SensorKeys.BuildCalculated("cpu", "power"),
+            SensorKeys.BuildCalculated("s0", "n1"),
+        };
+
+        foreach (var calculatedKey in calculatedKeys)
+        {
+            Assert.StartsWith(SensorKeys.CalculatedPrefix + SensorKeys.RoleSeparator, calculatedKey, StringComparison.Ordinal);
+            Assert.Equal(2, calculatedKey.Count(c => c == '.'));
+            Assert.DoesNotContain(SensorKeys.InstanceSeparator, calculatedKey); // no dash — hardware levels always carry one
+            Assert.DoesNotContain(hardwareKeys, key => string.Equals(key, calculatedKey, StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public void BuildCalculated_KeyIsMqttTopicSafe()
+    {
+        // Same safety contract as the hardware grammar (Build_KeyIsAsciiAndSafeForMqttTopics):
+        // a calculated key embeds directly into ONE topic level — no level separators, no
+        // wildcards, ASCII-only.
+        var key = SensorKeys.BuildCalculated("system", "overall");
+
+        Assert.Matches("^calculated\\.[a-z0-9]+\\.[a-z0-9]+$", key);
+        Assert.DoesNotContain('/', key);
+        Assert.DoesNotContain('+', key);
+        Assert.DoesNotContain('#', key);
+    }
 }

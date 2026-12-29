@@ -574,6 +574,70 @@ public class FilterServiceTests
         Assert.Contains("not a valid sensor key", diagnostic.Message, StringComparison.Ordinal);
     }
 
+    // ---- calculated override keys (ticket #84) ----
+
+    [Theory]
+    [InlineData("calculated.system.overall")] // valid calculated shape — this machine does not report it (yet)
+    [InlineData("calculated.cpu.power")]
+    public void UnknownOverrideKey_CalculatedShape_WarnsAsUnmatched(string key)
+    {
+        // The calculated grammar (calculated.<subsystem>.<name>) is a VALID key shape since
+        // #84 — an override for it gets the "matched no sensor" nudge, NOT the "invalid key"
+        // one (the override applies wherever the sensor is reported).
+        var options = WithFilters(f => f.Overrides[key] = Override(enabled: false));
+
+        var result = FilterService.Filter([CpuPower], options);
+
+        Assert.Single(result.Sensors); // the override changed nothing
+        var diagnostic = Assert.Single(result.Diagnostics, d => d.Level == FilterDiagnosticLevel.Warning);
+        Assert.Equal("filter:override-key-unmatched:" + key, diagnostic.ConditionKey);
+        Assert.Contains("matched no sensor", diagnostic.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("calculated")]                       // prefix alone — no segments
+    [InlineData("calculated.system")]                // two segments — name missing
+    [InlineData("calculated.a.b.c")]                 // four segments — too many
+    [InlineData("calculated..overall")]              // empty subsystem
+    [InlineData("calculated.system.")]               // empty name
+    [InlineData("CALCULATED.system.overall")]        // prefix is case-sensitive
+    [InlineData("calculated.sys_tem.overall")]       // underscore segment — excluded by the grammar
+    [InlineData("calculated.sys-tem.overall")]       // dash segment
+    [InlineData("calculated.sys tem.overall")]       // whitespace
+    public void UnknownOverrideKey_MalformedCalculatedShape_WarnsAsInvalid(string key)
+    {
+        // Near-miss calculated keys are the typos the strict grammar exists to catch —
+        // rejected like malformed hardware keys (the invalid-key message names BOTH schemes).
+        var options = WithFilters(f => f.Overrides[key] = Override(enabled: false));
+
+        var result = FilterService.Filter([CpuPower], options);
+
+        Assert.Single(result.Sensors);
+        var diagnostic = Assert.Single(result.Diagnostics, d => d.Level == FilterDiagnosticLevel.Warning);
+        Assert.Equal("filter:override-key-invalid:" + key, diagnostic.ConditionKey);
+        Assert.Contains("not a valid sensor key", diagnostic.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void OverrideOnCalculatedSensor_ResolvesNormally_DedupLeavesItAlone()
+    {
+        // A calculated sensor in the raw set (the test-feed shape — see EndToEndTestDoubles):
+        // overrides fold into it like any other sensor, and dedup rule D1 never touches it
+        // (the name carries no CPU-power marker; a calculated sensor is not a hardware
+        // channel double-counting a CPU power source).
+        var calculated = Sensor("calculated.system.overall", ComponentGroup.Motherboard, SensorType.Power, 42.0, "System Overall Power");
+        var options = WithFilters(f => f.Overrides["calculated.system.overall"] = Override(name: "  Overall (E2E)  ", multiplier: 2.0));
+
+        var result = FilterService.Filter([CpuPower, calculated], options);
+
+        Assert.Equal(2, result.Sensors.Count); // D1: the calculated sensor survives next to the CPU power source
+        Assert.Empty(result.Diagnostics);
+        var resolved = result.Sensors.Single(s => s.Key == "calculated.system.overall");
+        Assert.Equal("Overall (E2E)", resolved.Name); // trimmed, folded
+        Assert.Equal(84.0, resolved.Value); // 42.0 × 2.0
+        Assert.Equal(SensorKind.Hardware, resolved.Kind); // the filter never reads the kind — it passes through untouched
+    }
+
     [Fact]
     public void OverrideKeyMatchingADroppedSensor_IsNotUnknown()
     {

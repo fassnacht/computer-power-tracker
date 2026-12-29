@@ -87,11 +87,25 @@ public static class HaDiscoveryConfigBuilder
     /// matcher accepts — <c>[a-zA-Z0-9_-]</c> (HA core <c>mqtt/discovery.py</c>,
     /// <c>TOPIC_MATCHER</c>): every character outside the class becomes <c>_</c>.
     /// <para>
-    /// On the real grammar this is effectively a <c>.</c>→<c>_</c> replacement and
-    /// therefore COLLISION-FREE for sensor keys: a key carries exactly one <c>.</c>
-    /// separator (<see cref="SensorKeys"/> scheme <c>&lt;component&gt;-&lt;index&gt;.&lt;role&gt;</c>,
-    /// role slugs are <c>[a-z0-9_]</c>), so two distinct keys can never map to the same
-    /// sanitized form. For the host level the input is already MQTT-topic-sanitized
+    /// On the real grammar this is effectively a <c>.</c>→<c>_</c> replacement and therefore
+    /// COLLISION-FREE across the whole key space (pinned by tests):
+    /// <list type="bullet">
+    /// <item><description><b>Hardware keys</b> (<c>&lt;component&gt;-&lt;index&gt;.&lt;role&gt;</c>,
+    /// role slugs <c>[a-z0-9_]</c>) carry exactly ONE <c>.</c>; component keys contain no
+    /// <c>_</c>, so the sanitized form re-splits uniquely at the first <c>_</c> after the
+    /// <c>&lt;component&gt;-&lt;index&gt;</c> prefix — two distinct hardware keys never map
+    /// to the same sanitized form.</description></item>
+    /// <item><description><b>Calculated keys</b> (ticket #84: <c>calculated.&lt;subsystem&gt;.&lt;name&gt;</c>)
+    /// carry TWO dots — and their segments are <c>[a-z0-9]</c>, deliberately WITHOUT <c>_</c>
+    /// (see <see cref="SensorKeys"/>): with underscore-free segments the sanitized form
+    /// <c>calculated_&lt;subsystem&gt;_&lt;name&gt;</c> re-splits uniquely at the first <c>_</c>
+    /// after the prefix, so no ambiguous pair like <c>calculated.a_b.c</c> vs
+    /// <c>calculated.a.b_c</c> (both → <c>calculated_a_b_c</c>) can exist.</description></item>
+    /// <item><description><b>Cross-grammar</b>: a sanitized hardware level ALWAYS contains
+    /// <c>-</c> (the component-index separator); a sanitized calculated level NEVER does
+    /// (prefix + <c>[a-z0-9]</c> segments) — the two families are disjoint.</description></item>
+    /// </list>
+    /// For the host level the input is already MQTT-topic-sanitized
     /// (<see cref="MqttTopicLayout.SanitizeHostSegment"/>: <c>[a-z0-9._-]</c>) — only a
     /// pathological hostname pair differing SOLELY in <c>.</c> vs <c>_</c> would share a
     /// node_id; that edge is accepted, because the alternative (dotted topics) breaks

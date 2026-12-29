@@ -61,6 +61,17 @@ namespace Cpt.Tests.Diagnose;
 /// contract pins the AGREEMENT and the current derivation, which is what catches the drift
 /// in either direction (one side re-admitting temp-only membership, or dropping V×I membership).
 /// </para>
+/// <para>
+/// Note on calculated keys (#84): the <c>calculated.&lt;subsystem&gt;.&lt;name&gt;</c> key
+/// shape is deliberately OUTSIDE this mirror contract — calculated sensors are derived
+/// readings (formula engine #86 / test feed), produced by NEITHER the collectors NOR the
+/// diagnose probes, so the collector-vs-dry-run key space never carries them and the diff
+/// below is unaffected by the new grammar. The calculated contract is pinned where the
+/// shape lives (SensorKeysTests), on the publication surfaces it flows through
+/// (MqttTopicLayoutTests / HaDiscoveryConfigBuilderTests / FilterServiceTests) and in the
+/// end-to-end test feed (EndToEndPipelineTests); if a future ticket ever makes a probe
+/// claim calculated keys, THIS is the test that must grow the row.
+/// </para>
 /// </summary>
 public class MirrorContractTests
 {
