@@ -46,6 +46,39 @@ public class LhmHardwareMonitorTests
         monitor.Close(); // nothing to close — must not throw
     }
 
+    [Fact]
+    public void Ring0DriverInstalled_NeverThrows_AndIsStableAcrossCalls()
+    {
+        // Contract on every OS (ticket #53): the detection never throws, and repeated
+        // reads agree (LHM caches the registry check in its static constructor; a failing
+        // detection degrades to null every time). On Windows the value is true/false —
+        // the collector warns only on false; the OS-specific expectations live below.
+        var monitor = new LhmHardwareMonitor();
+        try
+        {
+            var first = monitor.Ring0DriverInstalled;
+            var second = monitor.Ring0DriverInstalled;
+            Assert.Equal(first, second);
+        }
+        finally
+        {
+            monitor.Close();
+        }
+    }
+
+    [NonWindowsFact]
+    public void Ring0DriverInstalled_OffWindows_IsNull()
+    {
+        // The LHM assembly cannot load off-Windows — the driver-health signal is not
+        // applicable there (null = unknown/not-applicable → the collector never warns
+        // on a non-Windows host).
+        var monitor = new LhmHardwareMonitor();
+
+        Assert.Null(monitor.Ring0DriverInstalled);
+
+        monitor.Close();
+    }
+
     [NonWindowsFact]
     public void Open_OnNonWindows_ReportsUnsupported_AndReadsEmpty()
     {

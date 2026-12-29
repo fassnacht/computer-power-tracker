@@ -70,6 +70,8 @@ Sources checked:
 - **Windows:** LibreHardwareMonitor availability (with the reported reason when it cannot
   load — VMs and non-admin accounts are the common cases), per-node power sensors, and
   battery presence (informational; a WMI-based system-info fallback is planned, #36).
+  CPU-side sensors additionally need the PawnIO ring0 driver — see
+  [Windows requirements](#windows-cpu-power-sensors-need-the-pawnio-driver).
 
 When several one-shot modes are combined, `--help` wins over `--diagnose`, which wins over
 `--list-sensors`.
@@ -153,6 +155,21 @@ Every release also ships prebuilt binaries plus a `SHA256SUMS.txt` covering all 
 grep computer-power-tracker-linux-x64 SHA256SUMS.txt | sha256sum -c -        # Linux
 grep computer-power-tracker-linux-x64 SHA256SUMS.txt | shasum -a 256 -c -   # macOS/BSD
 ```
+
+### Windows: CPU power sensors need the PawnIO driver
+
+The Windows collector reads CPU-side power sensors through **PawnIO** — a ring0 kernel
+driver that the bundled LibreHardwareMonitor (≥ 0.9.5) depends on for CPU sensor reads
+(AMD Zen MSR/SMN, Intel MSR). CPT deliberately does **not** bundle or install any kernel
+driver itself.
+
+Without PawnIO, CPU power readings come back as 0 W (LibreHardwareMonitor zero-fills the
+failed reads) or are unavailable — CPT detects this and logs one warning per process.
+GPU power is unaffected (it rides the user-mode ADL/NVAPI paths).
+
+**Remedy:** install [PawnIO](https://pawnio.eu) — the official edition is digitally
+signed — or run the LibreHardwareMonitor GUI once: it prompts to install PawnIO on
+first start.
 
 ## Building from source
 

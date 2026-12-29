@@ -12,8 +12,9 @@ namespace Cpt.Tests.Collectors.Windows;
 /// component group; temperature/fan/voltage sensors are no longer collected), the
 /// stable-instance-index rules (read success must not shift keys), the graceful
 /// degradation policy (unavailable monitor, missing/non-finite/negative values, failed
-/// hardware refreshes — each logged once at Debug), the component toggles and the
-/// debug-once logging policy. No real hardware is touched on any OS.
+/// hardware refreshes — each logged once at Debug), the component toggles, the debug-once
+/// logging policy and the PawnIO driver-health warning (ticket #53 — once per process at
+/// Warning level, warn-only). No real hardware is touched on any OS.
 /// </summary>
 public class LhmCollectorTests
 {
@@ -28,6 +29,9 @@ public class LhmCollectorTests
 
     private static IReadOnlyList<(LogLevel Level, string Message)> DebugEntries(CapturingLogger<LhmCollector> logger) =>
         logger.Entries.Where(entry => entry.Level == LogLevel.Debug).ToList();
+
+    private static IReadOnlyList<(LogLevel Level, string Message)> WarnEntries(CapturingLogger<LhmCollector> logger) =>
+        logger.Entries.Where(entry => entry.Level == LogLevel.Warning).ToList();
 
     private static CollectorOptions WithDisabledGroups(params ComponentGroup[] groups)
     {
@@ -385,6 +389,133 @@ public class LhmCollectorTests
         cts.Cancel();
 
         await Assert.ThrowsAsync<OperationCanceledException>(() => collector.ReadAsync(cts.Token));
+    }
+
+    // ---- PawnIO driver-health warning (ticket #53, F1) — via the fake seam, no LHM call.
+
+    [Fact]
+    public async Task ReadAsync_Ring0DriverAbsent_WarnsOnceWithInstallGuidance_AndNeverSuppresses()
+    {
+        // The maintainer's machine (ticket #53): PawnIO absent + CPU hardware present —
+        // LHM zero-fills the CPU reads. Warn-only contract: exactly ONE Warning line per
+        // process (two cycles here) carrying the install remedy, and the (fabricated)
+        // sensors are still published — suppression is F2a/upstream territory, never here.
+        var monitor = new FakeHardwareMonitor(
+            hardware:
+            [
+                HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/amdcpu/0", "AMD Ryzen 7 5800X",
+                    HardwareFixture.Power("/amdcpu/0/power/0", "CPU Package Power", 0.0)), // the fabricated read
+            ],
+            ring0DriverInstalled: false);
+        var (collector, logger) = Create(monitor);
+
+        Assert.Single(await collector.ReadAsync());
+        Assert.Single(await collector.ReadAsync()); // second cycle: still no suppression, no repeat
+
+        var warning = Assert.Single(WarnEntries(logger)); // once per process — and at Warning level
+        Assert.Contains("PawnIO", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("0 W", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("https://pawnio.eu", warning.Message, StringComparison.Ordinal);
+        Assert.Contains("install", warning.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("GUI", warning.Message, StringComparison.Ordinal); // the LHM-GUI prompt alternative
+    }
+
+    [Fact]
+    public async Task ReadAsync_Ring0DriverPresent_DoesNotWarn()
+    {
+        // Installed → nothing to report, even with CPU hardware present.
+        var monitor = new FakeHardwareMonitor(
+            hardware:
+            [
+                HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/amdcpu/0", "AMD Ryzen 7 5800X",
+                    HardwareFixture.Power("/amdcpu/0/power/0", "CPU Package Power", 58.0)),
+            ],
+            ring0DriverInstalled: true);
+        var (collector, logger) = Create(monitor);
+
+        Assert.Single(await collector.ReadAsync());
+        Assert.Empty(WarnEntries(logger));
+    }
+
+    [Fact]
+    public async Task ReadAsync_Ring0DriverUnknown_DoesNotWarn()
+    {
+        // null (the fake's default) = unknown/not-applicable (off-Windows, detection
+        // failure): the collector must not warn on a guess — no false alarms.
+        var monitor = new FakeHardwareMonitor(
+            hardware:
+            [
+                HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/amdcpu/0", "AMD Ryzen 7 5800X",
+                    HardwareFixture.Power("/amdcpu/0/power/0", "CPU Package Power", 58.0)),
+            ]);
+        var (collector, logger) = Create(monitor);
+
+        await collector.ReadAsync();
+        Assert.False(monitor.Ring0DriverInstalled.HasValue); // the test really injects "unknown"
+        Assert.Empty(WarnEntries(logger));
+    }
+
+    [Fact]
+    public async Task ReadAsync_Ring0DriverAbsent_CpuGroupDisabled_DoesNotWarn()
+    {
+        // The cpu group is off in the config: no CPU power is collected, so the missing
+        // driver fabricates nothing CPT publishes — no warning.
+        var monitor = new FakeHardwareMonitor(
+            hardware:
+            [
+                HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/amdcpu/0", "AMD Ryzen 7 5800X",
+                    HardwareFixture.Power("/amdcpu/0/power/0", "CPU Package Power", 0.0)),
+                HardwareFixture.Hardware(MonitorHardwareKind.Gpu, "/gpu-nvidia/0", "NVIDIA GeForce RTX 4090",
+                    HardwareFixture.Power("/gpu-nvidia/0/power/0", "GPU Package", 250.0)),
+            ],
+            ring0DriverInstalled: false);
+        var (collector, logger) = Create(monitor, WithDisabledGroups(ComponentGroup.Cpu));
+
+        await collector.ReadAsync();
+        Assert.Empty(WarnEntries(logger));
+    }
+
+    [Fact]
+    public async Task ReadAsync_Ring0DriverAbsent_NoCpuHardwarePresent_DoesNotWarn()
+    {
+        // Driver absent + cpu group enabled, but the snapshot carries no CPU node:
+        // nothing CPU-side is read (or fabricated), so there is nothing to warn about.
+        var monitor = new FakeHardwareMonitor(
+            hardware:
+            [
+                HardwareFixture.Hardware(MonitorHardwareKind.Gpu, "/gpu-nvidia/0", "NVIDIA GeForce RTX 4090",
+                    HardwareFixture.Power("/gpu-nvidia/0/power/0", "GPU Package", 250.0)),
+            ],
+            ring0DriverInstalled: false);
+        var (collector, logger) = Create(monitor);
+
+        await collector.ReadAsync();
+        Assert.Empty(WarnEntries(logger));
+    }
+
+    [Fact]
+    public async Task ReadAsync_Ring0DriverWarning_StaysOncePerProcess_AcrossDetectionFlips()
+    {
+        // Once per process: absent → warn; later cycles (driver installed, then absent
+        // again) add nothing — the condition key stays deduplicated for the collector's
+        // lifetime, and an "all clear" is never emitted either (the driver state is not
+        // re-announced).
+        var monitor = new FakeHardwareMonitor(
+            hardware:
+            [
+                HardwareFixture.Hardware(MonitorHardwareKind.Cpu, "/amdcpu/0", "AMD Ryzen 7 5800X",
+                    HardwareFixture.Power("/amdcpu/0/power/0", "CPU Package Power", 0.0)),
+            ],
+            ring0DriverInstalled: false);
+        var (collector, logger) = Create(monitor);
+
+        await collector.ReadAsync(); // absent → warns
+        monitor.Ring0DriverInstalled = true;
+        await collector.ReadAsync(); // installed → silent
+        monitor.Ring0DriverInstalled = false;
+        await collector.ReadAsync(); // absent again → still silent (dedup by condition key)
+
+        Assert.Single(WarnEntries(logger));
     }
 
     [Fact]

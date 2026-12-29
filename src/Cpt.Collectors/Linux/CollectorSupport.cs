@@ -68,6 +68,47 @@ internal sealed class DebugOnceLogger
     }
 }
 
+/// <summary>
+/// Warning-level sibling of <see cref="DebugOnceLogger"/> (ticket #53): emits each distinct
+/// <paramref name="conditionKey"/> at most once per collector instance (collectors are DI
+/// singletons, so "per instance" is "per process") — same dedup policy, but at
+/// <see cref="LogLevel.Warning"/>. For conditions the operator must see without debug
+/// logging (e.g. a missing kernel driver that makes LibreHardwareMonitor fabricate sensor
+/// readings): the Debug-once policy would hide them, and a per-cycle Warning would spam.
+/// </summary>
+internal sealed class WarningOnceLogger
+{
+    private readonly ILogger _logger;
+    private readonly HashSet<string> _loggedConditions = new(StringComparer.Ordinal);
+    private readonly Lock _lock = new();
+
+    public WarningOnceLogger(ILogger logger)
+    {
+        ArgumentNullException.ThrowIfNull(logger);
+        _logger = logger;
+    }
+
+    /// <summary>
+    /// Logs <paramref name="message"/> (Serilog template + args, formatted only when warning
+    /// is enabled) the first time <paramref name="conditionKey"/> is seen; later calls are
+    /// no-ops.
+    /// </summary>
+    public void Log(string conditionKey, string message, params object[] args)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(conditionKey);
+
+        lock (_lock)
+        {
+            if (!_loggedConditions.Add(conditionKey))
+            {
+                return;
+            }
+        }
+
+        _logger.LogWarning(message, args);
+    }
+}
+
 /// <summary>Shared sysfs device-name checks (deduplicated between the hwmon and gpu collectors, review n2).</summary>
 internal static class SysFsDeviceNames
 {

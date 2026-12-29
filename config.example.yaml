@@ -46,6 +46,11 @@ collector:
   interval_seconds: 10
   # Demo/test mode: emits a deterministic set of fake sensors
   fake_hardware: false
+  # Windows: CPU-side power sensors need the PawnIO ring0 driver — a dependency of the
+  # bundled LibreHardwareMonitor (>= 0.9.5) that CPT deliberately does NOT bundle or
+  # install itself. Without it, CPU power reads 0 (CPT warns once per process). Install
+  # PawnIO from https://pawnio.eu or run the LibreHardwareMonitor GUI once to be
+  # prompted; GPU power is unaffected.
 
   # Level 1: component groups (coarse on/off)
   components:
