@@ -32,16 +32,21 @@ namespace Cpt.Tests.EndToEnd;
 /// <para>
 /// <b>Timing posture (the repo's hard-won convention — ticket #61's flake classes):</b>
 /// every wait is cycle-count-driven — broker-side state groups (one shared timestamp = one
-/// sampling cycle), the collector's attempted-read count, or the broker-side capture of
-/// the FIFO-LAST discovery config (the estimate config is the startup burst's last
-/// message — its capture implies every prior config was captured AND the drain queue is
-/// empty: the deterministic settle signal; the drain's pending count empties one
-/// publish-round-trip BEFORE the last capture, so it is NOT a settle signal — it only
-/// settles the steady-state test's no-new-configs-expected checks). The sampling interval
-/// is the config-validated minimum (1 s), the first cycle runs immediately at startup; no
-/// assertion depends on wall-clock pacing. The episode arithmetic of every wait is traced
-/// in the comments (the shape of <c>SamplingWorkerWarningDedupTests</c> / the #42
-/// integration test).
+/// sampling cycle), the collector's attempted-read count, or broker-side discovery-burst
+/// state. The startup discovery burst is SIZE-NONDETERMINISTIC (the connect-vs-cycle-1
+/// race): the first connect re-publishes ALL tracked configs (ticket #5), so the burst is
+/// the 5 fresh configs when the connect wins it, or 10 (every config twice) when cycle 1's
+/// TrackBatch wins — a count-sensitive settle signal must not assume either size, and the
+/// first estimate-config capture is NOT a full-burst signal (in the 10-config burst the
+/// estimate topic is captured twice — the first capture lands mid-burst). The
+/// full-burst settle is the drain-empty state PLUS the broker-side total-count
+/// discriminator (5 or 10): the drain dequeues a config BEFORE awaiting its publish, so
+/// "pending count == 0" alone empties one publish-round-trip BEFORE the last capture and
+/// is NOT a settle signal on its own — it only settles the steady-state test's
+/// no-new-configs-expected checks. The sampling interval is the config-validated minimum
+/// (1 s), the first cycle runs immediately at startup; no assertion depends on
+/// wall-clock pacing. The episode arithmetic of every wait is traced in the comments (the
+/// shape of <c>SamplingWorkerWarningDedupTests</c> / the #42 integration test).
 /// </para>
 /// <para>
 /// <b>Scenarios:</b>
@@ -91,22 +96,22 @@ public class EndToEndPipelineTests
         // PeriodicTimer fires its first tick right away); a complete cycle is a group of 5
         // states sharing ONE timestamp (4 measured sensors + the estimation sensor).
         //
-        // The discovery-settle conjunct is the broker-side FIFO-LAST signal, NOT the
-        // drain's pending count: the drain dequeues a config BEFORE awaiting its publish,
-        // so "pending count == 0" is observable one publish-round-trip before the last
-        // config's broker-side capture — a ~ms window against the 10 ms poll grid, the
-        // load-dependent flake class #61 tracks. The estimate config is the FIFO-LAST
-        // message of the startup burst (SamplingWorker appends the estimate last; the
-        // single-consumer FIFO drain publishes it last), so its CAPTURE implies every
-        // prior config was captured AND the queue is empty. (The #42-style ">= 2 configs
-        // per topic" fix does NOT transfer here: the startup config count is
-        // nondeterministic — 5 vs 10, the connect-vs-cycle-1 race — which is exactly why
-        // the FIFO-last ESTIMATE signal, not a per-topic count, is the right one.)
+        // The discovery conjunct is the broker-side estimate-config capture: cycle 1's
+        // discovery configs have flowed. That is all THIS test needs — every discovery
+        // assertion below is a per-topic contract check on `.First(...)` (count-
+        // insensitive: a duplicated config is invisible to them), never a count
+        // invariance. It is NOT a full-burst settle signal, though: the startup burst is
+        // size-nondeterministic (the connect-vs-cycle-1 race — 5 configs, or 10 when the
+        // first connect re-queues all tracked configs; the estimate topic is then captured
+        // TWICE and its FIRST capture lands mid-burst). The outage test's per-topic
+        // snapshot therefore settles on the drain-empty + total-discriminator condition
+        // instead (phase A there). (The #42-style ">= 2 configs per topic" fix does NOT
+        // transfer here either: the startup config count is nondeterministic — 5 vs 10.)
         await SamplingTestDoubles.WaitUntilAsync(
             () => GroupedCycles(broker).Any(group => group.Count == PublishedKeys.Length)
                  && broker.CapturedDiscovery.Any(message => message.Topic == DiscoveryTopicOf(EstimateKey)),
             timeoutMilliseconds: 5000,
-            because: "cycle 1 (4 measured sensors + the estimate) should reach the broker, and the FIFO-last estimate config's capture implies every discovery config of the burst was captured");
+            because: "cycle 1 (4 measured sensors + the estimate) should reach the broker, and cycle 1's discovery configs should be flowing broker-side");
 
         // --- Cycle 1's state payloads: the full contract per sensor. ---
         var cycle1 = GroupedCycles(broker).First(group => group.Count == PublishedKeys.Length);
@@ -264,18 +269,54 @@ public class EndToEndPipelineTests
         var broker = pipeline.Broker;
         var collector = pipeline.Collector;
 
-        // PHASE A — complete collection (cycle 1 + settled discovery): the per-topic
-        // config counts are snapshotted for the outage-phase invariance check. The
-        // settle conjunct is the broker-side FIFO-LAST estimate capture (same rationale
-        // as scenario 1's cycle-1 wait): the drain's pending count empties one
-        // publish-round-trip BEFORE the last config's broker-side capture — the snapshot
-        // below must not undercount the estimate topic by 1 (the invariance check
-        // compares every topic's count against it).
+        // PHASE A — complete collection (cycle 1) + the FULLY CAPTURED startup discovery
+        // burst: the per-topic config counts are snapshotted for the outage-phase
+        // invariance check, so the settle signal must guarantee that EVERY burst config
+        // reached the broker. The burst SIZE is nondeterministic (the connect-vs-cycle-1
+        // race): the first connect wins → its re-publish-on-connect re-queue sees an
+        // empty tracked set → the burst is the 5 fresh configs (estimate last); cycle 1's
+        // TrackBatch wins → the connect re-queues all 5 tracked configs → the burst is 10
+        // (every config twice — the same double-publish the #42 integration test pins as
+        // its deterministic baseline). The estimate-capture signal is NOT a full-burst
+        // settle for the 10-config burst: the estimate topic is captured TWICE and its
+        // FIRST capture (burst position 5) lands while the re-queue tail is still in
+        // flight — a mid-burst snapshot undercounts, and the quiet-window invariance
+        // check then fails on the tail landing (the captured #61 flake: Expected 1,
+        // Actual 2).
+        //
+        // Burst-size-agnostic settle: the drain is single-consumer FIFO and awaits each
+        // publish before dequeuing the next, and the broker-side capture precedes the
+        // client's publish-await resumption (PUBACK) — so "PendingConfigCount == 0"
+        // leaves at most the LAST config in flight (everything before it captured). The
+        // total-count discriminator closes that one-round-trip gap: a drain-empty
+        // mid-burst snapshot reads total 4 (5-config case: the estimate in flight) or 9
+        // (10-config case: the last re-queue in flight) — neither 5 nor 10 — while
+        // total == 5 or == 10 with the drain empty means the WHOLE burst is captured.
+        // Accepted residual (review N1 — strictly narrower than the flake this
+        // replaces): the enumeration assumes the whole burst is enqueued when the drain
+        // idles. One narrow interleaving breaks that: the drain finishing all 5 fresh
+        // publishes BEFORE the connect thread enqueues its re-queue (the µs-scale
+        // pure-CPU window preempted longer than 5 PUBACK round-trips, poll tick inside)
+        // leaves a drain-empty total-5 snapshot on the FIRST HALF of a 10-burst — the
+        // settle can pass there, and the late tail then reproduces the captured
+        // signature (the test fails loudly; never a silently wrong assertion). Pre-fix,
+        // by contrast, the signal fired mid-burst DETERMINISTICALLY in the dominant
+        // 14/15 case; post-fix 0/25 under load. A reconnect-class burst (15 configs)
+        // fails loud on the timeout instead — #61 watch item.
+        // Nothing can arrive after the burst (every key is tracked → later cycles queue
+        // no fresh configs; the outage freezes removals), so the snapshot below is the
+        // final pre-outage state. The cycle-1 state group stays as the phase-B
+        // arithmetic anchor (FailReads is set only after cycle 1 reached the broker).
         await SamplingTestDoubles.WaitUntilAsync(
-            () => GroupedCycles(broker).Any(group => group.Count == PublishedKeys.Length)
-                 && broker.CapturedDiscovery.Any(message => message.Topic == DiscoveryTopicOf(EstimateKey)),
+            () =>
+            {
+                var capturedDiscovery = broker.CapturedDiscovery.Count; // ONE consistent broker-side read
+                return GroupedCycles(broker).Any(group => group.Count == PublishedKeys.Length)
+                     && pipeline.Discovery.PendingConfigCount == 0
+                     && (capturedDiscovery == PublishedKeys.Length || capturedDiscovery == 2 * PublishedKeys.Length);
+            },
             timeoutMilliseconds: 5000,
-            because: "cycle 1 should publish, and the FIFO-last estimate config's capture implies the whole discovery burst was captured (the snapshot must be complete)");
+            because: "cycle 1 should publish, and the discovery burst should be FULLY captured broker-side (drain empty + total 5 or 10) — the snapshot must be complete whichever side the connect-vs-cycle-1 race produced");
         var configsPerTopic = broker.CapturedDiscovery
             .GroupBy(message => message.Topic)
             .ToDictionary(group => group.Key, group => group.Count());
