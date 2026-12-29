@@ -11,6 +11,18 @@ namespace Cpt.Host.Diagnose;
 /// and NVIDIA via <c>nvidia-smi</c> (presence answered by a PATH lookup — no spawn —;
 /// readability by one <c>power.draw</c> query through the injectable <see cref="IProcessRunner"/>).
 /// <para>
+/// <b>Driver-aware reporting (ticket #64):</b> radeon and amdgpu are both PCI <c>0x1002</c>,
+/// so the card label and the missing-power reason are taken from the hwmon chip name the
+/// driver registers — amdgpu → <c>"amdgpu"</c>, radeon → <c>"radeon"</c> (#32 verified
+/// shapes; a card without chip-name evidence gets the vendor-level <c>"(AMD)"</c> label,
+/// never an unearned driver claim). nouveau cards (PCI <c>0x10de</c> + a <c>"nouveau"</c>
+/// hwmon chip — the proprietary driver registers no hwmon chip, so that evidence is
+/// unambiguous) are surfaced as <c>PresentNotCollected</c> lines carrying the #32
+/// documented-gap reason. These lines are REPORTING only: they contribute no keys and
+/// consume no instance index (the collector never discovers 0x10de — the mirror contract
+/// holds), and a 0x10de card without a nouveau chip is left to the nvidia-smi path.
+/// </para>
+/// <para>
 /// <b>Keys mirror <c>GpuCollector</c></b> (duplicated standalone in this area per the
 /// ownership boundary): instance indices run over AMD cards first (sorted card order — each
 /// card occupies its index even when unreadable, for stable keys), then NVIDIA GPUs in
@@ -34,6 +46,16 @@ public sealed class LinuxGpuProbe : IDiagnoseProbe
 {
     private const string DrmPath = "class/drm";
     private const string AmdVendorId = "0x1002";
+    private const string NouveauVendorId = "0x10de"; // NVIDIA Corp — a nouveau-bound card carries a 'nouveau' hwmon chip
+    private const string NouveauChipName = "nouveau"; // the hwmon chip the nouveau driver registers (#32 verified shape)
+    private const string RadeonChipName = "radeon"; // the hwmon chip the radeon driver registers (#32 verified shape)
+    private const string AmdVendorFallbackLabel = "AMD"; // vendor-level label when no hwmon chip names the driver
+
+    /// <summary>The #32 documented-gap reason carried by every nouveau source line (ticket #64).</summary>
+    private const string NouveauGapDetail =
+        "GPU power via the nouveau driver is deliberately not collected — a known gap (ticket #32): "
+        + "the power channel exists only on iccsense cards, and nvidia-smi needs the proprietary driver, which cannot run alongside nouveau.";
+
     private const string NvidiaSmiExecutable = "nvidia-smi";
 
     private static readonly IReadOnlyList<string> NvidiaSmiArguments =
@@ -81,26 +103,36 @@ public sealed class LinuxGpuProbe : IDiagnoseProbe
         var sources = new List<DiagnoseSource>();
         var instance = 0; // collector rule: AMD cards first (sorted), NVIDIA rows continue the numbering
 
-        // ---- AMD (sysfs) ----
+        // ---- Card discovery (sysfs, one pass): AMD (0x1002) and nouveau (0x10de + a
+        // 'nouveau' hwmon chip); every other vendor belongs to the nvidia-smi path below.
         var drmEntries = _sysfs.ListDirectory(DrmPath);
-        var amdCards = drmEntries is null ? [] : DiscoverAmdCards(drmEntries);
+        List<string> amdCards = [];
+        List<string> nouveauCards = [];
+        if (drmEntries is not null)
+        {
+            (amdCards, nouveauCards) = DiscoverCards(drmEntries);
+        }
+
+        // ---- AMD reporting — the key derivation is byte-identical to GpuCollector (ticket
+        // #64 changes labels/reasons only); each card occupies its index even when unreadable.
         var amdReadable = 0;
         foreach (var cardPath in amdCards)
         {
+            var chip = ResolveHwmonChipName(cardPath); // driver evidence for label + reason (#64)
             var powerFile = FindAmdPowerFile(cardPath);
             if (powerFile is null)
             {
                 sources.Add(new DiagnoseSource(
-                    CardLabel(cardPath),
+                    CardLabel(cardPath, chip),
                     DiagnoseSourceStatus.PresentNotReadable,
-                    "amdgpu card present, but no readable power input (power1_average / power1_input / device/power1_average missing, unreadable or negative).",
+                    DescribeMissingPower(chip),
                     []));
             }
             else
             {
                 amdReadable++;
                 sources.Add(new DiagnoseSource(
-                    CardLabel(cardPath),
+                    CardLabel(cardPath, chip),
                     DiagnoseSourceStatus.Readable,
                     $"{powerFile.Value.File} readable (averaged power preferred; instantaneous as fallback).",
                     [$"gpu-{instance.ToString(CultureInfo.InvariantCulture)}.core_power"]));
@@ -109,22 +141,46 @@ public sealed class LinuxGpuProbe : IDiagnoseProbe
             instance++; // the card occupies its index even when unreadable (stable keys)
         }
 
+        // ---- nouveau reporting (ticket #64): surfaced lines ONLY — no keys and no instance
+        // index (GpuCollector never discovers 0x10de, so the dry-run key space is untouched;
+        // mirror contract). The detail carries the #32 documented-gap reason.
+        foreach (var cardPath in nouveauCards)
+        {
+            sources.Add(new DiagnoseSource(
+                CardLabel(cardPath, NouveauChipName),
+                DiagnoseSourceStatus.PresentNotCollected,
+                NouveauGapDetail,
+                []));
+        }
+
         // ---- NVIDIA (nvidia-smi) ----
         var nvidia = await ProbeNvidiaAsync(instance, sources, cancellationToken).ConfigureAwait(false);
 
-        var verdict = BuildVerdict(drmEntries, amdCards.Count, amdReadable, nvidia);
+        var verdict = BuildVerdict(drmEntries, amdCards.Count, amdReadable, nouveauCards.Count, nvidia);
         return new DiagnoseSection(SectionTitle, verdict, sources);
     }
 
     /// <summary>
-    /// <c>class/drm</c> card directories (exactly <c>card&lt;digits&gt;</c>) whose PCI vendor
-    /// id identifies an AMD device, in sorted order (mirrors GpuCollector.DiscoverAmdCards).
-    /// Cards without a vendor file cannot be identified and are skipped (the collector skips
-    /// them too); non-AMD cards are covered by the nvidia-smi path.
+    /// One pass over the <c>class/drm</c> card directories (exactly <c>card&lt;digits&gt;</c>,
+    /// ordinal-sorted → stable order), split by PCI vendor (ticket #64):
+    /// <list type="bullet">
+    /// <item><description><b>AMD</b> (<c>0x1002</c>) — mirrors GpuCollector.DiscoverAmdCards
+    /// exactly: a radeon card IS an AMD card as far as the key derivation goes (it is
+    /// discovered and occupies its instance index); the hwmon chip name feeds only the
+    /// report (label + reason), never the keys.</description></item>
+    /// <item><description><b>nouveau</b> (<c>0x10de</c> + a hwmon chip named <c>nouveau</c>)
+    /// — surfaced as a deliberately-not-collected line (#32 gap). The chip name is the
+    /// binding evidence: only nouveau registers a <c>nouveau</c> hwmon chip — under the
+    /// proprietary driver the card has no hwmon chip and belongs to the nvidia-smi path
+    /// (the drivers are mutually exclusive).</description></item>
+    /// </list>
+    /// Cards of other vendors are left to the nvidia-smi path; cards without a vendor file
+    /// cannot be identified and are skipped (the collector skips them too).
     /// </summary>
-    private List<string> DiscoverAmdCards(string[] drmEntries)
+    private (List<string> Amd, List<string> Nouveau) DiscoverCards(string[] drmEntries)
     {
-        var cards = new List<string>();
+        var amdCards = new List<string>();
+        var nouveauCards = new List<string>();
         foreach (var entry in drmEntries) // ordinal-sorted → stable instance order
         {
             if (!IsCardDeviceName(entry))
@@ -136,11 +192,40 @@ public sealed class LinuxGpuProbe : IDiagnoseProbe
             var vendor = _sysfs.ReadFileText(Path.Combine(cardPath, "device", "vendor"))?.Trim();
             if (string.Equals(vendor, AmdVendorId, StringComparison.OrdinalIgnoreCase))
             {
-                cards.Add(cardPath);
+                amdCards.Add(cardPath);
+            }
+            else if (string.Equals(vendor, NouveauVendorId, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(ResolveHwmonChipName(cardPath), NouveauChipName, StringComparison.OrdinalIgnoreCase))
+            {
+                nouveauCards.Add(cardPath);
             }
         }
 
-        return cards;
+        return (amdCards, nouveauCards);
+    }
+
+    /// <summary>
+    /// The card's hwmon chip name (<c>device/hwmon/hwmon*/name</c>, first sorted device —
+    /// the same device the power scan uses), or <c>null</c> when the card exposes no hwmon
+    /// device or no name file. This is the probe's driver evidence (ticket #64): amdgpu
+    /// registers <c>"amdgpu"</c>, radeon <c>"radeon"</c>, nouveau <c>"nouveau"</c> (#32
+    /// verified shapes). The bound-driver symlink (<c>device/driver</c>) would be the
+    /// canonical evidence, but resolving a symlink target is outside
+    /// <see cref="SysFsReader"/>'s plain-file read seam — the chip name is the evidence
+    /// available here, and <c>LinuxHwmonProbe</c> identifies the same drivers the same way.
+    /// </summary>
+    private string? ResolveHwmonChipName(string cardPath)
+    {
+        var hwmonDirs = (_sysfs.ListDirectory(Path.Combine(cardPath, "device", "hwmon")) ?? [])
+            .Where(IsHwmonDeviceName)
+            .ToArray();
+        if (hwmonDirs.Length == 0)
+        {
+            return null;
+        }
+
+        var name = _sysfs.ReadFileText(Path.Combine(cardPath, "device", "hwmon", hwmonDirs[0], "name"))?.Trim();
+        return string.IsNullOrEmpty(name) ? null : name;
     }
 
     /// <summary>
@@ -290,7 +375,7 @@ public sealed class LinuxGpuProbe : IDiagnoseProbe
         return path?.Split(':') ?? [];
     }
 
-    private static string BuildVerdict(string[]? drmEntries, int amdCardCount, int amdReadable, NvidiaProbeResult nvidia)
+    private static string BuildVerdict(string[]? drmEntries, int amdCardCount, int amdReadable, int nouveauCardCount, NvidiaProbeResult nvidia)
     {
         string amdPart;
         if (drmEntries is null)
@@ -304,7 +389,13 @@ public sealed class LinuxGpuProbe : IDiagnoseProbe
                 : "AMD: no amdgpu cards found (class/drm present, but no card with PCI vendor 0x1002).";
         }
 
-        return amdPart + " " + nvidia.VerdictFragment;
+        // Ticket #64: a nouveau-only machine used to read as "no amdgpu cards found" +
+        // nvidia-smi ABSENT with nothing explaining the card that IS there.
+        var nouveauPart = nouveauCardCount > 0
+            ? $" Nouveau: {nouveauCardCount.ToString(CultureInfo.InvariantCulture)} card(s) present — GPU power deliberately not collected (known gap, ticket #32)."
+            : string.Empty;
+
+        return amdPart + nouveauPart + " " + nvidia.VerdictFragment;
     }
 
     private static bool IsCardDeviceName(string name) =>
@@ -317,11 +408,37 @@ public sealed class LinuxGpuProbe : IDiagnoseProbe
         && name.StartsWith("hwmon", StringComparison.Ordinal)
         && name["hwmon".Length..].All(char.IsAsciiDigit);
 
-    private static string CardLabel(string cardPath)
+    private static string CardLabel(string cardPath, string? chip)
     {
-        // The path ends in card<N> — use the leaf as the human label.
+        // The path ends in card<N> — use the leaf as the human label; the parenthetical
+        // names the bound driver when the hwmon chip identifies it (ticket #64: the
+        // unconditional "(amdgpu)" was the misleading case), else the PCI vendor level —
+        // a driver claim the evidence does not carry is never made.
         var leaf = Path.GetFileName(cardPath.TrimEnd(Path.DirectorySeparatorChar));
-        return string.IsNullOrEmpty(leaf) ? cardPath : $"{leaf} (amdgpu)";
+        if (string.IsNullOrEmpty(leaf))
+        {
+            leaf = cardPath;
+        }
+
+        return $"{leaf} ({chip ?? AmdVendorFallbackLabel})";
+    }
+
+    /// <summary>
+    /// Why an AMD card exposes no readable power (ticket #64): radeon gets the structural
+    /// reason — #32's verified shape says the radeon hwmon chip carries temperature/PWM/
+    /// frequency/voltage attributes only, there is no power channel to read — plus the
+    /// documented-gap pointer; every other driver keeps the file-candidate reason.
+    /// </summary>
+    private static string DescribeMissingPower(string? chip)
+    {
+        if (string.Equals(chip, RadeonChipName, StringComparison.OrdinalIgnoreCase))
+        {
+            return "radeon card present, but its hwmon chip carries no power channel "
+                + "(temperature/PWM/frequency/voltage only) — GPU power via radeon is a deliberate, documented gap (ticket #32).";
+        }
+
+        return $"{chip ?? AmdVendorFallbackLabel} card present, but no readable power input "
+            + "(power1_average / power1_input / device/power1_average missing, unreadable or negative).";
     }
 
     private long? ReadNonNegativeLong(string relativePath)

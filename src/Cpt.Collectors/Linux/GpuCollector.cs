@@ -37,9 +37,9 @@ namespace Cpt.Collectors.Linux;
 /// instance index for key stability, but every power read misses and is skipped — never
 /// zero-filled; nouveau cards (PCI <c>0x10de</c>) are not discovered here at all, so even
 /// an iccsense card's <c>power1_input</c> is not read. The gap is user-facing in the
-/// README's "Known limitations" section; <c>--diagnose</c> reports a radeon card as
-/// not-readable under a generic "(amdgpu)" label and does not surface nouveau cards in the
-/// GPU section (labeling improvement: #64).
+/// README's "Known limitations" section; <c>--diagnose</c> labels a radeon card by its
+/// hwmon chip name ("(radeon)" — ticket #64 replaced the generic "(amdgpu)" label) and
+/// surfaces nouveau cards in the GPU section as deliberately not collected (#64).
 /// </para>
 /// <para>
 /// <b>Keys:</b> instance indices run over AMD cards first (sorted card order), then NVIDIA
