@@ -63,6 +63,10 @@ namespace Cpt.Tests.EndToEnd;
 /// would have destroyed every entity of the failing collector), the loop survives and keeps
 /// warning (ticket #19: exactly one plain warning), and after recovery only the GENUINELY
 /// vanished sensor is removed (2-cycle grace) while the estimate follows it out of the sum.</description></item>
+/// <item><description>Ticket #84's calculated test feed: a second source producing
+/// <c>calculated.system.overall</c> flows through the full publication path — state topics +
+/// HA discovery configs under the new key grammar (estimation disabled for the run; the
+/// formula/wire-up tickets #86/#87 own the live semantics).</description></item>
 /// </list>
 /// </para>
 /// </summary>
@@ -80,6 +84,11 @@ public class EndToEndPipelineTests
 
     /// <summary>The keys every complete cycle publishes (4 measured + the estimate).</summary>
     private static readonly string[] PublishedKeys = [CpuPackageKey, CpuCoreKey, GpuKey, NvmeKey, EstimateKey];
+
+    /// <summary>The keys every complete cycle publishes in the #84 calculated test-feed
+    /// scenario (4 measured + the feed; the estimate is disabled in that scenario — see
+    /// <see cref="EndToEndPipeline.StartAsync"/>).</summary>
+    private const int CalculatedCycleKeyCount = 5;
 
     // The default estimation config (EstimationOptions defaults): efficiency 0.9, fixed
     // watts ram 5 + storage 3 + fans 4 + usb_peripherals 2 = 14 W.
@@ -260,6 +269,83 @@ public class EndToEndPipelineTests
             because: "the drain loop should be idle again (later cycles queued no new configs)");
 
         Assert.Equal(configsAfterSettle, broker.CapturedDiscovery.Count);
+    }
+
+    [Fact]
+    public async Task CalculatedTestFeed_FlowsThroughStateTopicsAndDiscovery_WithoutTouchingEstimation()
+    {
+        // Ticket #84's contract proof: the calculated test feed (a second source producing
+        // calculated.system.overall every cycle) flows through the FULL publication path —
+        // sampler → filter → MQTT publisher → broker state topics + HA discovery configs —
+        // exactly like a hardware sensor, with the estimation disabled for the run (see
+        // EndToEndPipeline.StartAsync: an enabled estimator would sum the feed's value into
+        // the estimate; the formula/wire-up decisions are #86/#87 territory).
+        await using var pipeline = await EndToEndPipeline.StartAsync("cpt-e2e-calc-feed", withCalculatedTestFeed: true);
+        var broker = pipeline.Broker;
+
+        // CYCLE ARITHMETIC: the first cycle runs immediately at startup; a complete cycle is
+        // a group of 5 states sharing ONE timestamp (4 measured sensors — sata excluded by
+        // the glob — + the calculated feed; no estimate, estimation disabled).
+        // The settle conjunct differs from the other scenarios': the calculated key sorts
+        // FIRST ordinally (the sampler's stable key sort), so its discovery config is the
+        // FIRST message of the startup burst — its capture says nothing about the others.
+        // The cycle-group conjunct (a group of 5) is therefore the real settle signal; the
+        // config capture is asserted on its own (the feed's contract is the calculated
+        // config, not the burst order).
+        await SamplingTestDoubles.WaitUntilAsync(
+            () => GroupedCycles(broker).Any(group => group.Count == CalculatedCycleKeyCount)
+                 && broker.CapturedDiscovery.Any(message => message.Topic == DiscoveryTopicOf(CalculatedTestFeedCollector.OverallKey)),
+            timeoutMilliseconds: 5000,
+            because: "cycle 1 (4 measured sensors + the calculated test feed) should reach the broker, and the calculated discovery config should be captured");
+
+        // --- The calculated sample broker-side: the new key grammar through the real topics. ---
+        var cycle = GroupedCycles(broker).First(group => group.Count == CalculatedCycleKeyCount);
+        var samples = cycle.ToDictionary(sample => SensorKeyOf(sample.Topic), sample => sample);
+        Assert.Equal(CalculatedCycleKeyCount, samples.Count);
+        Assert.True(samples.ContainsKey(CalculatedTestFeedCollector.OverallKey), "the calculated feed must publish alongside the hardware sensors");
+        Assert.False(samples.ContainsKey(SataKey), "the exclude glob must keep the excluded sensor out of the published set");
+
+        var calculated = samples[CalculatedTestFeedCollector.OverallKey];
+        Assert.Equal(StateTopicOf(CalculatedTestFeedCollector.OverallKey), calculated.Topic); // cpt/<host>/calculated.system.overall/state — the SAME layout, disjoint grammar
+        Assert.Equal(CalculatedTestFeedCollector.OverallValue, calculated.Value); // the feed's fixed value, verbatim (no jitter, no calibration)
+        Assert.Equal("W", calculated.Unit); // Power type → unit W (SensorTypeExtensions)
+        Assert.Equal("power", calculated.Type); // the payload's lower-cased type string (the kind exposure is #88)
+        Assert.Equal(CalculatedTestFeedCollector.OverallName, calculated.Name);
+        Assert.Equal("motherboard", calculated.Component); // the fixture's group choice — see CalculatedTestFeedCollector
+
+        // The hardware sensors flow unchanged next to the feed (the filter pipeline ran with
+        // it: the exclude glob + the cpu package override still hold).
+        Assert.Equal("CPU Package (E2E)", samples[CpuPackageKey].Name);
+        Assert.InRange(samples[GpuKey].Value, 270.0, 300.0); // 285 ± 15 — the fake's seeded jitter band
+
+        // Broker-side message flags for the calculated state: mqtt.retain defaults to true,
+        // mqtt.qos defaults to 1, published by the pinned client (the established pattern).
+        var firstCalculatedState = broker.CapturedStates.First(message => message.Topic == calculated.Topic);
+        Assert.True(firstCalculatedState.Retain, "mqtt.retain defaults to true — states are retained");
+        Assert.Equal(MqttQualityOfServiceLevel.AtLeastOnce, firstCalculatedState.Qos);
+        Assert.Equal("cpt-e2e-calc-feed", firstCalculatedState.ClientId);
+
+        // --- The calculated discovery config broker-side: stable identity for the new shape. ---
+        var calculatedRaw = broker.CapturedDiscovery.First(message => message.Topic == DiscoveryTopicOf(CalculatedTestFeedCollector.OverallKey));
+        var calculatedConfig = DiscoveryConfigPayload.FromCaptured(calculatedRaw);
+        Assert.True(calculatedRaw.Retain, "discovery configs are always retained (HA needs them after a restart)");
+        Assert.Equal(CalculatedTestFeedCollector.OverallName, calculatedConfig.Name);
+        Assert.Equal($"cpt_{EndToEndPipeline.HostSegment}_{CalculatedTestFeedCollector.OverallKey}", calculatedConfig.UniqueId); // the RAW key (both dots kept)
+        Assert.Equal(StateTopicOf(CalculatedTestFeedCollector.OverallKey), calculatedConfig.StateTopic); // the entity subscribes to the raw-key state topic
+        Assert.Equal("{{ value_json.value }}", calculatedConfig.ValueTemplate);
+        Assert.Equal("W", calculatedConfig.UnitOfMeasurement);
+        Assert.Equal("power", calculatedConfig.DeviceClass); // Power type → HA device class power (the kind changes nothing until #88)
+        Assert.Equal("measurement", calculatedConfig.StateClass);
+        Assert.Equal($"cpt/{EndToEndPipeline.HostSegment}/availability", calculatedConfig.AvailabilityTopic);
+
+        // The discovery TOPIC sanitizes both dots (HA's matcher accepts [a-zA-Z0-9_-] only):
+        // homeassistant/sensor/<host>/calculated_system_overall/config — distinct from every
+        // hardware discovery level (the disjointness is pinned at the builder level too).
+        Assert.Equal($"homeassistant/sensor/{EndToEndPipeline.HostSegment}/calculated_system_overall/config", calculatedRaw.Topic);
+
+        // Negative pins: the estimation is disabled in this scenario — no estimated_total_power
+        // config ever reaches the broker (the feed proves the calculated contract alone).
+        Assert.DoesNotContain(broker.CapturedDiscovery, message => message.Topic.Contains("estimated_total_power", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -497,15 +583,26 @@ internal sealed class EndToEndPipeline : IAsyncDisposable
     /// Starts a broker + the fully wired host on it. The client id is pinned per test (the
     /// broker is per-test too, but the pinned id keeps the broker-side <c>ClientId</c>
     /// assertions exact).
+    /// <para>
+    /// <paramref name="withCalculatedTestFeed"/> (ticket #84) registers the
+    /// <see cref="CalculatedTestFeedCollector"/> as a SECOND source next to the fake
+    /// hardware and DISABLES the estimation for the run: the feed proves the calculated
+    /// key's publication contract (topics + discovery) through the real pipeline, while
+    /// the disabled estimation keeps the cycle's published set unambiguous — an enabled
+    /// estimator would sum the feed's value into <c>motherboard-0.estimated_total_power</c>
+    /// (it sums every power sensor; the formula-engine/wire-up decisions are #86/#87
+    /// territory, and pinning the transitional double-count here would bake in semantics
+    /// those tickets must change).
+    /// </para>
     /// </summary>
-    public static async Task<EndToEndPipeline> StartAsync(string clientId)
+    public static async Task<EndToEndPipeline> StartAsync(string clientId, bool withCalculatedTestFeed = false)
     {
         var port = MqttTestInfrastructure.GetFreeTcpPort();
         var broker = await EmbeddedBroker.StartAsync(port);
         IHost? host = null;
         try
         {
-            var options = CreateOptions(port, clientId);
+            var options = CreateOptions(port, clientId, withCalculatedTestFeed);
             var collector = new OutageInjectingFakeCollector();
             var loggerProvider = new EndToEndLoggerProvider();
 
@@ -520,6 +617,14 @@ internal sealed class EndToEndPipeline : IAsyncDisposable
                     // unit-covered (CollectorRegistrationTests), and the E2E needs the fault
                     // knobs on the collector the loop reads.
                     services.AddSingleton<ISensorCollector>(collector);
+                    if (withCalculatedTestFeed)
+                    {
+                        // The #84 calculated test feed — a second source producing
+                        // calculated.system.overall every cycle (the sampler sorts the merged
+                        // set by key, so registration order does not drive the publication
+                        // order; the feed's key sorts FIRST ordinally).
+                        services.AddSingleton<ISensorCollector>(new CalculatedTestFeedCollector());
+                    }
                     services.AddMqttPublishing(options.Mqtt);
                     services.AddHomeAssistantDiscovery(options);
                     services.AddHostedService<SamplingWorker>();
@@ -556,9 +661,11 @@ internal sealed class EndToEndPipeline : IAsyncDisposable
     /// <item><description>the filter pipeline exercised end to end: the exclude glob drops
     /// the fake's zero-value SATA edge case, the override folds a name + a 2× multiplier
     /// into the cpu package sensor (the published value is the calibrated one).</description></item>
+    /// <item><description>the estimation: enabled (the defaults) EXCEPT in the calculated
+    /// test-feed scenario, where it is disabled — see <see cref="StartAsync"/>.</description></item>
     /// </list>
     /// </summary>
-    private static AppOptions CreateOptions(int port, string clientId) => new()
+    private static AppOptions CreateOptions(int port, string clientId, bool withCalculatedTestFeed) => new()
     {
         Mqtt = new MqttOptions
         {
@@ -587,6 +694,8 @@ internal sealed class EndToEndPipeline : IAsyncDisposable
                 },
             },
         },
-        Estimation = new EstimationOptions(), // defaults: enabled, efficiency 0.9, fixed watts 5+3+4+2 = 14
+        Estimation = withCalculatedTestFeed
+            ? new EstimationOptions { Enabled = false } // the #84 feed scenario — see StartAsync
+            : new EstimationOptions(), // defaults: enabled, efficiency 0.9, fixed watts 5+3+4+2 = 14
     };
 }

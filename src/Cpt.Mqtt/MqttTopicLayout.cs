@@ -13,6 +13,17 @@ namespace Cpt.Mqtt;
 /// keys are already topic-safe as-is (see the <c>SensorKeys</c> docs in Cpt.Core — <c>.</c> and
 /// <c>-</c> are valid inside a topic level, only <c>/</c>, <c>+</c> and <c>#</c> are separators/
 /// wildcards). Kept as pure static functions so the layout is unit-testable without a broker.
+/// <para>
+/// <b>Calculated keys (ticket #84) use the SAME layout</b> — <c>&lt;prefix&gt;/&lt;host&gt;/calculated.&lt;subsystem&gt;.&lt;name&gt;/state</c>,
+/// e.g. <c>cpt/testhost/calculated.system.overall/state</c>. No separate scheme exists or is
+/// needed: the two key grammars are disjoint by construction (a hardware key always matches
+/// <c>^[a-z]+-[0-9]+\.[a-z0-9_]+$</c> with no component group named <c>calculated</c>; a
+/// calculated key always starts with <c>calculated.</c> and carries two dots), so a calculated
+/// state topic can never collide with a hardware one — and the extra dot is still just a
+/// character inside ONE topic level (no wildcard/level-separator risk: calculated segments
+/// are <c>[a-z0-9]</c>). The disjointness is pinned by tests (SensorKeysTests /
+/// MqttTopicLayoutTests), not incidental.
+/// </para>
 /// </summary>
 public static class MqttTopicLayout
 {

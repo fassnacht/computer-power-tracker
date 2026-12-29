@@ -209,4 +209,112 @@ public class HaDiscoveryConfigBuilderTests
         Assert.Throws<ArgumentException>(() => HaDiscoveryConfigBuilder.Build(Sensor("   ", "N", SensorType.Power), GoldenContext));
         Assert.Throws<ArgumentNullException>(() => HaDiscoveryConfigBuilder.Build(Sensor(null!, "N", SensorType.Power), GoldenContext));
     }
+
+    // ---- calculated keys (ticket #84): stable identity through discovery ----
+
+    [Fact]
+    public void DiscoveryTopic_CalculatedKey_SanitizesBothDotsToUnderscores()
+    {
+        // The calculated grammar carries TWO dots; the discovery-topic sanitizer maps every
+        // '.' to '_' — the level stays a single HA-legal segment. Collision-freedom across
+        // the two grammars is pinned by the dedicated test below (hardware sanitized levels
+        // always contain '-', calculated ones never do).
+        Assert.Equal(
+            "homeassistant/sensor/testhost/calculated_system_overall/config",
+            HaDiscoveryConfigBuilder.DiscoveryTopic("homeassistant", "testhost", "calculated.system.overall"));
+    }
+
+    [Fact]
+    public void Build_CalculatedSensor_StableUniqueIdAndStateTopic_KeepTheRawKey()
+    {
+        // Ticket #84: the calculated sensor's HA identity is stable — unique_id and
+        // state_topic keep the RAW key (dots included, as for hardware keys); only the
+        // discovery TOPIC is sanitized. The kind does not change the payload shape until
+        // #88 exposes it (Power type → unit W / device_class power / state_class measurement,
+        // exactly like a hardware power sensor).
+        var payload = HaDiscoveryConfigBuilder.Build(
+            Sensor("calculated.system.overall", "System Overall Power", SensorType.Power),
+            GoldenContext);
+
+        using var document = JsonDocument.Parse(payload);
+        var root = document.RootElement;
+
+        Assert.Equal("System Overall Power", root.GetProperty("name").GetString());
+        Assert.Equal("cpt_testhost_calculated.system.overall", root.GetProperty("unique_id").GetString());
+        Assert.Equal("cpt/testhost/calculated.system.overall/state", root.GetProperty("state_topic").GetString());
+        Assert.Equal("W", root.GetProperty("unit_of_measurement").GetString());
+        Assert.Equal("power", root.GetProperty("device_class").GetString());
+        Assert.Equal("measurement", root.GetProperty("state_class").GetString());
+        Assert.Equal("computer-power-tracker-testhost", root.GetProperty("device").GetProperty("identifiers")[0].GetString());
+    }
+
+    [Fact]
+    public void SanitizedDiscoveryLevels_AreCollisionFreeAcrossBothGrammars()
+    {
+        // The builder's collision-free claim (SanitizeDiscoverySegment remarks) must hold
+        // across the WHOLE key space after #84's second grammar:
+        // (1) hardware sanitized levels ALWAYS contain '-' (the component-index separator);
+        // (2) calculated sanitized levels NEVER do (prefix + [a-z0-9] segments);
+        // (3) within each grammar the sanitizer re-splits uniquely (hardware: component keys
+        // carry no '_', calculated: segments carry no '_' — the ambiguous pair
+        // calculated.a_b.c vs calculated.a.b_c is unconstructable by the grammar).
+        var hardwareKeys = new[]
+        {
+            "cpu-0.package_power0",
+            "cpu-0.package_power1",
+            "gpu-1.core_power",
+            "motherboard-0.power1",
+            "motherboard-0.estimated_total_power",
+            "storage-2.sata0_power",
+        };
+        var calculatedKeys = new[]
+        {
+            "calculated.system.overall",
+            "calculated.system.total",
+            "calculated.cpu.power",
+        };
+
+        // (1) vs (2): the dash discriminator separates the two families.
+        foreach (var hardwareKey in hardwareKeys)
+        {
+            Assert.Contains('-', hardwareKey.Replace('.', '_')); // char overload — inherently ordinal
+        }
+
+        foreach (var calculatedKey in calculatedKeys)
+        {
+            Assert.DoesNotContain('-', calculatedKey.Replace('.', '_'));
+        }
+
+        // (3) + cross-grammar: every sanitized level is distinct — and each re-splits to
+        // its own raw key (the sanitizer's image is injective on the sampled space).
+        var sanitized = hardwareKeys
+            .Concat(calculatedKeys)
+            .Select(key => key.Replace('.', '_'))
+            .ToList();
+        Assert.Equal(sanitized.Count, sanitized.Distinct(StringComparer.Ordinal).Count());
+
+        foreach (var hardwareKey in hardwareKeys)
+        {
+            var sanitizedHardware = hardwareKey.Replace('.', '_');
+            var firstUnderscore = sanitizedHardware.IndexOf('_', sanitizedHardware.IndexOf('-') + 1);
+            var reconstructed = sanitizedHardware[..firstUnderscore] + "." + sanitizedHardware[(firstUnderscore + 1)..];
+            Assert.Equal(hardwareKey, reconstructed); // unique re-split: the first '_' after the component-index
+        }
+
+        foreach (var calculatedKey in calculatedKeys)
+        {
+            var sanitizedCalculated = calculatedKey.Replace('.', '_');
+
+            // Unique re-split: the segments carry no '_', so the sanitized form carries
+            // EXACTLY the two underscores the two dots contributed — the split points are
+            // forced (first '_' ends the subsystem, the second ends the name).
+            Assert.Equal(2, sanitizedCalculated.Count(c => c == '_'));
+            var firstUnderscore = sanitizedCalculated.IndexOf('_');
+            var secondUnderscore = sanitizedCalculated.IndexOf('_', firstUnderscore + 1);
+            var reconstructed = sanitizedCalculated[..firstUnderscore] + "."
+                + sanitizedCalculated[(firstUnderscore + 1)..secondUnderscore] + "."
+                + sanitizedCalculated[(secondUnderscore + 1)..];
+            Assert.Equal(calculatedKey, reconstructed);
+        }
+    }
 }

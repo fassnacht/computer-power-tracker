@@ -94,4 +94,26 @@ public class MqttTopicLayoutTests
         Assert.Throws<ArgumentException>(() => MqttTopicLayout.StateTopic("cpt", "testhost", ""));
         Assert.Throws<ArgumentException>(() => MqttTopicLayout.StateTopic("cpt", "testhost", "   "));
     }
+
+    [Fact]
+    public void StateTopic_CalculatedKey_SameLayout_DisjointFromHardware()
+    {
+        // Ticket #84: calculated keys flow through the SAME state-topic layout — the key is
+        // one topic level (the two dots are ordinary characters inside the level), and the
+        // grammars are disjoint by construction, so a calculated state topic can never
+        // collide with a hardware one (the disjointness argument is pinned in
+        // SensorKeysTests.CalculatedKeys_NeverCollideWithTheHardwareGrammar).
+        var calculatedTopic = MqttTopicLayout.StateTopic("cpt", "testhost", "calculated.system.overall");
+        Assert.Equal("cpt/testhost/calculated.system.overall/state", calculatedTopic);
+
+        // The hardware twins of the same host stay untouched — different topic levels.
+        Assert.Equal("cpt/testhost/cpu-0.package_power0/state", MqttTopicLayout.StateTopic("cpt", "testhost", "cpu-0.package_power0"));
+        Assert.NotEqual(calculatedTopic, MqttTopicLayout.StateTopic("cpt", "testhost", "cpu-0.package_power0"));
+
+        // A calculated key never injects extra topic levels: the key stays ONE level between
+        // host and 'state' (the '/' count proves the layout: prefix/host/key/state).
+        Assert.Equal(4, calculatedTopic.Split('/').Length);
+        Assert.DoesNotContain('+', calculatedTopic);
+        Assert.DoesNotContain('#', calculatedTopic);
+    }
 }
