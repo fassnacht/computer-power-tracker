@@ -161,6 +161,30 @@ estimation:
     fans: 4
     usb_peripherals: 2
 
+# Sensor aliases: map existing hardware sensors — by exact sensor key — to fixed
+# formula parts (cpu_power, gpu_power), strictly 1:1. The formula itself is fixed in
+# code; an alias only picks WHICH sensor feeds each part. Everything else in the
+# overall estimate comes from estimation (fixed watts). Aliases are additive: a
+# sensor keeps its own key, MQTT topic and Home Assistant identity — aliasing never
+# renames or removes a sensor.
+#
+# Rules (validated at config load — no silent typos):
+#   - Keys are exact sensor keys "<component>-<index>.<role>" (no globs, no patterns).
+#     A key this machine does not have is NOT a config error — a config written for
+#     one machine can run on another; an unresolved key is a runtime condition
+#     (shown by --list-sensors and the formula), not a load error.
+#   - Allowed part names: cpu_power, gpu_power (an unknown target name is a config error).
+#   - 1:1: one key maps to at most one part; one part takes at most one key (no
+#     summing — you pick the one sensor that represents the part). A sensor key mapped
+#     twice (a duplicate YAML key) or one part mapped by two keys is a config error.
+#
+# Empty/missing = no aliases configured; the parts stay unmapped.
+aliases: {}
+# Example:
+# aliases:
+#   cpu-0.package_power0: cpu_power
+#   gpu-0.gpu_package_power0: gpu_power
+
 logging:
   # serilog levels (case-insensitive): verbose | debug | information | warning | error | fatal
   level: information

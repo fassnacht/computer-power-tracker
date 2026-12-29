@@ -54,6 +54,10 @@ public class AppConfigLoaderTests : IDisposable
             ram: 6
             storage: 2
 
+        aliases:
+          cpu-0.package_power0: cpu_power
+          gpu-0.gpu_package_power0: gpu_power
+
         logging:
           level: debug
         """;
@@ -116,6 +120,7 @@ public class AppConfigLoaderTests : IDisposable
         Assert.Contains("mqtt:", written);
         Assert.Contains("collector:", written);
         Assert.Contains("estimation:", written);
+        Assert.Contains("aliases:", written); // ticket #83: the template carries the section
         Assert.Contains("logging:", written);
 
         var second = new AppConfigLoader().Load(loaderOptions);
@@ -376,6 +381,10 @@ public class AppConfigLoaderTests : IDisposable
         Assert.Equal(0.85, options.Estimation.VrmEfficiency);
         Assert.Equal(6, options.Estimation.FixedWatts["ram"]);
         Assert.Equal(2, options.Estimation.FixedWatts["storage"]);
+
+        // aliases (ticket #83) — the valid 1:1 map binds verbatim.
+        Assert.Equal("cpu_power", options.Aliases["cpu-0.package_power0"]);
+        Assert.Equal("gpu_power", options.Aliases["gpu-0.gpu_package_power0"]);
 
         Assert.Equal("debug", options.Logging.Level);
         Assert.Empty(result.Warnings);

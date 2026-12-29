@@ -33,6 +33,10 @@ public sealed class AppConfigLoader
         ["mqtt"] = ["enabled", "host", "port", "user", "password", "tls", "ca_certificate", "client_id", "device_name", "topic_prefix", "discovery_prefix", "qos", "retain"],
         ["collector"] = ["interval_seconds", "fake_hardware", "components", "sensor_filters"],
         ["estimation"] = ["enabled", "vrm_efficiency", "fixed_watts"],
+        // Ticket #83: a free-form map section — its keys are sensor keys (data), not fixed
+        // config option names, so it has no known sub-keys. The contents are validated by
+        // the alias rules (1:1, allowed parts), not by the known-key tables.
+        ["aliases"] = [],
         ["logging"] = ["level"],
     };
 
@@ -235,6 +239,10 @@ public sealed class AppConfigLoader
         options.Mqtt ??= new MqttOptions();
         options.Collector ??= new CollectorOptions();
         options.Estimation ??= new EstimationOptions();
+        // Ticket #83: `aliases:` with an empty body deserializes to null — treat it as
+        // "no aliases configured" (empty map). Keys and part names are matched exactly
+        // (case-sensitive), so there is nothing to normalize beyond the null replacement.
+        options.Aliases ??= new Dictionary<string, string>(StringComparer.Ordinal);
         options.Logging ??= new LoggingOptions();
 
         var collector = options.Collector;
@@ -312,6 +320,8 @@ public sealed class AppConfigLoader
     /// Unknown keys are ignored by the deserializer; this only surfaces them to the user.
     /// Covers section keys, collector.sensor_filters keys and the top-level section names
     /// (the contents of the component/fixed-watt maps are checked during normalization).
+    /// Free-form map sections (no known sub-keys — ticket #83: <c>aliases</c>) are skipped:
+    /// their children are sensor keys (data), validated by the alias rules, not option names.
     /// </summary>
     private static void CollectUnknownKeyWarnings(YamlNode? rootNode, List<string> warnings)
     {
@@ -336,6 +346,14 @@ public sealed class AppConfigLoader
             }
 
             if (valueNode is not YamlMappingNode sectionMapping)
+            {
+                continue;
+            }
+
+            // Ticket #83: free-form map sections (no known sub-keys) — e.g. `aliases`, whose
+            // keys are sensor keys (data), not fixed config option names. The unknown-key
+            // warning does not apply to their children; the alias rules validate the contents.
+            if (knownKeys.Length == 0)
             {
                 continue;
             }
@@ -386,7 +404,50 @@ public sealed class AppConfigLoader
             ValidateObject(sensorOverride, errors);
         }
 
+        // Ticket #83: the alias map's rules (allowed part names, 1:1 mapping) are
+        // cross-entry structural rules that DataAnnotations cannot express, so they
+        // are validated explicitly.
+        ValidateAliases(options.Aliases, errors);
+
         return errors;
+    }
+
+    /// <summary>
+    /// Ticket #83: validates the sensor alias map (YAML section <c>aliases</c>) against
+    /// the 1:1 rules — an unknown target part name and a part mapped by more than one
+    /// sensor key are config errors. Each message names the offending key/part and the
+    /// violated rule (precision bar #67). Key shape and key presence on this machine are
+    /// deliberately NOT checked here (runtime data conditions — #85/#87); a sensor key
+    /// mapped twice never reaches this method (the YAML parser rejects duplicate mapping
+    /// keys as a parse error).
+    /// </summary>
+    private static void ValidateAliases(Dictionary<string, string> aliases, List<string> errors)
+    {
+        // Allowed part names: every target must be one of the fixed formula parts.
+        foreach (var (key, part) in aliases.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            if (!SensorAliases.KnownParts.Contains(part))
+            {
+                errors.Add(
+                    $"aliases key '{key}' maps to unknown part '{part}' — " +
+                    $"allowed parts: {string.Join(", ", SensorAliases.KnownParts)}.");
+            }
+        }
+
+        // One part ← one key: no summing. A part mapped by more than one sensor key
+        // violates the 1:1 rule — the user picks the one sensor that represents the part.
+        foreach (var group in aliases
+                     .GroupBy(pair => pair.Value, StringComparer.Ordinal)
+                     .Where(group => group.Count() > 1)
+                     .OrderBy(group => group.Key, StringComparer.Ordinal))
+        {
+            var keys = string.Join(
+                ", ",
+                group.Select(pair => pair.Key).OrderBy(key => key, StringComparer.Ordinal).Select(key => $"'{key}'"));
+            errors.Add(
+                $"aliases part '{group.Key}' is mapped by more than one sensor key ({keys}) — " +
+                "each part takes at most one sensor (no summing).");
+        }
     }
 
     private static void ValidateObject(object instance, List<string> errors)
