@@ -5,13 +5,14 @@ Thanks for your interest in contributing!
 ## How to contribute
 
 1. **Pick an issue** from the [issue tracker](https://github.com/fassnacht/computer-power-tracker/issues). Issues labeled `phase-1` are the current priority; `good first issue` marks beginner-friendly tasks.
-2. **Fork / branch** — create a branch from `main` named `<issue-number>-<short-description>` (e.g. `12-yaml-config-system`).
+2. **Fork / branch** — create a branch from `main` named `<issue-number>-<short-description>` (e.g. `12-yaml-config-system`), then open a **draft PR** against `main` right away — CI runs on drafts, so every push to the branch gets two-OS signal from the first push (see CI below).
 3. **Implement & test** — every feature needs tests. Run locally before pushing:
    ```sh
    dotnet build
    dotnet test
+   dotnet format --verify-no-changes
    ```
-4. **Open a pull request** against `main` and reference the issue (`Closes #<number>`).
+4. **Ready for review** — mark the draft PR ready for review once local verification passes and reference the issue (`Closes #<number>`).
 
 ## Development setup
 
@@ -41,7 +42,7 @@ tests/
 
 ## CI
 
-Every push and PR runs build + test on Ubuntu and Windows ([CI workflow](.github/workflows/ci.yml)). Releases are cut automatically from `v*` tags ([release workflow](.github/workflows/release.yml)).
+CI runs build + test, a format check (`dotnet format --verify-no-changes`) — ubuntu-only, once, since formatting is OS-independent — and a coverage summary on Ubuntu and Windows — on **every push to `main` and every pull request**, drafts included ([CI workflow](.github/workflows/ci.yml)). Feature branches get no CI on their own; that is why step 2 above opens a **draft PR at branch creation** (ticket #10): PR CI runs on drafts, so every branch push gets two-OS signal via `synchronize`, and the PR is marked ready for review after local verification. Releases are cut automatically from `v*` tags ([release workflow](.github/workflows/release.yml)).
 
 ## Release process
 

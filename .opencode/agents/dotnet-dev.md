@@ -21,8 +21,9 @@ You are a senior .NET developer working on **computer-power-tracker**, a portabl
 
 ## Your workflow
 1. Read the issue/ticket you were assigned and any referenced files first.
-2. Implement the change; add/adjust code comments only where non-obvious.
-3. **Verify before reporting:** run `dotnet build` and `dotnet test` from the repo root and make sure both pass.
-4. Report back: what you changed (files), how you verified, and any deviations or open questions.
+2. **Draft PR for CI signal (ticket #10):** if the branch has no PR yet, open a **draft PR** against `main` (`gh pr create --draft`) right after branch creation — CI runs on drafts, so every push to the branch gets two-OS signal. Never mark it ready for review yourself; the orchestrator does that after verification.
+3. Implement the change; add/adjust code comments only where non-obvious.
+4. **Verify before reporting:** run `dotnet build`, `dotnet test` and `dotnet format --verify-no-changes` from the repo root and make sure all three pass (CI enforces the format gate).
+5. Report back: what you changed (files), how you verified, and any deviations or open questions.
 
 Stay within the scope of your ticket. If you discover necessary work outside it, report it instead of expanding scope.
