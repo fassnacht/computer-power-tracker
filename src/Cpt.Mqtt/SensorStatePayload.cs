@@ -30,7 +30,7 @@ public static class SensorStatePayload
     /// The sensor's component has no key (<see cref="ComponentGroup.None"/> — a collector
     /// bug; the sampling loop's per-cycle guard absorbs it).
     /// </exception>
-    public static string Build(HardwareSensor sensor, DateTimeOffset timestamp)
+    public static string Build(SensorSample sensor, DateTimeOffset timestamp)
     {
         ArgumentNullException.ThrowIfNull(sensor);
 

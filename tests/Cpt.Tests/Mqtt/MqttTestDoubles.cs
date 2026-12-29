@@ -387,7 +387,7 @@ internal sealed class CapturingPublisherLogger : ILogger<MqttPublisher>
 /// </summary>
 internal sealed class RecordingSensorPublisher : ISensorPublisher
 {
-    private readonly List<IReadOnlyList<Cpt.Core.Sensors.HardwareSensor>> _batches = [];
+    private readonly List<IReadOnlyList<Cpt.Core.Sensors.SensorSample>> _batches = [];
     private readonly List<SensorBatch> _recordedBatches = [];
     private readonly Lock _lock = new();
 
@@ -395,7 +395,7 @@ internal sealed class RecordingSensorPublisher : ISensorPublisher
 
     public bool IsEnabled { get; }
 
-    public void Enqueue(IReadOnlyList<Cpt.Core.Sensors.HardwareSensor> sensors) =>
+    public void Enqueue(IReadOnlyList<Cpt.Core.Sensors.SensorSample> sensors) =>
         Enqueue(new SensorBatch(sensors, []));
 
     public void Enqueue(SensorBatch batch)
@@ -408,7 +408,7 @@ internal sealed class RecordingSensorPublisher : ISensorPublisher
     }
 
     /// <summary>All recorded batches (snapshot).</summary>
-    public IReadOnlyList<IReadOnlyList<Cpt.Core.Sensors.HardwareSensor>> Batches
+    public IReadOnlyList<IReadOnlyList<Cpt.Core.Sensors.SensorSample>> Batches
     {
         get
         {
@@ -435,7 +435,7 @@ internal sealed class RecordingSensorPublisher : ISensorPublisher
     }
 
     /// <summary>All sensors across all recorded batches, flattened (snapshot).</summary>
-    public IReadOnlyList<Cpt.Core.Sensors.HardwareSensor> AllSensors
+    public IReadOnlyList<Cpt.Core.Sensors.SensorSample> AllSensors
     {
         get
         {

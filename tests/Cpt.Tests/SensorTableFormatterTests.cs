@@ -8,7 +8,7 @@ namespace Cpt.Tests;
 /// </summary>
 public class SensorTableFormatterTests
 {
-    private static HardwareSensor Sensor(
+    private static SensorSample Sensor(
         string key,
         ComponentGroup component,
         SensorType type,

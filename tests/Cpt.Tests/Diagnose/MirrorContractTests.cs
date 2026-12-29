@@ -87,7 +87,7 @@ public class MirrorContractTests
     // ---- key extraction ----
 
     /// <summary>The keys the collector actually publishes (sorted ordinally for a stable diff).</summary>
-    private static IReadOnlyList<string> PublishedKeys(IReadOnlyList<HardwareSensor> sensors) =>
+    private static IReadOnlyList<string> PublishedKeys(IReadOnlyList<SensorSample> sensors) =>
         sensors
             .Select(sensor => sensor.Key)
             .OrderBy(key => key, StringComparer.Ordinal)

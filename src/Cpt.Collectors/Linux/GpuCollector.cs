@@ -106,7 +106,7 @@ public sealed class GpuCollector : ISensorCollector
     public string Name => CollectorName;
 
     /// <inheritdoc />
-    public async Task<IReadOnlyList<HardwareSensor>> ReadAsync(CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<SensorSample>> ReadAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -115,7 +115,7 @@ public sealed class GpuCollector : ISensorCollector
             return [];
         }
 
-        var sensors = new List<HardwareSensor>();
+        var sensors = new List<SensorSample>();
         var instance = 0;
 
         // AMD cards first (sorted), then NVIDIA GPUs continue the instance numbering.
@@ -276,7 +276,7 @@ public sealed class GpuCollector : ISensorCollector
         return rows;
     }
 
-    private static HardwareSensor BuildSensor(int instance, GpuSensorReading reading) => new()
+    private static SensorSample BuildSensor(int instance, GpuSensorReading reading) => new()
     {
         Key = SensorKeys.Build(ComponentGroup.Gpu, instance, reading.Role),
         Component = ComponentGroup.Gpu,

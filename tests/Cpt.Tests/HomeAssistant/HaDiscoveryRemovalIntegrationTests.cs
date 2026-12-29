@@ -33,10 +33,10 @@ public class HaDiscoveryRemovalIntegrationTests
         Retain = true,
     };
 
-    private static HardwareSensor CpuPower() =>
+    private static SensorSample CpuPower() =>
         SamplingTestDoubles.Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
 
-    private static HardwareSensor GpuPower() =>
+    private static SensorSample GpuPower() =>
         SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 285.0, "GPU Core Power");
 
     // Golden sanitized discovery topics (dots → '_' — HA's discovery-topic matcher).

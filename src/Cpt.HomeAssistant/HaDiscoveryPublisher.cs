@@ -203,7 +203,7 @@ public sealed class HaDiscoveryPublisher : BackgroundService
     /// <see cref="TrackBatch"/> with empty <see cref="SensorBatch.FailedCollectorNames"/>.
     /// See <see cref="TrackBatch"/> for the full contract.
     /// </summary>
-    public void TrackSensors(IReadOnlyList<HardwareSensor> sensors)
+    public void TrackSensors(IReadOnlyList<SensorSample> sensors)
     {
         ArgumentNullException.ThrowIfNull(sensors);
         TrackBatch(new SensorBatch(sensors, []));
@@ -220,7 +220,7 @@ public sealed class HaDiscoveryPublisher : BackgroundService
     /// <para>
     /// <b>Resolved overrides (ticket #6):</b> the filter pipeline runs BEFORE this seam —
     /// the batch carries the RESOLVED sensors (overrides folded in: <c>topic_key</c> →
-    /// <see cref="HardwareSensor.Key"/>, <c>name</c> → <see cref="HardwareSensor.Name"/>,
+    /// <see cref="SensorSample.Key"/>, <c>name</c> → <see cref="SensorSample.Name"/>,
     /// multiplier folded into the value), so the inputs stored here are already the
     /// resolved ones the config builder consumes.
     /// </para>

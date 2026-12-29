@@ -36,7 +36,7 @@ public static class SensorAliasFormatter
     /// Values join by <see cref="Environment.NewLine"/> with no trailing newline — the
     /// caller separates the section from the sensor table.
     /// </summary>
-    public static string Format(IReadOnlyDictionary<string, string> aliases, IReadOnlyList<HardwareSensor> sensors)
+    public static string Format(IReadOnlyDictionary<string, string> aliases, IReadOnlyList<SensorSample> sensors)
     {
         ArgumentNullException.ThrowIfNull(aliases);
         ArgumentNullException.ThrowIfNull(sensors);

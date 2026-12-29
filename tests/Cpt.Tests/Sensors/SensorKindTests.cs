@@ -21,13 +21,13 @@ public class SensorKindTests
     }
 
     [Fact]
-    public void HardwareSensor_KindDefaultsToHardware()
+    public void SensorSample_KindDefaultsToHardware()
     {
         // Collector-produced sensors are hardware by construction — the default must not
         // require every construction site to say so (the collector producers keep compiling
         // unchanged; the formula engine's overall — live since #87 — sets the kind
         // explicitly to Calculated).
-        var sensor = new HardwareSensor
+        var sensor = new SensorSample
         {
             Key = SensorKeys.Build(ComponentGroup.Cpu, 0, "package_power0"),
             Component = ComponentGroup.Cpu,
@@ -40,9 +40,9 @@ public class SensorKindTests
     }
 
     [Fact]
-    public void HardwareSensor_KindIsSettable_PerConstructionSite()
+    public void SensorSample_KindIsSettable_PerConstructionSite()
     {
-        var calculated = new HardwareSensor
+        var calculated = new SensorSample
         {
             Key = SensorKeys.BuildCalculated("system", "overall"),
             Component = ComponentGroup.Motherboard, // the test-feed fixture's group choice — see EndToEndTestDoubles
@@ -58,11 +58,11 @@ public class SensorKindTests
     }
 
     [Fact]
-    public void HardwareSensor_WithExpression_PreservesKind()
+    public void SensorSample_WithExpression_PreservesKind()
     {
         // The filter pipeline's final projection folds overrides via `with` — the kind must
         // survive the copy untouched (it is origin metadata, not a resolved input).
-        var sensor = new HardwareSensor
+        var sensor = new SensorSample
         {
             Key = SensorKeys.BuildCalculated("system", "overall"),
             Component = ComponentGroup.Motherboard,

@@ -131,20 +131,20 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
     public string Name => CollectorName;
 
     /// <inheritdoc />
-    public Task<IReadOnlyList<HardwareSensor>> ReadAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<SensorSample>> ReadAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         if (_disposed)
         {
-            return Task.FromResult<IReadOnlyList<HardwareSensor>>([]);
+            return Task.FromResult<IReadOnlyList<SensorSample>>([]);
         }
 
         // Level-1 toggles first: with no relevant group enabled there is nothing to
         // collect — do not even touch the hardware API.
         if (!AnyRelevantGroupEnabled())
         {
-            return Task.FromResult<IReadOnlyList<HardwareSensor>>([]);
+            return Task.FromResult<IReadOnlyList<SensorSample>>([]);
         }
 
         if (!_monitor.Open())
@@ -159,7 +159,7 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
 
             // Ticket #36: the WMI fallback — basic system info instead of nothing.
             LogWmiFallbackSystemInfoOnce();
-            return Task.FromResult<IReadOnlyList<HardwareSensor>>([]);
+            return Task.FromResult<IReadOnlyList<SensorSample>>([]);
         }
 
         var hardware = _monitor.Read();
@@ -168,7 +168,7 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
             _debugOnce.Log(
                 "lhm:no-hardware",
                 "LHM: the hardware monitor reported no supported hardware — no sensors collected.");
-            return Task.FromResult<IReadOnlyList<HardwareSensor>>([]);
+            return Task.FromResult<IReadOnlyList<SensorSample>>([]);
         }
 
         // Ticket #53: check the PawnIO driver health BEFORE the fabricated-0 W CPU
@@ -221,13 +221,13 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
         }
 
         // Pass 3: emit — resolve each descriptor's instance index and build the key.
-        var sensors = new List<HardwareSensor>();
+        var sensors = new List<SensorSample>();
         foreach (var plan in plans)
         {
             foreach (var descriptor in plan.Sensors)
             {
                 var index = groupIndices[descriptor.Component][plan.Position];
-                sensors.Add(new HardwareSensor
+                sensors.Add(new SensorSample
                 {
                     Key = SensorKeys.Build(descriptor.Component, index, descriptor.Role),
                     Component = descriptor.Component,
@@ -239,7 +239,7 @@ public sealed class LhmCollector : ISensorCollector, IDisposable
         }
 
         LogAbsentGroups(plans);
-        return Task.FromResult<IReadOnlyList<HardwareSensor>>(sensors);
+        return Task.FromResult<IReadOnlyList<SensorSample>>(sensors);
     }
 
     /// <summary>

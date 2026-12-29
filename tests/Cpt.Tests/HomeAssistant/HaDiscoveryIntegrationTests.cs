@@ -33,16 +33,16 @@ public class HaDiscoveryIntegrationTests
         Retain = true,
     };
 
-    private static HardwareSensor CpuPower(string key = "cpu-0.package_power0", double value = 62.5) =>
+    private static SensorSample CpuPower(string key = "cpu-0.package_power0", double value = 62.5) =>
         SamplingTestDoubles.Sensor(key, ComponentGroup.Cpu, SensorType.Power, value, "CPU Package Power");
 
-    private static HardwareSensor MbPower() =>
+    private static SensorSample MbPower() =>
         SamplingTestDoubles.Sensor("motherboard-0.power1", ComponentGroup.Motherboard, SensorType.Power, 44.0, "Board Power");
 
-    private static HardwareSensor GpuPower() =>
+    private static SensorSample GpuPower() =>
         SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 285.0, "GPU Core Power");
 
-    private static HardwareSensor StoragePower() =>
+    private static SensorSample StoragePower() =>
         SamplingTestDoubles.Sensor("storage-0.nvme0_power", ComponentGroup.Storage, SensorType.Power, 4.2, "NVMe 0 Power");
 
     /// <summary>

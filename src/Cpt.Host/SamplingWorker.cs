@@ -525,7 +525,7 @@ public sealed class SamplingWorker : BackgroundService
         //     override, or a collector bug) → the explicit user intent wins (the
         //     established posture): warn once per run + skip the injection (no duplicate
         //     topic/entity).
-        IReadOnlyList<HardwareSensor> sensors;
+        IReadOnlyList<SensorSample> sensors;
         if (formula.OverallWatts is double overallWatts)
         {
             if (!double.IsFinite(overallWatts))
@@ -855,7 +855,7 @@ public sealed class SamplingWorker : BackgroundService
     /// <see cref="OverallSensorName"/>. The kind is <see cref="SensorKind.Calculated"/>
     /// (the formula engine's output; exposed across logs/payload/HA by #88).
     /// </summary>
-    private static HardwareSensor BuildOverallSensor(double overallWatts) => new()
+    private static SensorSample BuildOverallSensor(double overallWatts) => new()
     {
         Key = OverallSensorKey,
         Component = ComponentGroup.Motherboard, // see OverallSensorKey's remarks — the payload's component surface is unchanged (#88 processed; the overall keeps Motherboard)
@@ -876,8 +876,8 @@ public sealed class SamplingWorker : BackgroundService
     /// doubles as the formula INPUT filter — the engine must not feed on what the publisher
     /// drops.
     /// </summary>
-    private static IReadOnlyList<HardwareSensor> ForPublishing(
-        IReadOnlyList<HardwareSensor> sensors,
+    private static IReadOnlyList<SensorSample> ForPublishing(
+        IReadOnlyList<SensorSample> sensors,
         IReadOnlyList<string> duplicateKeys)
     {
         if (duplicateKeys.Count == 0)

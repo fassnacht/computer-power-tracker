@@ -16,7 +16,7 @@ namespace Cpt.Tests.Sampling;
 /// </summary>
 public class SamplingWorkerCollectorFailureWiringTests
 {
-    private static readonly HardwareSensor CpuPower =
+    private static readonly SensorSample CpuPower =
         SamplingTestDoubles.Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
 
     // Ticket #88: the publish config that restores the PRE-#88 visibility posture (every

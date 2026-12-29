@@ -223,7 +223,7 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
     }
 
     /// <inheritdoc />
-    public void Enqueue(IReadOnlyList<HardwareSensor> sensors)
+    public void Enqueue(IReadOnlyList<SensorSample> sensors)
     {
         ArgumentNullException.ThrowIfNull(sensors);
 

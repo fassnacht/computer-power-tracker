@@ -17,19 +17,19 @@ namespace Cpt.Tests.Filtering;
 /// </summary>
 public class FilterServiceTests
 {
-    private static readonly HardwareSensor CpuPower =
+    private static readonly SensorSample CpuPower =
         SamplingTestDoubles.Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
 
-    private static readonly HardwareSensor CpuCorePower =
+    private static readonly SensorSample CpuCorePower =
         SamplingTestDoubles.Sensor("cpu-0.core_power0", ComponentGroup.Cpu, SensorType.Power, 48.0, "CPU Core Power");
 
-    private static readonly HardwareSensor GpuPower =
+    private static readonly SensorSample GpuPower =
         SamplingTestDoubles.Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 45.0, "GPU Core Power");
 
-    private static readonly HardwareSensor GpuPower2 =
+    private static readonly SensorSample GpuPower2 =
         SamplingTestDoubles.Sensor("gpu-1.core_power", ComponentGroup.Gpu, SensorType.Power, 52.0, "GPU Core Power");
 
-    private static HardwareSensor Sensor(string key, ComponentGroup component, SensorType type, double value = 1.0, string? name = null) =>
+    private static SensorSample Sensor(string key, ComponentGroup component, SensorType type, double value = 1.0, string? name = null) =>
         SamplingTestDoubles.Sensor(key, component, type, value, name);
 
     private static CollectorOptions Options(Action<CollectorOptions>? configure = null)
@@ -73,7 +73,7 @@ public class FilterServiceTests
     {
         // The power-only default does not touch the dedup rules: rule D1 still
         // suppresses the motherboard CPU-power channel (all inputs are power type).
-        var input = new List<HardwareSensor>
+        var input = new List<SensorSample>
         {
             CpuPower,
             Sensor("motherboard-0.power1", ComponentGroup.Motherboard, SensorType.Power, 40.0, "CPU Power"),
@@ -89,7 +89,7 @@ public class FilterServiceTests
     public void Purity_InputsAndConfigNotMutated_TransformsProduceNewInstances()
     {
         var cpuPower = Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
-        var input = new List<HardwareSensor>
+        var input = new List<SensorSample>
         {
             cpuPower,
             Sensor("motherboard-0.power1", ComponentGroup.Motherboard, SensorType.Power, 40.0, "MB Power"),
@@ -120,7 +120,7 @@ public class FilterServiceTests
     [Fact]
     public void Deterministic_SameInputSameOutput_SameDiagnostics()
     {
-        var input = new List<HardwareSensor>
+        var input = new List<SensorSample>
         {
             CpuPower,
             Sensor("motherboard-0.power1", ComponentGroup.Motherboard, SensorType.Power, 40.0, "CPU Power"),
@@ -141,7 +141,7 @@ public class FilterServiceTests
     [Fact]
     public void Order_InputOrderIsPreserved()
     {
-        var input = new List<HardwareSensor>
+        var input = new List<SensorSample>
         {
             Sensor("storage-0.nvme0_power", ComponentGroup.Storage, SensorType.Power, 4.2, "NVMe 0 Power"),
             CpuPower,
@@ -171,7 +171,7 @@ public class FilterServiceTests
     [Fact]
     public void DisabledGroup_DropsItsSensors()
     {
-        var input = new List<HardwareSensor> { CpuPower, GpuPower };
+        var input = new List<SensorSample> { CpuPower, GpuPower };
 
         var result = FilterService.Filter(input, WithToggles(("gpu", false)));
 
@@ -185,7 +185,7 @@ public class FilterServiceTests
         // Stage 1 runs BEFORE the overrides: `enabled: true` cannot resurrect a
         // toggle-dropped sensor. The override key still matches a RAW sensor, so it is
         // NOT reported as unknown (the drop is configured behavior).
-        var input = new List<HardwareSensor> { CpuPower, GpuPower };
+        var input = new List<SensorSample> { CpuPower, GpuPower };
         var options = WithToggles(("gpu", false));
         options.SensorFilters.Overrides["gpu-0.core_power"] = Override(enabled: true);
 
@@ -230,7 +230,7 @@ public class FilterServiceTests
     [Fact]
     public void Exclude_DropsMatchingKeys()
     {
-        var input = new List<HardwareSensor> { CpuPower, GpuPower };
+        var input = new List<SensorSample> { CpuPower, GpuPower };
         var options = WithFilters(f => f.Exclude.Add("gpu-*"));
 
         var result = FilterService.Filter(input, options);
@@ -243,7 +243,7 @@ public class FilterServiceTests
     {
         // A non-empty include list drops every sensor matching NO include pattern —
         // even without any exclude match.
-        var input = new List<HardwareSensor> { CpuPower, GpuPower2, CpuCorePower };
+        var input = new List<SensorSample> { CpuPower, GpuPower2, CpuCorePower };
         var options = WithFilters(f => f.Include.Add("cpu-0.core_power0"));
 
         var result = FilterService.Filter(input, options);
@@ -254,7 +254,7 @@ public class FilterServiceTests
     [Fact]
     public void Include_BeatsExclude_OnDualMatch()
     {
-        var input = new List<HardwareSensor> { CpuPower, CpuCorePower };
+        var input = new List<SensorSample> { CpuPower, CpuCorePower };
         var options = WithFilters(f =>
         {
             f.Include.Add("cpu-0.package_power0");
@@ -682,7 +682,7 @@ public class FilterServiceTests
         // The ticket's example: RAPL package power preferred over a motherboard channel
         // measuring the same silicon (name-marked "CPU Power" / "Vcore"); an unrelated
         // motherboard rail ("MB Power") is a different quantity and stays.
-        var input = new List<HardwareSensor>
+        var input = new List<SensorSample>
         {
             CpuPower,
             Sensor("motherboard-0.power1", ComponentGroup.Motherboard, SensorType.Power, 40.0, "CPU Power"),
@@ -708,7 +708,7 @@ public class FilterServiceTests
     {
         // Without a CPU power sensor there is nothing to double-count — the name
         // heuristic must not fire on its own.
-        var input = new List<HardwareSensor>
+        var input = new List<SensorSample>
         {
             Sensor("motherboard-0.power1", ComponentGroup.Motherboard, SensorType.Power, 40.0, "CPU Power"),
         };
@@ -725,7 +725,7 @@ public class FilterServiceTests
         // An `enabled: true` override is explicit user intent — it beats the default
         // rule (a genuinely separate rail labeled "CPU ..." stays). NOTE (review N3):
         // a NAME override would NOT re-admit it — rule D1 keys off the raw name.
-        var input = new List<HardwareSensor>
+        var input = new List<SensorSample>
         {
             CpuPower,
             Sensor("motherboard-0.power1", ComponentGroup.Motherboard, SensorType.Power, 40.0, "CPU Power"),
@@ -743,7 +743,7 @@ public class FilterServiceTests
     {
         // Package vs core power (both cpu group) are reported side by side by design —
         // not duplicates (RAPL/LHM/fake all emit the pair).
-        var input = new List<HardwareSensor>
+        var input = new List<SensorSample>
         {
             CpuPower,
             Sensor("cpu-0.core_power0", ComponentGroup.Cpu, SensorType.Power, 20.0, "CPU Core Power"),
@@ -765,7 +765,7 @@ public class FilterServiceTests
         // named "CPU" — are gone with the non-power enum values; the vacuous type
         // check itself was removed from SensorDedupRules in this ticket's
         // filter/schema commit).
-        var input = new List<HardwareSensor>
+        var input = new List<SensorSample>
         {
             CpuPower,
             Sensor("motherboard-0.other", ComponentGroup.Motherboard, SensorType.Power, 1.0, "CPU Core Power"),
@@ -780,7 +780,7 @@ public class FilterServiceTests
     [Fact]
     public void Dedup_NameMatchingIsCaseInsensitive()
     {
-        var input = new List<HardwareSensor>
+        var input = new List<SensorSample>
         {
             CpuPower,
             Sensor("motherboard-0.power1", ComponentGroup.Motherboard, SensorType.Power, 40.0, "cpu CORE power"),
@@ -798,7 +798,7 @@ public class FilterServiceTests
         // Review N4b: rule D1 is motherboard-only — a GPU-group sensor named "CPU ..."
         // is a different component's channel, never a CPU-power duplicate.
         var gpuCpuNamed = Sensor("gpu-0.core_power", ComponentGroup.Gpu, SensorType.Power, 45.0, "CPU Core Power");
-        var input = new List<HardwareSensor> { CpuPower, gpuCpuNamed };
+        var input = new List<SensorSample> { CpuPower, gpuCpuNamed };
 
         var result = FilterService.Filter(input, new CollectorOptions());
 
@@ -815,7 +815,7 @@ public class FilterServiceTests
     {
         // Two sensors resolving to the same MQTT topic key would produce duplicate
         // state topics / HA entities — the whole group is dropped with a warning.
-        var input = new List<HardwareSensor> { CpuCorePower, GpuPower2 };
+        var input = new List<SensorSample> { CpuCorePower, GpuPower2 };
         var options = WithFilters(f =>
         {
             f.Overrides["cpu-0.core_power0"] = Override(topicKey: "shared_key");
@@ -835,7 +835,7 @@ public class FilterServiceTests
     public void TopicKeyCollision_WithARawKey_DropsBoth()
     {
         // A rename colliding with another sensor's RAW key is the same hazard.
-        var input = new List<HardwareSensor> { CpuCorePower, GpuPower2 };
+        var input = new List<SensorSample> { CpuCorePower, GpuPower2 };
         var options = WithFilters(f => f.Overrides["cpu-0.core_power0"] = Override(topicKey: "gpu-1.core_power"));
 
         var result = FilterService.Filter(input, options);
@@ -852,7 +852,7 @@ public class FilterServiceTests
         // both through unchanged. Only overrides creating a resolved-key collision are
         // the filter's collision domain.
         var duplicate = Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
-        var input = new List<HardwareSensor> { duplicate, Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power") };
+        var input = new List<SensorSample> { duplicate, Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power") };
 
         var result = FilterService.Filter(input, new CollectorOptions());
 
@@ -865,7 +865,7 @@ public class FilterServiceTests
     {
         // The collision check only fires on duplicates — a unique resolved key is fine,
         // even next to a raw key that looks similar.
-        var input = new List<HardwareSensor> { CpuCorePower, GpuPower2 };
+        var input = new List<SensorSample> { CpuCorePower, GpuPower2 };
         var options = WithFilters(f => f.Overrides["cpu-0.core_power0"] = Override(topicKey: "cpu_core_power"));
 
         var result = FilterService.Filter(input, options);

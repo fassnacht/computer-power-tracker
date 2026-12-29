@@ -24,7 +24,7 @@ namespace Cpt.Collectors.Linux;
 /// <para>
 /// <b>Keys:</b> role = the sysfs file stem (<c>power1</c>; computed sensors are
 /// <c>power&lt;channel&gt;</c>) — deterministic and independent of user-configurable chip
-/// labels (labels are used for the display <see cref="HardwareSensor.Name"/> when present).
+/// labels (labels are used for the display <see cref="SensorSample.Name"/> when present).
 /// The instance index counts the devices contributing to the power group in sorted device
 /// order (e.g. two Nuvoton chips → <c>motherboard-0.power1</c> and
 /// <c>motherboard-1.power1</c>), so a device never inflates another group's instance
@@ -84,7 +84,7 @@ public sealed class HwmonCollector : ISensorCollector
     public string Name => CollectorName;
 
     /// <inheritdoc />
-    public Task<IReadOnlyList<HardwareSensor>> ReadAsync(CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<SensorSample>> ReadAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -96,7 +96,7 @@ public sealed class HwmonCollector : ISensorCollector
                 "hwmon:no-class",
                 "hwmon: no '{Path}' directory found — skipping hwmon sensors.",
                 HwmonClassPath);
-            return Task.FromResult<IReadOnlyList<HardwareSensor>>([]);
+            return Task.FromResult<IReadOnlyList<SensorSample>>([]);
         }
 
         // Pass 1: per-device plans (each value file is read exactly once per cycle; toggle
@@ -139,13 +139,13 @@ public sealed class HwmonCollector : ISensorCollector
             indices[plan.DeviceName] = indices.Count;
         }
 
-        var sensors = new List<HardwareSensor>();
+        var sensors = new List<SensorSample>();
         foreach (var plan in plans)
         {
             foreach (var descriptor in plan.Sensors)
             {
                 var index = groupIndices[descriptor.Component][plan.DeviceName];
-                sensors.Add(new HardwareSensor
+                sensors.Add(new SensorSample
                 {
                     Key = SensorKeys.Build(descriptor.Component, index, descriptor.Role),
                     Component = descriptor.Component,
@@ -156,7 +156,7 @@ public sealed class HwmonCollector : ISensorCollector
             }
         }
 
-        return Task.FromResult<IReadOnlyList<HardwareSensor>>(sensors);
+        return Task.FromResult<IReadOnlyList<SensorSample>>(sensors);
     }
 
     /// <summary>

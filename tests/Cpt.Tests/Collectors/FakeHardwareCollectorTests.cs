@@ -10,9 +10,9 @@ namespace Cpt.Tests.Collectors;
 /// </summary>
 public class FakeHardwareCollectorTests
 {
-    private static async Task<IReadOnlyList<HardwareSensor>> ReadAllAsync(FakeHardwareCollector collector, int reads = 1)
+    private static async Task<IReadOnlyList<SensorSample>> ReadAllAsync(FakeHardwareCollector collector, int reads = 1)
     {
-        var all = new List<HardwareSensor>();
+        var all = new List<SensorSample>();
         for (var i = 0; i < reads; i++)
         {
             all.AddRange(await collector.ReadAsync());

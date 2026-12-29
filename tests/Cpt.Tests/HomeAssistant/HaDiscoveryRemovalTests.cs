@@ -31,10 +31,10 @@ public class HaDiscoveryRemovalTests
         TopicPrefix = "cpt",
     };
 
-    private static HardwareSensor CpuPower() =>
+    private static SensorSample CpuPower() =>
         SamplingTestDoubles.Sensor(CpuPowerKey, ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
 
-    private static HardwareSensor GpuPower(string? name = "GPU Core Power") =>
+    private static SensorSample GpuPower(string? name = "GPU Core Power") =>
         SamplingTestDoubles.Sensor(GpuPowerKey, ComponentGroup.Gpu, SensorType.Power, 285.0, name);
 
     private static (HaDiscoveryPublisher Discovery, CapturingDiscoveryLogger Logger) CreateDiscovery()

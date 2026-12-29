@@ -26,7 +26,7 @@ namespace Cpt.Mqtt;
 /// </summary>
 /// <param name="Sensors">
 /// The cycle's sensors — the same contract as
-/// <see cref="ISensorPublisher.Enqueue(IReadOnlyList{HardwareSensor})"/>: filtered,
+/// <see cref="ISensorPublisher.Enqueue(IReadOnlyList{SensorSample})"/>: filtered,
 /// duplicate-key-guarded, ready for publishing/tracking.
 /// </param>
 /// <param name="FailedCollectorNames">
@@ -34,7 +34,7 @@ namespace Cpt.Mqtt;
 /// (empty = collection complete). The collector's stable name per
 /// <c>ISensorCollector.Name</c> — never part of sensor keys.
 /// </param>
-public sealed record SensorBatch(IReadOnlyList<HardwareSensor> Sensors, IReadOnlyList<string> FailedCollectorNames)
+public sealed record SensorBatch(IReadOnlyList<SensorSample> Sensors, IReadOnlyList<string> FailedCollectorNames)
 {
     /// <summary>
     /// <c>true</c> when no collector failed this cycle. Absence evidence is only

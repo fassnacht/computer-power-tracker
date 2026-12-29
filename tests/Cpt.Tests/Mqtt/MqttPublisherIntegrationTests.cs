@@ -37,7 +37,7 @@ public class MqttPublisherIntegrationTests
         Retain = true,
     };
 
-    private static HardwareSensor Sensor(string key, double value) =>
+    private static SensorSample Sensor(string key, double value) =>
         SamplingTestDoubles.Sensor(key, ComponentGroup.Cpu, SensorType.Power, value, key);
 
     [Fact]

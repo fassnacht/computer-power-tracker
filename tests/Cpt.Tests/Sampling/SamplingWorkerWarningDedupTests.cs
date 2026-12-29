@@ -22,7 +22,7 @@ namespace Cpt.Tests.Sampling;
 /// </summary>
 public class SamplingWorkerWarningDedupTests
 {
-    private static readonly HardwareSensor CpuPower =
+    private static readonly SensorSample CpuPower =
         SamplingTestDoubles.Sensor("cpu-0.package_power0", ComponentGroup.Cpu, SensorType.Power, 62.5, "CPU Package Power");
 
     private static readonly TimeSpan Period = TimeSpan.FromMilliseconds(50);
@@ -89,7 +89,7 @@ public class SamplingWorkerWarningDedupTests
         var flaky = new StubSensorCollector("bad", _ =>
         {
             var read = Interlocked.Increment(ref reads);
-            return Task.FromResult<IReadOnlyList<HardwareSensor>>(
+            return Task.FromResult<IReadOnlyList<SensorSample>>(
                 read == 4 ? [CpuPower] : throw new InvalidOperationException("transient"));
         });
         var logger = new CapturingLogger();
@@ -159,7 +159,7 @@ public class SamplingWorkerWarningDedupTests
         var second = new StubSensorCollector("second", _ =>
         {
             var read = Interlocked.Increment(ref reads);
-            IReadOnlyList<HardwareSensor> sensors = read is >= 4 and <= 6 ? [] : [CpuPower];
+            IReadOnlyList<SensorSample> sensors = read is >= 4 and <= 6 ? [] : [CpuPower];
             return Task.FromResult(sensors);
         });
         var logger = new CapturingLogger();

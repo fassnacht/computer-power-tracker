@@ -81,7 +81,7 @@ public class SensorSamplerTests
         using var cts = new CancellationTokenSource();
         await cts.CancelAsync();
 
-        var collector = new StubSensorCollector("slow", ct => Task.FromCanceled<IReadOnlyList<HardwareSensor>>(ct));
+        var collector = new StubSensorCollector("slow", ct => Task.FromCanceled<IReadOnlyList<SensorSample>>(ct));
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
             () => SensorSampler.SampleOnceAsync([collector], cts.Token));

@@ -35,7 +35,7 @@ public class FormulaEngineTests
         return aliases;
     }
 
-    private static HardwareSensor PowerSensor(string key, ComponentGroup component, double value) => new()
+    private static SensorSample PowerSensor(string key, ComponentGroup component, double value) => new()
     {
         Key = key,
         Component = component,

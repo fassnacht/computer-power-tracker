@@ -132,7 +132,7 @@ public static class FormulaEngine
     /// </exception>
     public static FormulaEngineResult Evaluate(
         IReadOnlyList<SensorAliasPartResolution> resolutions,
-        IReadOnlyList<HardwareSensor> sensors,
+        IReadOnlyList<SensorSample> sensors,
         EstimationOptions options)
     {
         ArgumentNullException.ThrowIfNull(resolutions);
@@ -194,7 +194,7 @@ public static class FormulaEngine
     /// </summary>
     private static FormulaPartDecision ResolvePart(
         SensorAliasPartResolution resolution,
-        IReadOnlyList<HardwareSensor> sensors)
+        IReadOnlyList<SensorSample> sensors)
     {
         if (resolution.State != SensorAliasPartState.MappedPresent)
         {

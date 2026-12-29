@@ -247,7 +247,7 @@ public static class HaDiscoveryConfigBuilder
 /// <summary>
 /// One sensor's RESOLVED discovery inputs (ticket #5). <see cref="TopicKey"/> and
 /// <see cref="Name"/> are explicit resolved values — <see cref="HaDiscoveryPublisher"/>
-/// derives them from the sensor (<c>HardwareSensor.Key</c> / <c>HardwareSensor.Name</c>),
+/// derives them from the sensor (<c>SensorSample.Key</c> / <c>SensorSample.Name</c>),
 /// and the filter pipeline (ticket #6) folds its resolved overrides (<c>topic_key</c>,
 /// <c>name</c>) into those sensors before they arrive. The builder itself never
 /// resolves anything from config.
