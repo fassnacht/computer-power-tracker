@@ -11,8 +11,9 @@ namespace Cpt.Tests.Diagnose;
 /// occurrence suffixes, per-group indices over contributing nodes, membership by exposure,
 /// refresh-failed nodes keeping their index). Plus the #53 F5 all-zero flag: a node whose
 /// every power sensor reads exactly 0.0 is flagged (suspect zero-fill, PawnIO-pointing hint,
-/// never admin-blaming) while its keys stay in the dry run. The monitor seam is faked — no
-/// real hardware, runs on every OS.
+/// never a definitive blame — #77 adds ONE hedged elevation hint, only when the driver is
+/// installed and the node is CPU-side) while its keys stay in the dry run. The monitor seam
+/// is faked — no real hardware, runs on every OS.
 /// </summary>
 public class WindowsLhmProbeTests
 {
@@ -268,11 +269,13 @@ public class WindowsLhmProbeTests
     [Fact]
     public void Probe_AllZeroPowerSensors_FlaggedAsSuspect_KeysStayInDryRun()
     {
-        // The PawnIO-absent shape: every CPU-side power sensor reads exactly 0.0 (LHM
-        // zero-fills the failed reads). The report must flag the zeros — status stays
-        // Readable and the keys stay (the collector WOULD publish them; suppression is
-        // #53 F2a's decision, not this report's) — and the hint must not blame admin
-        // privileges (a readable-but-zero-filled node is not a permissions problem).
+        // The detection-UNKNOWN shape (the seam's default value): every CPU-side power
+        // sensor reads exactly 0.0 (LHM zero-fills the failed reads). The report must flag
+        // the zeros — status stays Readable and the keys stay (the collector WOULD publish
+        // them; suppression is #53 F2a's decision, not this report's) — and the wording
+        // stays at "suspect" with no definitive claim: no blame (admin privileges or
+        // otherwise), and no #77 elevation hint either — "installed" is not known when
+        // detection is null, so nothing is added to the suspect wording.
         var monitor = new FakeHardwareMonitor(hardware:
         [
             HardwareFixture.Hardware(
@@ -299,6 +302,7 @@ public class WindowsLhmProbeTests
         Assert.Contains("suspect", zeroed.Detail);
         Assert.DoesNotContain("admin", zeroed.Detail!, StringComparison.OrdinalIgnoreCase); // no wrong blame
         Assert.DoesNotContain("privileges", zeroed.Detail!, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("elevated", zeroed.Detail!); // #77: null detection → no elevation hint
 
         var normal = section.Sources[1];
         Assert.Equal("1 power sensor(s) readable.", normal.Detail); // the healthy node is untouched
@@ -335,11 +339,13 @@ public class WindowsLhmProbeTests
     }
 
     [Fact]
-    public void Probe_AllZeroCpu_Ring0DriverInstalled_WordingStaysSuspect()
+    public void Probe_AllZeroCpu_Ring0DriverInstalled_HedgedElevationHint()
     {
-        // The driver is reported INSTALLED (or detection is unknown): never claim the
-        // fabrication definitively — the zeros might be genuine (or the driver could be
-        // installed-but-blocked, which must not silently drop sensors either).
+        // The driver is reported INSTALLED — the Dec 29 machine-session shape (#53/#77):
+        // the PawnIO device denies non-elevated opens, so the CPU-side zeros persist even
+        // though the registry says the driver is healthy. Never claim the fabrication
+        // definitively — #77's hint stays HEDGED ("may be denied", "try running elevated"):
+        // a possibility to test, not an accusation (#56's philosophy preserved).
         var monitor = new FakeHardwareMonitor(
             hardware:
             [
@@ -354,9 +360,35 @@ public class WindowsLhmProbeTests
         var section = Probe(monitor);
 
         var source = Assert.Single(section.Sources);
-        Assert.Contains("suspect", source.Detail);
+        Assert.Contains("suspect", source.Detail); // the base wording stays suspect
         Assert.DoesNotContain("not installed", source.Detail);
         Assert.DoesNotContain("fabricated", source.Detail);
+        Assert.Contains("non-elevated", source.Detail); // #77: the hint names the case ...
+        Assert.Contains("try running CPT elevated", source.Detail); // ... as a hedge, not a verdict
+    }
+
+    [Fact]
+    public void Probe_AllZeroGpu_Ring0DriverInstalled_NoElevationHint()
+    {
+        // GPU power rides the user-mode ADL/NVAPI paths — the PawnIO device ACL does not
+        // touch it (the same scoping as the definitive branch), so the #77 hint is
+        // CPU-only and the GPU line stays on the plain suspect wording.
+        var monitor = new FakeHardwareMonitor(
+            hardware:
+            [
+                HardwareFixture.Hardware(
+                    MonitorHardwareKind.Gpu,
+                    "/gpu-nvidia/0",
+                    "NVIDIA GeForce RTX 4070",
+                    HardwareFixture.Power("/gpu-nvidia/0/power/0", "GPU Power", 0.0)),
+            ],
+            ring0DriverInstalled: true);
+
+        var section = Probe(monitor);
+
+        var source = Assert.Single(section.Sources);
+        Assert.Contains("suspect", source.Detail);
+        Assert.DoesNotContain("elevated", source.Detail);
     }
 
     [Fact]

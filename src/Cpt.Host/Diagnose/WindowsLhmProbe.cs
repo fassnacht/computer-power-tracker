@@ -34,11 +34,12 @@ namespace Cpt.Host.Diagnose;
 /// <b>All-zero groups (ticket #53 F5):</b> a node whose every power sensor reads exactly
 /// 0.0 is flagged in its detail line (and counted in the verdict) instead of being presented
 /// as ordinary readable data — the shape of a zero-filled read failure (LHM reports 0 W for
-/// reads that failed; the known case is an absent PawnIO ring0 driver, which fabricates
-/// CPU-side readings). The dry-run keys stay (diagnostic quality, not behavior: the
-/// collector would publish them today — suppression is the plausibility guard's decision,
-/// #53 F2a). The flag never blames admin privileges: a readable-but-zero-filled node is not
-/// a permissions problem.
+/// reads that failed; the known cases are an absent PawnIO ring0 driver, and one installed
+/// but inaccessible to a non-elevated process (#77, machine-proved), either of which
+/// fabricates CPU-side readings). The dry-run keys stay (diagnostic quality, not behavior:
+/// the collector would publish them today — suppression is the plausibility guard's
+/// decision, #53 F2a). The flag never blames definitively (#56): the elevation mention is
+/// the hedged hint inside ZeroFilledDetail (#77) — a possibility to test, not an accusation.
 /// </para>
 /// </summary>
 public sealed class WindowsLhmProbe : IDiagnoseProbe
@@ -135,9 +136,10 @@ public sealed class WindowsLhmProbe : IDiagnoseProbe
         var powerNodes = 0;
         var readableNodes = 0;
         var allZeroNodes = 0;
-        // #53 F5: the PawnIO signal is read once per probe — per the seam contract only a
-        // definitive FALSE is actionable (true = installed, null = unknown/not-applicable).
-        var ring0DefinitivelyAbsent = _monitor.Ring0DriverInstalled == false;
+        // #53 F5 / #77: the PawnIO signal is read once per probe. A definitive FALSE drives
+        // the definitive fabrication wording; TRUE enables the hedged elevation hint (#77 —
+        // the installed-but-inaccessible case); null = unknown — no claim either way.
+        var ring0DriverInstalled = _monitor.Ring0DriverInstalled;
         foreach (var plan in plans)
         {
             if (plan.PowerSensors.Count == 0 && !plan.UpdateFailed)
@@ -193,7 +195,7 @@ public sealed class WindowsLhmProbe : IDiagnoseProbe
                     NodeLabel(plan.Node),
                     DiagnoseSourceStatus.Readable,
                     allZero
-                        ? ZeroFilledDetail(plan.Node.Kind, keys.Count, ring0DefinitivelyAbsent)
+                        ? ZeroFilledDetail(plan.Node.Kind, keys.Count, ring0DriverInstalled)
                         : $"{keys.Count.ToString(CultureInfo.InvariantCulture)} power sensor(s) readable.",
                     keys));
             }
@@ -221,33 +223,51 @@ public sealed class WindowsLhmProbe : IDiagnoseProbe
     /// <summary>
     /// The detail line for a node whose every power sensor reads exactly 0.0 (ticket #53
     /// F5). Such a node is suspicious, not ordinary readable data: LHM zero-fills failed
-    /// reads — the known case being an absent PawnIO ring0 driver, which makes every
-    /// CPU-side reading come back as a fabricated 0 W. The dry-run keys stay (the collector
-    /// would publish them — suppression is the plausibility guard's decision, #53 F2a);
-    /// the flag lives in the report text.
+    /// reads — the known cases being an absent PawnIO ring0 driver, and one installed but
+    /// inaccessible to a non-elevated process (#77, machine-proved), either of which makes
+    /// every CPU-side reading come back as a fabricated 0 W. The dry-run keys stay (the
+    /// collector would publish them — suppression is the plausibility guard's decision,
+    /// #53 F2a); the flag lives in the report text.
     /// <para>
     /// Wording is definitive ONLY when detection says the driver is definitively absent
-    /// (<c>Ring0DriverInstalled == false</c> — the only actionable signal value per the
-    /// seam contract) AND the node is CPU-side: GPU power rides the user-mode ADL/NVAPI
-    /// paths, which PawnIO's absence does not affect (the same scoping as the collector's
-    /// warn-once warning). Otherwise the wording stays at "suspect" — the zeros could also
-    /// be genuine. The hint never blames admin privileges: a readable-but-zero-filled node
-    /// is not a permissions problem (the issue's second ask).
+    /// (<c>Ring0DriverInstalled == false</c>) AND the node is CPU-side: GPU power rides
+    /// the user-mode ADL/NVAPI paths, which PawnIO's absence does not affect (the same
+    /// scoping as the collector's warn-once warning). Otherwise the wording stays at
+    /// "suspect" — the zeros could also be genuine. #77 adds ONE hedged hint on top of the
+    /// suspect wording, only when the node is CPU-side AND detection says the driver IS
+    /// installed (<c>== true</c>): the Dec 29 machine session (#53) proved that the PawnIO
+    /// device denies non-elevated opens, so a normally-launched CPT zero-fills CPU-side
+    /// reads even with the driver installed. The hint stays hedged — #56's
+    /// never-blame-definitively philosophy: a possibility to test ("may be denied",
+    /// "try running elevated"), never a definitive claim. Detection UNKNOWN (<c>null</c>)
+    /// adds nothing — "installed" is not known then, and the suspect wording stands.
     /// </para>
     /// </summary>
-    private static string ZeroFilledDetail(MonitorHardwareKind kind, int readableCount, bool ring0DefinitivelyAbsent)
+    private static string ZeroFilledDetail(MonitorHardwareKind kind, int readableCount, bool? ring0DriverInstalled)
     {
         var count = readableCount.ToString(CultureInfo.InvariantCulture);
-        if (kind == MonitorHardwareKind.Cpu && ring0DefinitivelyAbsent)
+        if (kind == MonitorHardwareKind.Cpu && ring0DriverInstalled == false)
         {
             return $"all {count} power sensor(s) read exactly 0.0 W — the readings are fabricated, not measured: " +
                 "the PawnIO ring0 driver is not installed, and LHM zero-fills failed CPU-side reads. " +
                 "Install PawnIO (https://pawnio.eu) or run the LibreHardwareMonitor GUI once to be prompted.";
         }
 
+        // #77: the installed-but-inaccessible case (machine-proved, #53 Dec 29 session): the
+        // device's security descriptor denies non-elevated opens, so the zeros persist even
+        // though the registry says the driver is healthy. Hedged by design (#56): CPU-side
+        // nodes only, and only when detection actually says INSTALLED (null = unknown —
+        // "installed" is not known then).
+        var elevationHint = kind == MonitorHardwareKind.Cpu && ring0DriverInstalled == true
+            ? " The PawnIO driver is installed — but if this process is non-elevated, access " +
+              "to the device may be denied: try running CPT elevated."
+            : string.Empty;
+
         return $"all {count} power sensor(s) read exactly 0.0 W — suspect zero-filled readings, not measured 0 W: " +
             "a failed read can surface as 0 W instead of failing (a known case is an absent PawnIO ring0 " +
-            "driver, which zero-fills CPU-side reads). Verify with the LibreHardwareMonitor GUI.";
+            "driver, which zero-fills CPU-side reads)." +
+            elevationHint +
+            " Verify with the LibreHardwareMonitor GUI.";
     }
 
     /// <summary>

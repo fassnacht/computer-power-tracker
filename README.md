@@ -72,7 +72,8 @@ Sources checked:
 - **Windows:** LibreHardwareMonitor availability (with the reported reason when it cannot
   load — VMs and non-admin accounts are the common cases), per-node power sensors (a node
   whose every power sensor reads exactly 0 W is flagged as a suspect zero-filled reading —
-  the known case is an absent PawnIO driver — instead of being presented as ordinary data,
+  the known cases are an absent PawnIO driver, or one installed but inaccessible to a
+  non-elevated process — instead of being presented as ordinary data,
   #56), and battery presence (informational; the WMI system-info fallback (#36) for the
   LHM-cannot-load case is identity-only — CPU model and OS name, no battery data).
   CPU-side sensors additionally need the PawnIO ring0 driver — see
@@ -240,6 +241,16 @@ GPU power is unaffected (it rides the user-mode ADL/NVAPI paths).
 **Remedy:** install [PawnIO](https://pawnio.eu) — the official edition is digitally
 signed — or run the LibreHardwareMonitor GUI once: it prompts to install PawnIO on
 first start.
+
+**Installed is not enough — CPT also needs elevation** (machine-proved, #53): the
+PawnIO device's security descriptor denies opens from non-elevated (UAC-filtered)
+processes — the same device opens fine elevated. A normally-launched CPT therefore
+cannot read CPU-side power through it even with the driver installed and running, and
+every layer stays silent: LibreHardwareMonitor's install check is registry-only (it
+reports the driver as healthy), its read API zero-fills the failed device opens without
+signalling, and CPT cannot distinguish a denied read from a real 0 W. **Run CPT as
+administrator** for real CPU-side readings. The planned Windows service mode (#13) runs
+as SYSTEM and is unaffected. GPU power is unaffected either way (user-mode paths).
 
 When the LibreHardwareMonitor monitor cannot open at all (VMs, locked-down systems),
 CPT collects no Windows hardware sensors and logs one Information line with the basic
