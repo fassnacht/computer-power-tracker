@@ -13,8 +13,9 @@ dotnet format --verify-no-changes
 ## House rules per ticket
 
 - One commit; imperative subject; message body ends with `(#NN)` = this issue's number.
+- Add a `Closes #NN` trailer to the squash-commit body AND the PR body — squash merges only auto-close issues via that trailer (#87/#88 lacked it → manual closure; #97 onward carries it in both → auto-close works).
 - Build warning-free (nullable reference types enabled).
-- Full suite green — report the actual test count (baseline 774, Dec 2026); the suite must not shrink.
+- Full suite green — report the actual test count (baseline 910, Dec 2026); the suite must not shrink.
 - Stay within ticket scope; report out-of-scope discoveries instead of expanding.
 
 ## PR lifecycle

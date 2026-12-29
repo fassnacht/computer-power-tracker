@@ -50,10 +50,11 @@ CI runs build + test, a format check (`dotnet format --verify-no-changes`) — u
 Releases are cut automatically from version tags:
 
 1. Make sure `main` is green (CI passes) and contains everything for the release.
-2. Tag it: `git tag v0.1.0 && git push origin v0.1.0` (semver `v*`; tags with a `-` suffix such as `v0.2.0-alpha.1` are automatically marked as **pre-releases**).
-3. The **Release** workflow builds single-file self-contained binaries (`win-x64`, `linux-x64`, `linux-arm64`, `osx-arm64`) plus `config.example.yaml`, generates a `SHA256SUMS.txt` over all binaries, and publishes the GitHub Release with auto-generated notes. Every release automatically attaches the repo-root `install.sh` (the Linux curl|bash installer, see [README → Install](README.md#install)) and the `SHA256SUMS.txt` alongside the binaries — no manual asset steps.
-4. The **Release Smoke Test** workflow ([smoke.yml](.github/workflows/smoke.yml)) then downloads the published assets, runs each binary on its native platform with fake-hardware config (`collector.fake_hardware: true`, 1 s interval), and asserts: cycles logged, sensor keys present, graceful shutdown (exit 0 on SIGTERM; hard kill on Windows). It also runs manually via *Actions → Release Smoke Test → Run workflow* (enter a tag).
-5. Polish the release notes afterwards (highlights, quick start).
+2. **Bump the version first** — update `<Version>` in `Directory.Build.props` and merge the bump into `main` BEFORE tagging. This step is load-bearing: the Release workflow takes the version from `Directory.Build.props` (there is no tag injection), so a missed bump ships stale-version binaries — v0.5.0 shipped binaries reporting version 0.4.0 that way, discovered only after publication. (Companion lesson: the E2E suite derives its version expectations from the assembly, commit `8063cb7`, so version pins survive future bumps automatically.)
+3. Tag it: `git tag v0.1.0 && git push origin v0.1.0` (semver `v*`; tags with a `-` suffix such as `v0.2.0-alpha.1` are automatically marked as **pre-releases**).
+4. The **Release** workflow builds single-file self-contained binaries (`win-x64`, `linux-x64`, `linux-arm64`, `osx-arm64`) plus `config.example.yaml`, generates a `SHA256SUMS.txt` over all binaries, and publishes the GitHub Release with auto-generated notes. Every release automatically attaches the repo-root `install.sh` (the Linux curl|bash installer, see [README → Install](README.md#install)) and the `SHA256SUMS.txt` alongside the binaries — no manual asset steps.
+5. The **Release Smoke Test** workflow ([smoke.yml](.github/workflows/smoke.yml)) then downloads the published assets, runs each binary on its native platform with fake-hardware config (`collector.fake_hardware: true`, 1 s interval), and asserts: cycles logged, sensor keys present, graceful shutdown (exit 0 on SIGTERM; hard kill on Windows). It also runs manually via *Actions → Release Smoke Test → Run workflow* (enter a tag).
+6. Polish the release notes afterwards (highlights, quick start).
 
 Local verification before tagging (optional):
 
