@@ -44,7 +44,11 @@ namespace Cpt.Host;
 /// registered (mqtt.host configured), every cycle's sensor set — the FILTERED set plus the
 /// ticket #7 estimation sensor — is additionally handed to it via <see cref="ISensorPublisher.Enqueue"/> — non-blocking, after the
 /// duplicate-key guard below. Disabled configurations register a no-op publisher;
-/// stdout-only runs never contact a broker.
+/// stdout-only runs never contact a broker. Ticket #42: the hand-off is a
+/// <see cref="SensorBatch"/> — the cycle's sensors plus the names of the collectors that
+/// failed this cycle — so the batch observers (Home Assistant discovery) can distinguish
+/// a collector failure from vanished sensors and suppress absence-driven entity removal
+/// while a collector is failing.
 /// </para>
 /// <para>
 /// <b>Filter pipeline (ticket #6):</b> each cycle's merged set passes through
@@ -344,11 +348,18 @@ public sealed class SamplingWorker : BackgroundService
         // duplicate-key warning above already fired; the stdout table still shows the
         // estimate) — it needs a hardware label sanitizing to the exact slug, claimed twice.
         // Skipped while shutting down: a cancelled cycle must not start new publish work.
+        // Ticket #42: the hand-off is a SensorBatch carrying the collection-completeness
+        // context — the names of the collectors that failed THIS cycle (the warnings above
+        // stay the user-facing signal) — so the batch observers (Home Assistant discovery)
+        // can distinguish a collector failure from vanished sensors and suppress their
+        // absence counting while a collector is failing.
         if (_publisher is { IsEnabled: true } && !cancellationToken.IsCancellationRequested)
         {
             try
             {
-                _publisher.Enqueue(ForPublishing(sensors, outcome.DuplicateKeys));
+                _publisher.Enqueue(new SensorBatch(
+                    ForPublishing(sensors, outcome.DuplicateKeys),
+                    [.. outcome.FailedCollectors.Select(failure => failure.Name)]));
             }
             catch (Exception ex)
             {

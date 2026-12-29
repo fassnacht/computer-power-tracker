@@ -75,11 +75,12 @@ public delegate Task ConnectionPublishDelegate(string topic, byte[] payload, boo
 /// <b>Downstream seams (ticket #5):</b> the publisher stays transport-generic; the Home
 /// Assistant discovery layer (Cpt.HomeAssistant) hooks into it through two minimal seams
 /// instead of restructuring it: <see cref="AddSensorBatchObserver"/> (a callback per
-/// sensor batch handed to <see cref="Enqueue"/>) and <see cref="ConnectedAsync"/> (raised
-/// after every successful connect/reconnect, carrying a
-/// <see cref="ConnectionPublishDelegate"/> for the live connection). Observer and
-/// handler failures are absorbed (Debug-logged) — downstream layers must never break the
-/// publish loop.
+/// sensor batch handed to <see cref="Enqueue"/> — ticket #42: the callback receives the
+/// full <see cref="SensorBatch"/> with the failed-collector names, not just the sensor
+/// list) and <see cref="ConnectedAsync"/> (raised after every successful connect/reconnect,
+/// carrying a <see cref="ConnectionPublishDelegate"/> for the live connection). Observer
+/// and handler failures are absorbed (Debug-logged) — downstream layers must never break
+/// the publish loop.
 /// </para>
 /// </summary>
 public sealed class MqttPublisher : BackgroundService, ISensorPublisher
@@ -104,7 +105,9 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
     // Enqueue); the gate makes add/raise race-free regardless. The live client is set
     // when ExecuteAsync creates it — connection-scoped publishers (the ConnectedAsync
     // handlers) publish through it; only the ExecuteAsync thread touches it.
-    private readonly List<Action<IReadOnlyList<HardwareSensor>>> _batchObservers = [];
+    // Ticket #42: observers receive the SensorBatch (sensors + failed-collector names),
+    // not the bare sensor list — absence-driven consumers need the completeness context.
+    private readonly List<Action<SensorBatch>> _batchObservers = [];
     private readonly Lock _observerGate = new();
     private IMqttClient? _client;
 
@@ -201,12 +204,15 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
 
     /// <summary>
     /// Registers an observer invoked with every sensor batch handed to <see cref="Enqueue"/>
-    /// (after the states are buffered; ticket #5 seam). Used by the Home Assistant
-    /// discovery layer to learn the published sensor set. Add observers at host startup
+    /// (after the states are buffered; ticket #5 seam). Ticket #42: the observer receives
+    /// the full <see cref="SensorBatch"/> — the cycle's sensors PLUS the names of the
+    /// collectors that failed this cycle — so absence-driven consumers (Home Assistant
+    /// discovery) can distinguish collector failure from vanished sensors and suppress
+    /// their absence counting while a collector is failing. Add observers at host startup
     /// (before the first enqueue); observer exceptions are absorbed (Debug-logged) so a
     /// broken observer never breaks publishing.
     /// </summary>
-    public void AddSensorBatchObserver(Action<IReadOnlyList<HardwareSensor>> observer)
+    public void AddSensorBatchObserver(Action<SensorBatch> observer)
     {
         ArgumentNullException.ThrowIfNull(observer);
 
@@ -221,6 +227,18 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
     {
         ArgumentNullException.ThrowIfNull(sensors);
 
+        // Convenience overload (ticket #42): a batch collected WITHOUT collector failures —
+        // the sampling loop uses the SensorBatch overload (it knows the failures).
+        Enqueue(new SensorBatch(sensors, []));
+    }
+
+    /// <inheritdoc />
+    public void Enqueue(SensorBatch batch)
+    {
+        ArgumentNullException.ThrowIfNull(batch);
+        ArgumentNullException.ThrowIfNull(batch.Sensors);
+
+        var sensors = batch.Sensors;
         var timestamp = DateTimeOffset.UtcNow;
         var droppedBefore = _queue.DroppedCount;
         foreach (var sensor in sensors)
@@ -241,18 +259,19 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
         }
 
         // Ticket #5 seam: hand the batch to the registered observers (e.g. Home Assistant
-        // discovery tracking). Runs on the sampling loop thread — observers must stay
-        // fast and non-blocking; their failures are absorbed below.
-        RaiseSensorsEnqueued(sensors);
+        // discovery tracking). Ticket #42: the batch carries the collection-completeness
+        // context (failed-collector names) with it. Runs on the sampling loop thread —
+        // observers must stay fast and non-blocking; their failures are absorbed below.
+        RaiseSensorsEnqueued(batch);
     }
 
     /// <summary>
     /// Invokes every registered batch observer, absorbing failures (Debug-logged): the
     /// observers are a downstream convenience (ticket #5), never a publishing dependency.
     /// </summary>
-    private void RaiseSensorsEnqueued(IReadOnlyList<HardwareSensor> sensors)
+    private void RaiseSensorsEnqueued(SensorBatch batch)
     {
-        Action<IReadOnlyList<HardwareSensor>>[] observers;
+        Action<SensorBatch>[] observers;
         lock (_observerGate)
         {
             observers = [.. _batchObservers];
@@ -262,7 +281,7 @@ public sealed class MqttPublisher : BackgroundService, ISensorPublisher
         {
             try
             {
-                observer(sensors);
+                observer(batch);
             }
             catch (Exception ex)
             {
