@@ -23,18 +23,18 @@ namespace Cpt.Collectors.macOS;
 /// parses the CPU/GPU power lines.
 /// </para>
 /// <para>
-/// <b>Deliberate non-sources (the #12 spike conclusion):</b> battery/power-supply sensors
-/// are NOT collected — the #46 product decision ("the product does not collect power-supply
-/// sensors"; the Windows/Linux diagnose reports state it). AppleSmartBattery V × A
-/// discharge power IS readable unprivileged (ioreg), but collecting it would need a new
-/// component group (contract surface: MQTT topics/HA entities map 1:1 to keys), could not
-/// feed the formula (no battery part) and would not publish under the publish defaults.
-/// <c>PowerTelemetryData.SystemPowerIn</c> (wall-input power, also unprivileged) is
-/// rejected: Apple-internal PMU telemetry with undocumented semantics/units — a
-/// fabricated-value risk (#53). ANE power lines are ignored (no component group for ANE;
-/// inventing one would expand the contract surface for a subsystem the product does not
-/// model). <c>--show-extra-power-info</c> is never requested — the tool itself documents
-/// it as "unsupported power info (may change between releases)".
+/// <b>Battery/power-supply sensors — the #118 update:</b> the #12 spike concluded that
+/// battery telemetry would stay out (the #46 product decision, "the product does not
+/// collect power-supply sensors"). Ticket #118 OVERRIDES #46 for one source: the
+/// whole-system power sensor <c>system-0.system_power</c> (battery discharge / wall
+/// input) — collected by the sibling <see cref="SystemPowerCollector"/> from the
+/// unprivileged ioreg facts (NO root needed; this collector's elevation gate does not
+/// cover it), with the #53 validation the spike had conditioned on for
+/// <c>PowerTelemetryData.SystemPowerIn</c>. Battery sensors beyond that computation
+/// remain out of scope. ANE power lines are still ignored here (no component group for
+/// ANE; inventing one would expand the contract surface for a subsystem the product does
+/// not model). <c>--show-extra-power-info</c> is never requested — the tool itself
+/// documents it as "unsupported power info (may change between releases)".
 /// </para>
 /// <para>
 /// <b>Keys:</b> one Apple Silicon SoC → the instance index is always 0 (stable by
@@ -142,13 +142,13 @@ public sealed class PowerMetricsCollector : ISensorCollector
         {
             // The elevation case (the #77/#79/#80 pattern, macOS shape): powermetrics is
             // root-gated — one Warning per process with the cause + the remedy, zero
-            // sensors, never a fabricated value (#53). Warn-only by design: there is no
-            // partial macOS sensor set to fall back to (the spike: the battery is the
-            // only unprivileged power source and #46 excludes it), so the honest outcome
-            // is silence + a clear explanation.
+            // cpu/gpu sensors, never a fabricated value (#53). Warn-only by design: there
+            // is no unprivileged fallback for the SoC sensors. (The whole-system power
+            // sensor is the exception — #118: SystemPowerCollector reads the unprivileged
+            // ioreg facts and needs NO elevation, so the message says so.)
             _warningOnce.Log(
                 "powermetrics:not-root",
-                "powermetrics: this process is not running as root — macOS CPU/GPU power sensors require it (powermetrics exits with \"must be invoked as the superuser\" for non-root processes). CPU/GPU power will not be collected: run computer-power-tracker elevated (e.g. with sudo); a root-run service (planned, #13) is unaffected. Details: https://github.com/fassnacht/computer-power-tracker#macos-cpgpu-power-sensors-need-root");
+                "powermetrics: this process is not running as root — macOS CPU/GPU power sensors require it (powermetrics exits with \"must be invoked as the superuser\" for non-root processes). CPU/GPU power will not be collected: run computer-power-tracker elevated (e.g. with sudo); a root-run service (planned, #13) is unaffected. The whole-system power sensor (system-0.system_power) is NOT affected — it reads unprivileged ioreg sources (#118). Details: https://github.com/fassnacht/computer-power-tracker#macos-cpgpu-power-sensors-need-root");
             return [];
         }
 

@@ -125,9 +125,14 @@ public static class ServiceCollectionExtensions
             // a mandatory leg of the release workflow). powermetrics is root-gated
             // (spike-verified: a non-root run exits with "must be invoked as the
             // superuser"), so the collector warns once per process when not elevated and
-            // degrades to zero sensors — the #77/#79/#80 elevation pattern. Battery and
-            // power-supply sensors are deliberately NOT collected (the #46 product
-            // decision; see the #12 spike conclusion).
+            // degrades to zero sensors — the #77/#79/#80 elevation pattern.
+            //
+            // Ticket #118: the whole-system power sensor (system-0.system_power) rides a
+            // SECOND macOS collector — SystemPowerCollector — reading the unprivileged
+            // ioreg battery facts (battery discharge / wall input). It OVERRIDES the #46
+            // product decision for this source only (maintainer decision, 2026-12-30) and
+            // needs NO elevation — a non-root run still delivers it. Battery sensors
+            // beyond the system-power computation remain out of scope (#46 otherwise).
             //
             // The IProcessRunner/ProcessRunner seam is shared with the Linux GPU collector's
             // nvidia-smi path — the LhmCollector precedent for reusing Linux-namespace
@@ -141,14 +146,17 @@ public static class ServiceCollectionExtensions
             services.TryAddSingleton<IRootAccessProbe, RootAccessProbe>();
 
             services.TryAddEnumerable(ServiceDescriptor.Singleton<ISensorCollector, PowerMetricsCollector>());
+            services.TryAddEnumerable(ServiceDescriptor.Singleton<ISensorCollector, SystemPowerCollector>());
 
             // Known overlap (accepted, review m2 precedent from the Linux/Windows blocks):
             // with fake_hardware: true on a real Mac, the fake collector and
             // PowerMetricsCollector both claim the cpu-*/gpu-* groups — the roles DIFFER
             // (cpu-0.cpu_power vs cpu-0.package_power0/core_power0; gpu-0.gpu_power vs
             // gpu-0.core_power), so no duplicate-key warning fires, but an energy dashboard
-            // would see both. Demo mode + real hardware is an edge case; the fake
-            // collector's key space is deliberately not renamed (see GpuCollector).
+            // would see both. SystemPowerCollector (#118) claims the SAME key as the fake's
+            // system-0.system_power — the duplicate-key warning fires (the accepted
+            // Linux/Windows fake+real behavior). Demo mode + real hardware is an edge case;
+            // the fake collector's key space is deliberately not renamed (see GpuCollector).
         }
 
         return services;

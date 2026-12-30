@@ -79,6 +79,9 @@ public class PowerMetricsCollectorTests
         var warning = Assert.Single(warnings);
         Assert.Contains("root", warning.Message, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("sudo", warning.Message, StringComparison.OrdinalIgnoreCase);
+        // Ticket #118: the warning names the unprivileged whole-system sensor — the
+        // elevation gap applies to the cpu/gpu sensors ONLY.
+        Assert.Contains("system-0.system_power", warning.Message, StringComparison.Ordinal);
         Assert.Empty(DebugEntries(logger));
         Assert.Equal(1, root.CallCount);
         Assert.Empty(runner.Calls); // the tool is never spawned on a non-root machine

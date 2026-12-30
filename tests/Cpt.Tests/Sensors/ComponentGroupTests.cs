@@ -16,6 +16,7 @@ public class ComponentGroupTests
     [InlineData(ComponentGroup.Gpu, "gpu")]
     [InlineData(ComponentGroup.Motherboard, "motherboard")]
     [InlineData(ComponentGroup.Storage, "storage")]
+    [InlineData(ComponentGroup.System, "system")] // ticket #118: the macOS whole-system power group
     public void ToKey_And_TryParseKey_RoundTrip(ComponentGroup group, string key)
     {
         Assert.Equal(key, group.ToKey());

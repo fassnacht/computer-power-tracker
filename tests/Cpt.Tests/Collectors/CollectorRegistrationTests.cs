@@ -20,11 +20,11 @@ public class CollectorRegistrationTests
 {
     /// <summary>
     /// Number of real-hardware collectors the public overload registers on the current
-    /// OS: ticket #3 (RAPL, hwmon, GPU) on Linux, ticket #11 (LHM) on Windows, ticket
-    /// #12 (powermetrics) on macOS, none elsewhere.
+    /// OS: ticket #3 (RAPL, hwmon, GPU) on Linux, ticket #11 (LHM) on Windows, tickets
+    /// #12 + #118 (powermetrics, systempower) on macOS, none elsewhere.
     /// </summary>
     private static int ExpectedPlatformCollectors =>
-        (OperatingSystem.IsLinux() ? 3 : 0) + (OperatingSystem.IsWindows() ? 1 : 0) + (OperatingSystem.IsMacOS() ? 1 : 0);
+        (OperatingSystem.IsLinux() ? 3 : 0) + (OperatingSystem.IsWindows() ? 1 : 0) + (OperatingSystem.IsMacOS() ? 2 : 0);
 
     [Fact]
     public void AddSensorCollectors_FakeOn_RegistersTheFakeCollector_PlusPlatformCollectors()
@@ -67,8 +67,11 @@ public class CollectorRegistrationTests
         }
         else if (OperatingSystem.IsMacOS())
         {
-            // Ticket #12: the powermetrics collector on macOS.
-            Assert.Equal(["powermetrics"], collectors.Select(collector => collector.Name));
+            // Tickets #12 + #118: the powermetrics (cpu/gpu) and systempower
+            // (whole-system) collectors on macOS.
+            Assert.Equal(
+                ["powermetrics", "systempower"],
+                collectors.Select(collector => collector.Name).Order(StringComparer.Ordinal));
         }
         else
         {

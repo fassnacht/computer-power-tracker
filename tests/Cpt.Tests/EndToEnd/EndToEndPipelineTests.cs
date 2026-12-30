@@ -92,10 +92,11 @@ public class EndToEndPipelineTests
     internal const string GpuKey = "gpu-0.core_power";
     internal const string NvmeKey = "storage-0.nvme0_power";
     internal const string SataKey = "storage-0.sata0_power"; // excluded — must NEVER be published
+    internal const string SystemKey = "system-0.system_power"; // ticket #118: the fake's whole-system power sensor
     internal static readonly string OverallKey = SamplingWorker.OverallSensorKey; // calculated.system.overall — the #87 wiring's production constant
 
-    /// <summary>The keys every complete cycle publishes (4 measured + the calculated overall).</summary>
-    private static readonly string[] PublishedKeys = [CpuPackageKey, CpuCoreKey, GpuKey, NvmeKey, OverallKey];
+    /// <summary>The keys every complete cycle publishes (5 measured + the calculated overall).</summary>
+    private static readonly string[] PublishedKeys = [CpuPackageKey, CpuCoreKey, GpuKey, NvmeKey, SystemKey, OverallKey];
 
     /// <summary>The keys the DEFAULT publish set (#88) publishes per complete cycle:
     /// {aliased hardware} ∪ {calculated} — the two aliased sensors + the overall; the
@@ -103,9 +104,9 @@ public class EndToEndPipelineTests
     private static readonly string[] DefaultPublishKeys = [CpuPackageKey, GpuKey, OverallKey];
 
     /// <summary>The keys every complete cycle publishes in the #84 calculated test-feed
-    /// scenario (4 measured + the feed; the engine is disabled in that scenario — see
+    /// scenario (5 measured + the feed; the engine is disabled in that scenario — see
     /// <see cref="EndToEndPipeline.StartAsync"/>).</summary>
-    private const int CalculatedCycleKeyCount = 5;
+    private const int CalculatedCycleKeyCount = 6;
 
     // The default estimation config (EstimationOptions defaults): efficiency 0.9, fixed
     // watts ram 5 + storage 3 + fans 4 + usb_peripherals 2 = 14 W.
@@ -119,25 +120,26 @@ public class EndToEndPipelineTests
         var broker = pipeline.Broker;
 
         // CYCLE ARITHMETIC: the worker's first cycle runs immediately at startup (the
-        // PeriodicTimer fires its first tick right away); a complete cycle is a group of 5
-        // states sharing ONE timestamp (4 measured sensors + the calculated overall).
+        // PeriodicTimer fires its first tick right away); a complete cycle is a group of 6
+        // states sharing ONE timestamp (5 measured sensors — incl. the #118 system-power
+        // sensor — + the calculated overall).
         //
         // The discovery conjunct is the broker-side overall-config capture: cycle 1's
         // discovery configs have flowed. That is all THIS test needs — every discovery
         // assertion below is a per-topic contract check on `.First(...)` (count-
         // insensitive: a duplicated config is invisible to them), never a count
         // invariance. It is NOT a full-burst settle signal, though: the startup burst is
-        // size-nondeterministic (the connect-vs-cycle-1 race — 5 configs, or 10 when the
+        // size-nondeterministic (the connect-vs-cycle-1 race — 6 configs, or 12 when the
         // first connect re-queues all tracked configs; the overall topic is then captured
         // TWICE and its FIRST capture lands mid-burst). The outage test's per-topic
         // snapshot therefore settles on the drain-empty + total-discriminator condition
         // instead (phase A there). (The #42-style ">= 2 configs per topic" fix does NOT
-        // transfer here either: the startup config count is nondeterministic — 5 vs 10.)
+        // transfer here either: the startup config count is nondeterministic — 6 vs 12.)
         await SamplingTestDoubles.WaitUntilAsync(
             () => GroupedCycles(broker).Any(group => group.Count == PublishedKeys.Length)
                  && broker.CapturedDiscovery.Any(message => message.Topic == DiscoveryTopicOf(OverallKey)),
             timeoutMilliseconds: 5000,
-            because: "cycle 1 (4 measured sensors + the calculated overall) should reach the broker, and cycle 1's discovery configs should be flowing broker-side");
+            because: "cycle 1 (5 measured sensors + the calculated overall) should reach the broker, and cycle 1's discovery configs should be flowing broker-side");
 
         // --- Cycle 1's state payloads: the full contract per sensor. ---
         var cycle1 = GroupedCycles(broker).First(group => group.Count == PublishedKeys.Length);
@@ -162,6 +164,7 @@ public class EndToEndPipelineTests
         Assert.Equal("CPU Core Power", samples[CpuCoreKey].Name);
         Assert.Equal("GPU Core Power", samples[GpuKey].Name);
         Assert.Equal("NVMe 0 Power", samples[NvmeKey].Name);
+        Assert.Equal("System Power", samples[SystemKey].Name); // ticket #118: the fake's whole-system sensor
         Assert.Equal("System Overall Power", samples[OverallKey].Name);
 
         // Components (the payload's group keys — the overall's component surface is
@@ -172,6 +175,7 @@ public class EndToEndPipelineTests
         Assert.Equal("cpu", samples[CpuCoreKey].Component);
         Assert.Equal("gpu", samples[GpuKey].Component);
         Assert.Equal("storage", samples[NvmeKey].Component);
+        Assert.Equal("system", samples[SystemKey].Component); // ticket #118: the new component group
         Assert.Equal("motherboard", samples[OverallKey].Component);
 
         // Broker-side message flags: mqtt.retain defaults to true, mqtt.qos defaults to 1,
@@ -191,6 +195,7 @@ public class EndToEndPipelineTests
         Assert.InRange(samples[CpuCoreKey].Value, 42.0, 54.0); // 48 ± 6
         Assert.InRange(samples[GpuKey].Value, 270.0, 300.0); // 285 ± 15
         Assert.InRange(samples[NvmeKey].Value, 3.2, 5.2); // 4.2 ± 1
+        Assert.InRange(samples[SystemKey].Value, 40.0, 50.0); // 45 ± 5 (ticket #118)
 
         // The formula — verified against the SAME cycle's published values (the engine's
         // input is the publishable set): the parts are the ALIASED sensors, 1:1 — the cpu

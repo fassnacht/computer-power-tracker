@@ -14,6 +14,7 @@ public sealed class CollectorOptions
         "gpu",
         "motherboard",
         "storage",
+        "system", // ticket #118: the macOS whole-system power sensor (system-0.system_power)
     ];
 
     /// <summary>Sampling interval in seconds (>= 1).</summary>

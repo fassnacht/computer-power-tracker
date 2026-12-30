@@ -1,6 +1,6 @@
 # Computer Power Tracker
 
-A lightweight, portable telemetry collector that reads hardware **power** data (power draw) from the machine it runs on (CPU, GPU, motherboard, storage), estimates the overall power draw, and publishes everything via **MQTT** with automatic **Home Assistant discovery**.
+A lightweight, portable telemetry collector that reads hardware **power** data (power draw) from the machine it runs on (CPU, GPU, motherboard, storage — plus the whole-system power on macOS), estimates the overall power draw, and publishes everything via **MQTT** with automatic **Home Assistant discovery**.
 
 - **Single portable executable** — no installation, no runtime dependencies (.NET 10, self-contained)
 - **Cross-platform** — Linux, Windows and macOS (Apple Silicon)
@@ -28,7 +28,7 @@ A lightweight, portable telemetry collector that reads hardware **power** data (
 └─────────────────────────────┘
 ```
 
-1. **Collect** — platform-specific collectors read every power sensor they can find (CPU package/core, GPU, motherboard and storage power channels) from CPU, GPU, motherboard, and storage. The product is power telemetry: temperature/fan/voltage collection was cut (ticket #45) — power is the only collected quantity.
+1. **Collect** — platform-specific collectors read every power sensor they can find (CPU package/core, GPU, motherboard and storage power channels; on macOS additionally the whole-system power — battery discharge / wall input, #118) from CPU, GPU, motherboard, storage and system. The product is power telemetry: temperature/fan/voltage collection was cut (ticket #45) — power is the only collected quantity.
 2. **Filter** — the YAML config lets you enable/disable component groups and individual sensors, rename them, and apply calibration factors. Every collected sensor is a **power** sensor. Default dedup rules suppress sensors measuring the same quantity from more than one source (e.g. a motherboard CPU-power channel when RAPL package power is available), so nothing is double-counted.
 3. **Estimate** — the overall power draw is a **fixed formula in code**: the ONE sensor you map to each formula part (`aliases` config: `cpu_power`, `gpu_power`) is summed 1:1 (no summing across sensors), divided by the configurable VRM efficiency, plus configurable fixed watts for components without sensors (e.g. RAM, storage, fans, USB). The formula is **cpu-gated** (#116): `cpu_power` is mandatory — until it resolves, no overall is published; an unresolved optional part (`gpu_power`) is excluded from the measured sum (contributes 0 W) and warns once instead of blocking.
 4. **Publish** — the `publish` config section decides what reaches the output (default: the aliased hardware sensors + the calculated overall — see [Publish defaults](#publish-defaults) below); everything in the publish set goes to MQTT, and Home Assistant discovers it automatically via the MQTT discovery convention.
@@ -125,7 +125,7 @@ collector:
   interval_seconds: 10      # how often to sample the sensors
   fake_hardware: true       # demo mode: deterministic fake sensors, no hardware access
   components:
-    gpu: { enabled: false } # coarse on/off per component group (cpu, gpu, motherboard, storage)
+    gpu: { enabled: false } # coarse on/off per component group (cpu, gpu, motherboard, storage, system)
 
 logging:
   level: information
@@ -144,7 +144,7 @@ The annotated [config.example.yaml](config.example.yaml) is the full schema refe
 
 - **`interval_seconds`** (default `10`, must be ≥ 1) — sampling interval in seconds. The first cycle runs immediately at startup; a config change takes effect on restart (no hot reload).
 - **`fake_hardware`** (default `false`) — demo mode: a deterministic set of fake power sensors instead of hardware access, on every platform (see [Demo](#demo-try-it-without-hardware) below).
-- **`components`** — coarse on/off per component group (`cpu`, `gpu`, `motherboard`, `storage`; all enabled by default; groups missing from the config stay enabled). A disabled group is absolute: no sensor-filter override can re-admit its sensors.
+- **`components`** — coarse on/off per component group (`cpu`, `gpu`, `motherboard`, `storage`, `system`; all enabled by default; groups missing from the config stay enabled). A disabled group is absolute: no sensor-filter override can re-admit its sensors. The `system` group carries the macOS whole-system power sensor (#118 — see the [macOS section](#macos-cpgpu-power-sensors-need-root)).
 - **`sensor_filters`** — per-sensor level: `include`/`exclude` globs matched against the sensor key (`*`/`?`, case-sensitive; include beats exclude, a non-empty include list is a whitelist) and per-sensor `overrides` keyed by sensor key (`enabled`, `topic_key`, `name`, `multiplier` calibration). Pipeline order: component toggles → patterns → overrides → default dedup rules (which suppress double-counted sources, e.g. a motherboard CPU-power channel when RAPL package power is available). The full grammar, validation rules and examples live in [config.example.yaml](config.example.yaml).
 
 ### Power estimation
@@ -243,7 +243,7 @@ Downloads the latest release — no GitHub account or token required — verifie
 curl -fsSL https://github.com/fassnacht/computer-power-tracker/releases/latest/download/install.sh | bash -s -- --uninstall
 ```
 
-**Supported platforms:** `linux-x64` and `linux-arm64` (the installer above). Windows x64 and macOS (Apple Silicon, `osx-arm64` — CPU/GPU power needs root, see [below](#macos-cpgpu-power-sensors-need-root)) work via manual download from the [Releases](https://github.com/fassnacht/computer-power-tracker/releases) page.
+**Supported platforms:** `linux-x64` and `linux-arm64` (the installer above). Windows x64 and macOS (Apple Silicon, `osx-arm64` — CPU/GPU power needs root, the whole-system power sensor does NOT, see [below](#macos-cpgpu-power-sensors-need-root)) work via manual download from the [Releases](https://github.com/fassnacht/computer-power-tracker/releases) page.
 
 ### Manual download
 
@@ -299,9 +299,10 @@ no sensors and no fabricated values.
 The macOS collector reads CPU and GPU power through **powermetrics** — Apple's own
 sampling tool — which **must be invoked as the superuser**: a non-root run exits with
 "powermetrics must be invoked as the superuser" (machine-verified, #12). CPT therefore
-collects no macOS hardware sensors unless it runs elevated, and logs **one warning per
+collects no CPU/GPU power sensors unless it runs elevated, and logs **one warning per
 process** explaining exactly that (the same elevation pattern as the Windows PawnIO case
-above — never a fabricated value).
+above — never a fabricated value). The whole-system power sensor below is the exception —
+it reads unprivileged sources.
 
 **Remedy:** run `computer-power-tracker` elevated (e.g. `sudo computer-power-tracker`).
 The planned macOS service mode (#13) runs as a root LaunchDaemon and is unaffected.
@@ -311,12 +312,39 @@ energy-model estimates (its man page documents them as estimates, not metrology)
 them into the overall estimate via `aliases` like on any other platform
 (`cpu-0.cpu_power: cpu_power`, `gpu-0.gpu_power: gpu_power`).
 
-Battery/power-supply sensors are deliberately NOT collected — the product decision from
-#46 ("the product does not collect power-supply sensors"; the Windows/Linux `--diagnose`
-reports already state the battery as *present, not collected*). The battery discharge
-power is readable unprivileged on a MacBook (AppleSmartBattery V × A via ioreg — #12
-spike), but the product's scope is component power (CPU/GPU/motherboard/storage); a
-macOS diagnose probe is a planned follow-up.
+#### Whole-system power (no root needed, #118)
+
+On top of the SoC sensors, macOS gets a second hardware sensor: **`system-0.system_power`**
+(W) — the machine's TOTAL power draw, the number that answers "how much power is this
+machine drawing right now?" (powermetrics' "Combined Power" is SoC-only and misses the
+display — typically the dominant consumer on a laptop — plus storage, RAM and
+peripherals). It reads the AppleSmartBattery telemetry via `ioreg`, which is
+**readable without privileges** — the sensor is collected even when CPT runs
+un-elevated. The source follows the power state:
+
+- **On battery:** battery discharge — the battery's voltage × discharge current (the
+  current is negative while discharging).
+- **On AC:** wall input (`PowerTelemetryData.SystemPowerIn`). **Charging caveat:** while
+  the battery charges, the wall reading INCLUDES the charging power — it is still the
+  honest wall draw, but not the system's load alone.
+
+When neither source delivers a plausible value (state unreadable, telemetry missing, or
+the validation below fails), the cycle produces **no sensor at all** — graceful
+degradation, never a fabricated value.
+
+**Semantics caveat:** the wall-input fields are Apple-internal PMU telemetry, NOT
+officially documented. CPT validates them empirically — an internal consistency check
+(wall voltage × wall current ≈ wall power), plausibility bounds and narrow, defensive
+parsing (the telemetry block's layout is version-volatile) — but the fields may change
+across macOS versions; the sensor then degrades gracefully (no value) instead of
+publishing garbage. This is the #118 decision overriding #46 ("the product does not
+collect power-supply sensors"; the Windows/Linux `--diagnose` reports still state the
+battery as *present, not collected* there) FOR THIS SOURCE ONLY — battery sensors beyond
+the system-power computation remain out of scope. Like any other unaliased hardware
+sensor it publishes only with `publish.hardware: true` (or an explicit
+alias/topic override) — the formula has no system part (#118 scope). The macOS diagnose
+probe (a planned follow-up) will report the battery/adapter state and the currently
+selected source.
 
 ## Building from source
 
@@ -390,7 +418,7 @@ Every state topic carries one JSON object (culture-invariant, camelCase keys):
 - **`value`** — the reading; **`unit`** — fixed per sensor type (`W` for every sensor: the product is power-only, #45).
 - **`type`** — the sensor type (physical quantity), lower-cased (today the only value is `power`).
 - **`kind`** — the sensor's ORIGIN (the taxonomy: `hardware` / `calculated` / `estimated`), lower-cased like `type` — deliberately a separate field: `type` is the QUANTITY axis, `kind` the ORIGIN axis (the calculated overall publishes `"kind": "calculated"`).
-- **`name`** — the resolved display name (a filter `name` override is folded in); **`component`** — the component-group key (`cpu`, `gpu`, `motherboard`, `storage` — the calculated overall carries `motherboard`, the established home of system-wide derived readings; #88 exposed the origin taxonomy via the `kind` field WITHOUT reshaping the component surface — it stays as documented).
+- **`name`** — the resolved display name (a filter `name` override is folded in); **`component`** — the component-group key (`cpu`, `gpu`, `motherboard`, `storage`, `system` — the calculated overall carries `motherboard`, the established home of system-wide derived readings; #88 exposed the origin taxonomy via the `kind` field WITHOUT reshaping the component surface — it stays as documented).
 - **`timestamp`** — the cycle's UTC timestamp; all sensors of one sampling cycle share it.
 
 The whole contract — topics, payload shape, availability/LWT semantics, discovery configs — is pinned end-to-end by the integration suite (fake hardware → in-process broker, #8): states, flags and the formula are verified broker-side, and a graceful shutdown is asserted to leave exactly one `online` + one `offline` announcement (no last will).
