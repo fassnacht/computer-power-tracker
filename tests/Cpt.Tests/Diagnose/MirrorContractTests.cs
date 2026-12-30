@@ -1,9 +1,11 @@
 using Cpt.Collectors.Linux;
+using Cpt.Collectors.macOS;
 using Cpt.Collectors.Windows;
 using Cpt.Core.Configuration;
 using Cpt.Core.Sensors;
 using Cpt.Host.Diagnose;
 using Cpt.Tests.Collectors.Linux;
+using Cpt.Tests.Collectors.macOS;
 using Cpt.Tests.Collectors.Windows;
 
 namespace Cpt.Tests.Diagnose;
@@ -53,6 +55,11 @@ namespace Cpt.Tests.Diagnose;
 /// the unavailable-monitor case (#36 — the WMI fallback stays identity-only, never a key)
 /// and the fabricated-zero case (#53 F1 warn-only / #56 F5 text-only flag — the keys stay
 /// on both sides).</description></item>
+/// <item><description><b>macOS mirror</b> (#111 — the SystemPowerCollector pair): the
+/// state machine's per-scenario agreement (valid wall input on AC, consistency failure,
+/// telemetry block missing, battery discharge, incoherent amperage, ioreg unavailable, no
+/// battery node, unreadable ExternalConnected) — one machine, one possible key, so the
+/// contract pins the AGREEMENT per power-state scenario plus the literal derivation.</description></item>
 /// </list>
 /// Note on the D1 fixture: #49's issue body quotes the pre-#45 expectation
 /// (acpitz + nct6775 → <c>motherboard-1.power1</c>, because temperature-only devices used to
@@ -720,5 +727,163 @@ public class MirrorContractTests
 
         var (published, dryRun) = await RunGpuAsync(fixture, "42.5", nvidiaToolOnPath: true);
         AssertContract(published, dryRun, "gpu-0.core_power"); // the smi row — the nouveau line contributed nothing and took no slot
+    }
+
+    // ---- macOS (#111): SystemPowerCollector <-> MacOSSystemPowerProbe ----
+    //
+    // The macOS mirror's shape differs from the enumerated ones above: there is exactly ONE
+    // machine (one possible key — system-0.system_power, index 0 by construction) and the
+    // selection is a STATE MACHINE over the ioreg facts, not a discovery enumeration. The
+    // contract therefore pins the AGREEMENT per power-state scenario: the collector
+    // publishes the key iff the probe's dry run claims it. Both sides run against the SAME
+    // FakeProcessRunner stdout (the #118 dump fixtures — shared with the collector suite)
+    // and the probe is config-agnostic (the collector runs with default options — every
+    // group enabled, the mirror contract's established posture). The literal expectations
+    // additionally pin today's derivation (the state machine's table).
+
+    private static async Task<(IReadOnlyList<string> Published, IReadOnlyList<string> DryRun)> RunSystemPowerAsync(string? stdout)
+    {
+        // One process-runner double for both sides (the same production seam): the
+        // collector and the probe answer the SAME ioreg world.
+        var processRunner = new FakeProcessRunner(stdout);
+        var collector = new SystemPowerCollector(
+            new CapturingLogger<SystemPowerCollector>(),
+            new CollectorOptions(),
+            processRunner);
+        var probe = new MacOSSystemPowerProbe(processRunner);
+
+        return (PublishedKeys(await collector.ReadAsync()), DryRunKeys(await probe.ProbeAsync()));
+    }
+
+    /// <summary>
+    /// The AC branch's happy path (the ticket's table, row "On AC"): wall input selected,
+    /// #53 consistency check passed → both sides publish <c>system-0.system_power</c>.
+    /// Drift detection: a selection/validation rule change on one side (the probe reordering
+    /// the checks, the collector widening the bounds) diverges the key sets.
+    /// </summary>
+    [Fact]
+    public async Task MacOS_OnAC_ValidTelemetry_BothSidesAgree()
+    {
+        var (published, dryRun) = await RunSystemPowerAsync(SystemPowerCollectorTests.IRegDump(
+            externalConnected: "Yes",
+            isCharging: "No",
+            systemPowerIn: "2695",
+            systemVoltageIn: "20030",
+            systemCurrentIn: "134"));
+
+        AssertContract(published, dryRun, "system-0.system_power");
+    }
+
+    /// <summary>
+    /// The #53 consistency check failing: the collector trusts nothing and publishes
+    /// nothing — the probe must claim NOTHING either (a dry run that claimed the key here
+    /// would promise a sensor the collector never emits). Drift detection: the probe
+    /// dropping the consistency rule (or the collector keeping a lenient variant) diverges.
+    /// </summary>
+    [Fact]
+    public async Task MacOS_OnAC_ConsistencyFailed_BothSidesAgree()
+    {
+        var (published, dryRun) = await RunSystemPowerAsync(SystemPowerCollectorTests.IRegDump(
+            externalConnected: "Yes",
+            systemPowerIn: "10000",
+            systemVoltageIn: "20000",
+            systemCurrentIn: "100")); // 2000 mW product vs 10000 mW reading — far outside tolerance
+
+        AssertContract(published, dryRun);
+    }
+
+    /// <summary>
+    /// The version-volatile telemetry layout missing on AC: neither side may publish (the
+    /// wall-input source cannot deliver). Drift detection: either side inventing a value
+    /// (a zero-fill, a guessed default) diverges — the #53 never-fabricate rule on both.
+    /// </summary>
+    [Fact]
+    public async Task MacOS_OnAC_TelemetryBlockMissing_BothSidesAgree()
+    {
+        var (published, dryRun) = await RunSystemPowerAsync(SystemPowerCollectorTests.IRegDump(
+            externalConnected: "Yes",
+            includeTelemetryBlock: false));
+
+        AssertContract(published, dryRun);
+    }
+
+    /// <summary>
+    /// The battery branch's happy path (the ticket's table, row "On battery"): discharge
+    /// selected (negative amperage, in-band facts) → both sides publish. Drift detection:
+    /// a sign/band rule change on one side diverges the key sets.
+    /// </summary>
+    [Fact]
+    public async Task MacOS_OnBattery_Discharging_BothSidesAgree()
+    {
+        var (published, dryRun) = await RunSystemPowerAsync(SystemPowerCollectorTests.IRegDump(
+            externalConnected: "No",
+            voltage: "12000",
+            instantAmperage: "-3000"));
+
+        AssertContract(published, dryRun, "system-0.system_power");
+    }
+
+    /// <summary>
+    /// The battery branch's incoherence defense: ExternalConnected = No with a non-negative
+    /// amperage contradicts the state (a battery-powered machine always draws current) —
+    /// neither side publishes. Drift detection: the probe dropping the incoherence rule
+    /// (claiming a key the collector degrades on) diverges.
+    /// </summary>
+    [Fact]
+    public async Task MacOS_OnBattery_IncoherentAmperage_BothSidesAgree()
+    {
+        var (published, dryRun) = await RunSystemPowerAsync(SystemPowerCollectorTests.IRegDump(
+            externalConnected: "No",
+            voltage: "12000",
+            instantAmperage: "0")); // zero on battery — state-incoherent
+
+        AssertContract(published, dryRun);
+    }
+
+    /// <summary>
+    /// The tool unavailable (ioreg missing/failed/timed out): the collector degrades to no
+    /// sensor, the probe to its verdict-only section — neither side may publish. Drift
+    /// detection: either side claiming a key for a failed tool run diverges.
+    /// </summary>
+    [Fact]
+    public async Task MacOS_IRegUnavailable_NoKeysOnEitherSide()
+    {
+        var (published, dryRun) = await RunSystemPowerAsync(stdout: null);
+
+        AssertContract(published, dryRun);
+    }
+
+    /// <summary>
+    /// The desktop-Mac shape (no AppleSmartBattery node in the dump): the collector's facts
+    /// are all unreadable → no sensor; the probe reports the absent node → no keys. Drift
+    /// detection: either side anchoring on a look-alike node (AppleSmartBatteryPack) and
+    /// publishing diverges.
+    /// </summary>
+    [Fact]
+    public async Task MacOS_NoBatteryNode_NoKeysOnEitherSide()
+    {
+        var (published, dryRun) = await RunSystemPowerAsync(SystemPowerCollectorTests.IRegDump(includeBatteryNode: false));
+
+        AssertContract(published, dryRun);
+    }
+
+    /// <summary>
+    /// The state machine's anchor fact unreadable (no ExternalConnected): neither source can
+    /// be selected — the collector degrades ("never guessed"), the probe claims nothing.
+    /// Drift detection: either side guessing a source (e.g. defaulting to wall input)
+    /// diverges the key sets.
+    /// </summary>
+    [Fact]
+    public async Task MacOS_ExternalConnectedUnreadable_BothSidesAgree()
+    {
+        var (published, dryRun) = await RunSystemPowerAsync(SystemPowerCollectorTests.IRegDump(
+            externalConnected: "0", // an integer shape — the parsers only accept Yes/No
+            voltage: "12000",
+            instantAmperage: "-3000",
+            systemPowerIn: "2695",
+            systemVoltageIn: "20030",
+            systemCurrentIn: "134"));
+
+        AssertContract(published, dryRun);
     }
 }

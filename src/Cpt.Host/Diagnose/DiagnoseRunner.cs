@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Cpt.Collectors.Linux;
+using Cpt.Collectors.macOS;
 using Cpt.Collectors.Windows;
 
 namespace Cpt.Host.Diagnose;
@@ -8,15 +9,16 @@ namespace Cpt.Host.Diagnose;
 /// Seam overrides for <see cref="DiagnoseRunner"/> (test seam): each member replaces the
 /// production default for one probe's infrastructure (<c>null</c> = production default:
 /// real <c>/sys</c>, real process runner, real PATH filesystem, real LHM monitor, real
-/// battery API). Mirrors the collectors' injectable-seam pattern (SysFsReader root,
-/// IProcessRunner, IHardwareMonitor) so every platform path is unit-testable on any OS.
+/// battery API, real root check). Mirrors the collectors' injectable-seam pattern
+/// (SysFsReader root, IProcessRunner, IHardwareMonitor) so every platform path is
+/// unit-testable on any OS.
 /// </summary>
 internal sealed record DiagnoseSeams
 {
     /// <summary>Replaces the <c>/sys</c>-rooted <see cref="SysFsReader"/> (Linux probes).</summary>
     public SysFsReader? Sysfs { get; init; }
 
-    /// <summary>Replaces the <see cref="ProcessRunner"/> (nvidia-smi queries).</summary>
+    /// <summary>Replaces the <see cref="ProcessRunner"/> (nvidia-smi / ioreg queries).</summary>
     public IProcessRunner? ProcessRunner { get; init; }
 
     /// <summary>Replaces the <see cref="DiagnoseFilesystem"/> (nvidia-smi PATH lookup).</summary>
@@ -27,6 +29,12 @@ internal sealed record DiagnoseSeams
 
     /// <summary>Replaces the <see cref="WindowsBatteryStatusProbe"/> (Windows battery section).</summary>
     public IBatteryStatusProbe? BatteryProbe { get; init; }
+
+    /// <summary>
+    /// Replaces the <see cref="Cpt.Collectors.macOS.RootAccessProbe"/> (the macOS powermetrics
+    /// root gate — the collector's own seam, ticket #111).
+    /// </summary>
+    public IRootAccessProbe? RootAccess { get; init; }
 }
 
 /// <summary>
@@ -47,6 +55,7 @@ public sealed class DiagnoseRunner
 {
     private readonly bool _linux;
     private readonly bool _windows;
+    private readonly bool _macos;
     private readonly DiagnoseSeams? _seams;
     private readonly IReadOnlyList<IDiagnoseProbe>? _extraProbes;
 
@@ -55,6 +64,7 @@ public sealed class DiagnoseRunner
         : this(
             linux: OperatingSystem.IsLinux(),
             windows: OperatingSystem.IsWindows(),
+            macos: OperatingSystem.IsMacOS(),
             seams: null,
             extraProbes: null)
     {
@@ -68,11 +78,13 @@ public sealed class DiagnoseRunner
     internal DiagnoseRunner(
         bool linux,
         bool windows,
+        bool macos,
         DiagnoseSeams? seams,
         IReadOnlyList<IDiagnoseProbe>? extraProbes)
     {
         _linux = linux;
         _windows = windows;
+        _macos = macos;
         _seams = seams;
         _extraProbes = extraProbes;
     }
@@ -108,12 +120,23 @@ public sealed class DiagnoseRunner
                 new WindowsBatteryProbe(_seams?.BatteryProbe ?? new WindowsBatteryStatusProbe()),
                 cancellationToken).ConfigureAwait(false));
         }
+        else if (_macos)
+        {
+            // Ticket #111: the macOS probes mirror the Windows/Linux composition — the
+            // root-gated SoC source first (the RAPL/LHM analogue), the unprivileged
+            // whole-system power source second (the #118 sensor's fact report).
+            sections.Add(await RunProbeAsync(
+                new MacOSPowerMetricsProbe(_seams?.RootAccess ?? new RootAccessProbe()),
+                cancellationToken).ConfigureAwait(false));
+            sections.Add(await RunProbeAsync(
+                new MacOSSystemPowerProbe(_seams?.ProcessRunner ?? new ProcessRunner()),
+                cancellationToken).ConfigureAwait(false));
+        }
         else
         {
             sections.Add(new DiagnoseSection(
                 "Platform support",
-                $"No power-source probes for {PlatformLabel} yet — macOS support is planned (roadmap Phase 7). " +
-                "Nothing can be diagnosed on this platform.",
+                $"No power-source probes for {PlatformLabel} yet — nothing can be diagnosed on this platform.",
                 []));
         }
 
@@ -143,6 +166,7 @@ public sealed class DiagnoseRunner
     private string PlatformLabel =>
         _linux ? "Linux"
         : _windows ? "Windows"
+        : _macos ? "macOS"
         : RuntimeInformation.OSDescription;
 
     /// <summary>

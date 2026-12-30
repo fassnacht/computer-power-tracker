@@ -49,9 +49,10 @@ the readable sources (power sensors only, as a dry run — e.g. `cpu-0.package_p
 what the formula estimates (the overall is a fixed formula over the aliased sensors — #87; the
 diagnosis is config-free by design, so no estimated values are part of it — `--list-sensors`
 shows the full alias view). Known collection gaps are reported as *present, not collected* (e.g. a battery —
-present, but the product does not collect power-supply sensors) instead of silently
-disappearing; the nouveau/radeon GPU-power gap is a separate, deliberate case — see
-[Known limitations](#known-limitations).
+present, but on Windows/Linux the product does not collect power-supply sensors; macOS instead
+collects the whole-system power sensor from battery/PMU telemetry — #118 overrides #46 for that
+source only) instead of silently disappearing; the nouveau/radeon GPU-power gap is a separate,
+deliberate case — see [Known limitations](#known-limitations).
 
 The diagnosis is **read-only and config-free**: it never reads or writes the YAML config,
 contacts no broker and starts no sampling loop — so it also works when the config is missing
@@ -79,6 +80,14 @@ Sources checked:
   LHM-cannot-load case is identity-only — CPU model and OS name, no battery data).
   CPU-side sensors additionally need the PawnIO ring0 driver — see
   [Windows requirements](#windows-cpu-power-sensors-need-the-pawnio-driver).
+- **macOS:** SoC power via `powermetrics` (root-gated — the report says whether this process
+  can run it, with the remedy when not: an elevated run; the root LaunchDaemon service mode is
+  planned, #113) and whole-system power via unprivileged `ioreg` AppleSmartBattery telemetry
+  (#118): battery presence and adapter state (`ExternalConnected`/`IsCharging`), the readability
+  of the battery facts and the `PowerTelemetryData` block, the source the collector would select
+  right now (wall input vs battery discharge vs neither) and its #53 consistency-check state.
+  The system-power source IS collected on macOS (#118 overrides #46 for it — battery sensors
+  beyond the system-power computation remain out of scope).
 
 When several one-shot modes are combined, `--help` wins over `--version`, which wins over
 `--diagnose`, which wins over `--list-sensors`.
@@ -342,9 +351,10 @@ collect power-supply sensors"; the Windows/Linux `--diagnose` reports still stat
 battery as *present, not collected* there) FOR THIS SOURCE ONLY — battery sensors beyond
 the system-power computation remain out of scope. Like any other unaliased hardware
 sensor it publishes only with `publish.hardware: true` (or an explicit
-alias/topic override) — the formula has no system part (#118 scope). The macOS diagnose
-probe (a planned follow-up) will report the battery/adapter state and the currently
-selected source.
+alias/topic override) — the formula has no system part (#118 scope). The macOS `--diagnose`
+probe reports the battery/adapter state, the fact readability, the currently selected source
+and its #53 consistency-check state (see [Diagnose](#diagnose-what-can-this-machine-monitor)
+above).
 
 ## Building from source
 
