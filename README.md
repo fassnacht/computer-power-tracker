@@ -395,7 +395,7 @@ Download prebuilt executables from the [Releases](https://github.com/fassnacht/c
 - [x] **Power-only MVP (v0.4.0):** full cut to power telemetry (#45), power estimation (#7, pulled forward from Phase 5), the `--diagnose` capability report (#46)
 - [x] Phase 5 — E2E tests & docs (#8, #9)
 - [x] **v0.6.0 — Sensor aliases, formula engine, publish defaults:** the `aliases` config maps hardware sensors 1:1 into the formula's parts (#83/#85); the fixed formula engine (#86) publishes the calculated overall (`calculated.system.overall`) when every part resolves, replacing the retired sum-all estimation sensor (#87 — breaking, no migration); the `publish` defaults ({aliased} ∪ {calculated}) and the `kind` origin taxonomy across every surface (#88) — PR #90–#95, issues #83–#88, ships with v0.6.0
-- [ ] Phase 7 — macOS support, service installation & polish (v0.8.0 → v1.0.0)
+- [x] **Phase 7 — macOS support, service installation & polish (v0.7.0 → v0.9.0):** macOS collector via powermetrics (#12), service installation (#13 — systemd user unit + Windows service), the unprivileged whole-system power sensor (#118 — `system-0.system_power` from ioreg), macOS `--diagnose` probes (#111), the root LaunchDaemon service mode (#113), config-surface symmetry + stale-reference hygiene (#110/#119)
 
 ## MQTT topic layout
 
