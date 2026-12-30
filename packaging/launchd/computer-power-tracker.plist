@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  computer-power-tracker — macOS root LaunchDaemon template (ticket #113).
+  Placement note: packaging/launchd/ mirrors packaging/systemd/ (the artifact-placement
+  precedent of #13) — one directory per service platform, template + install commands.
+
+  ONE documented macOS service mode: a LaunchDaemon — ROOT, boot-time, no login needed.
+  Rationale: the CPU/GPU power source (powermetrics, #12) is root-gated ("must be invoked
+  as the superuser"); under the daemon the collector's root check passes at boot, so its
+  one-time elevation warning becomes interactive-only. LaunchDaemons load at every boot
+  regardless of login state — the Linux user-vs-system dilemma does not exist here.
+  Full decision rationale + install/verify/stop flow: docs/service-installation.md.
+
+  The collector runs AS-IS under the daemon: powermetrics is spawned per sampling cycle
+  (the ~1-1.5 s sample window, ~10-15% duty at the default 10 s interval). A resident
+  streaming powermetrics process would amortize the window but adds process-lifecycle +
+  streaming-parse complexity — a future decision if the duty cycle ever matters (#113).
+
+  Config path: PINNED via CPT_CONFIG_PATH to
+  /Library/Application Support/computer-power-tracker/config.yaml — the machine-wide
+  macOS location (the analogue of Windows' C:\ProgramData\...). A root daemon's $HOME is
+  /var/root, so its DEFAULT config path would land in /var/root/.config/... — surprising
+  and awkward; the pin avoids it entirely. Config creation: the loader only writes its
+  commented template at the DEFAULT home-folder path, and an explicitly pinned path must
+  already exist — so seed it from the repo checkout: elevated mkdir + copy of
+  config.example.yaml to the pinned path, then edit mqtt.host elevated (the file is
+  root-owned; the daemon only ever READS the config). The exact commands are in
+  docs/service-installation.md — then bootstrap (below).
+
+  Restart posture (the Restart=on-failure analogue): KeepAlive { SuccessfulExit = false }
+  — restart on a FAILED exit only; a clean exit 0 (the graceful shutdown path) is NOT
+  restarted. ThrottleInterval 30 spaces the retries: launchd has no StartLimitBurst
+  equivalent, so a permanently broken config retries every 30 s instead of stopping
+  after 5 attempts (systemd's cap) — the error is visible in the log on every attempt.
+
+  Logs: a LaunchDaemon has no console — launchd captures stdout/stderr into the UNIFIED
+  LOG by default (no StandardOutPath/StandardErrorPath here; a file sink would be #108's
+  territory, deliberately not solved here). Read them with the log show / log stream
+  commands (process predicate + info level) documented in docs/service-installation.md.
+
+  Install (the full flow, incl. the binary placement this plist expects:
+  docs/service-installation.md — the LaunchDaemons directory enforces ownership):
+
+    sudo cp packaging/launchd/computer-power-tracker.plist /Library/LaunchDaemons/
+    sudo chown root:wheel /Library/LaunchDaemons/computer-power-tracker.plist
+    sudo chmod 644 /Library/LaunchDaemons/computer-power-tracker.plist
+    sudo launchctl bootstrap system /Library/LaunchDaemons/computer-power-tracker.plist
+
+  bootstrap = load AND start (RunAtLoad starts it now; every /Library/LaunchDaemons
+  plist loads at every boot — bootstrap IS the enable step). To keep it from starting
+  at the next boot WITHOUT removing the file: launchctl disable (re-enable: enable +
+  bootstrap again):
+
+    sudo launchctl disable system/com.github.fassnacht.computer-power-tracker
+
+  Verify / stop:
+
+    sudo launchctl print system/com.github.fassnacht.computer-power-tracker
+    sudo launchctl bootout system/com.github.fassnacht.computer-power-tracker
+
+  bootout sends SIGTERM — the generic host shuts down gracefully (the sampling loop
+  stops, the MQTT publisher announces 'offline' and disconnects), the same path as
+  Ctrl+C in a console run. (The legacy launchctl load/unload pair still works but is
+  superseded by bootstrap/bootout.)
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.github.fassnacht.computer-power-tracker</string>
+	<key>ProgramArguments</key>
+	<array>
+		<!-- The SUFFIX-LESS stable name (the Linux unit's ExecStart convention): place or
+		     symlink the release binary (computer-power-tracker-osx-arm64) here, or point
+		     ProgramArguments at the file as it exists. -->
+		<string>/usr/local/bin/computer-power-tracker</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<!-- Restart on a FAILED exit only (the Restart=on-failure analogue): a clean
+		     exit 0 — the graceful shutdown path — is not restarted. -->
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>30</integer>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<!-- The pinned machine-wide config path (a root daemon's $HOME is /var/root —
+		     the default config path would surprise). First-run flow: see the header. -->
+		<key>CPT_CONFIG_PATH</key>
+		<string>/Library/Application Support/computer-power-tracker/config.yaml</string>
+	</dict>
+</dict>
+</plist>

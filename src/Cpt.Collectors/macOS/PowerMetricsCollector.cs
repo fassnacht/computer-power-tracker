@@ -148,7 +148,7 @@ public sealed class PowerMetricsCollector : ISensorCollector
             // ioreg facts and needs NO elevation, so the message says so.)
             _warningOnce.Log(
                 "powermetrics:not-root",
-                "powermetrics: this process is not running as root — macOS CPU/GPU power sensors require it (powermetrics exits with \"must be invoked as the superuser\" for non-root processes). CPU/GPU power will not be collected: run computer-power-tracker elevated (e.g. with sudo); a root-run service (planned, #13) is unaffected. The whole-system power sensor (system-0.system_power) is NOT affected — it reads unprivileged ioreg sources (#118). Details: https://github.com/fassnacht/computer-power-tracker#macos-cpgpu-power-sensors-need-root");
+                "powermetrics: this process is not running as root — macOS CPU/GPU power sensors require it (powermetrics exits with \"must be invoked as the superuser\" for non-root processes). CPU/GPU power will not be collected: run computer-power-tracker elevated (e.g. with sudo); the root LaunchDaemon service (#113) is unaffected — see docs/service-installation.md. The whole-system power sensor (system-0.system_power) is NOT affected — it reads unprivileged ioreg sources (#118). Details: https://github.com/fassnacht/computer-power-tracker#macos-cpgpu-power-sensors-need-root");
             return [];
         }
 

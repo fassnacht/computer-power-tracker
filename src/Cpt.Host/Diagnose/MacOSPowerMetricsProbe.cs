@@ -13,7 +13,7 @@ namespace Cpt.Host.Diagnose;
 /// (spike-verified on the #12 target hardware — a non-root run exits 1 with "powermetrics
 /// must be invoked as the superuser" and empty stdout), so root means the cpu/gpu SoC
 /// power source is reachable and non-root means the one-time-warning remedy path
-/// (elevated run; the root LaunchDaemon service mode is planned, #113).
+/// (elevated run; the root LaunchDaemon service, #113, is unaffected).
 /// <para>
 /// <b>Why the root check and not a tool run:</b> the ticket defines availability as the
 /// root check — the process token is fixed for the process lifetime (#79 rationale: probe
@@ -69,7 +69,7 @@ public sealed class MacOSPowerMetricsProbe : IDiagnoseProbe
                 DiagnoseSourceStatus.PresentNotReadable,
                 "powermetrics is root-gated — this process is not root, so a run would exit \"must be invoked as " +
                 "the superuser\" and cpu/gpu power would not be collected. Remedy: run computer-power-tracker " +
-                "elevated (e.g. with sudo); the root-run LaunchDaemon service mode (planned, #113) is unaffected. " +
+                "elevated (e.g. with sudo); the root-run LaunchDaemon service (#113) is unaffected. " +
                 "The whole-system power sensor (system-0.system_power) is NOT affected — it reads unprivileged " +
                 "ioreg sources (#118).",
                 []);

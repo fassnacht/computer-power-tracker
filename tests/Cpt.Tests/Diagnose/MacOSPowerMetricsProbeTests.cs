@@ -8,8 +8,8 @@ namespace Cpt.Tests.Diagnose;
 /// macOS SoC power probe (ticket #111 — the diagnose mirror of <c>PowerMetricsCollector</c>'s
 /// root gate): the root check drives the verdict — root → powermetrics reachable (the
 /// cpu/gpu dry-run keys the elevated collector would publish), non-root → the
-/// present-but-not-readable remedy path (elevated run; the LaunchDaemon service mode is
-/// planned, #113; the whole-system power sensor is unaffected — #118). The root status is
+/// present-but-not-readable remedy path (elevated run; the root LaunchDaemon service
+/// (#113) and the whole-system power sensor (#118) are unaffected). The root status is
 /// injected through the collector's own <see cref="IRootAccessProbe"/> seam — never real
 /// privileges.
 /// </summary>
@@ -54,7 +54,7 @@ public class MacOSPowerMetricsProbeTests
         Assert.Equal(DiagnoseSourceStatus.PresentNotReadable, source.Status);
         Assert.Empty(source.Keys);
 
-        // The remedy chain: the superuser gate, the elevated-run remedy, the planned
+        // The remedy chain: the superuser gate, the elevated-run remedy, the root
         // LaunchDaemon service (#113) and the unprivileged exception (#118).
         Assert.Contains("must be invoked as the superuser", source.Detail);
         Assert.Contains("sudo", source.Detail);
