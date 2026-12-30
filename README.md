@@ -81,8 +81,8 @@ Sources checked:
   CPU-side sensors additionally need the PawnIO ring0 driver — see
   [Windows requirements](#windows-cpu-power-sensors-need-the-pawnio-driver).
 - **macOS:** SoC power via `powermetrics` (root-gated — the report says whether this process
-  can run it, with the remedy when not: an elevated run; the root LaunchDaemon service mode is
-  planned, #113) and whole-system power via unprivileged `ioreg` AppleSmartBattery telemetry
+  can run it, with the remedy when not: an elevated run; the root LaunchDaemon service, #113,
+  is unaffected) and whole-system power via unprivileged `ioreg` AppleSmartBattery telemetry
   (#118): battery presence and adapter state (`ExternalConnected`/`IsCharging`), the readability
   of the battery facts and the `PowerTelemetryData` block, the source the collector would select
   right now (wall input vs battery discharge vs neither) and its #53 consistency-check state.
@@ -265,10 +265,11 @@ grep computer-power-tracker-linux-x64 SHA256SUMS.txt | shasum -a 256 -c -   # ma
 
 ### Run as a service
 
-CPT also runs as a background **service** on Linux and Windows (#13):
+CPT also runs as a background **service** on Linux and Windows (#13) and macOS (#113):
 
 - **Linux:** a systemd **user service** is the documented default — sensor reads are read-only sysfs access that needs no root, and the config resolves from your home folder; boot-time start without login via `loginctl enable-linger`. The unit template ships at [packaging/systemd/computer-power-tracker.service](packaging/systemd/computer-power-tracker.service); a system-service variant is documented for boot-time/root-sensor cases.
 - **Windows:** native service support (`Microsoft.Extensions.Hosting.WindowsServices` — context-aware, console runs unaffected); the service runs as **LocalSystem**, which satisfies the PawnIO elevation requirement for CPU power sensors.
+- **macOS:** a root **LaunchDaemon** — boot-time, no login needed; it runs the binary as root, which satisfies the powermetrics elevation requirement for CPU/GPU power sensors. The config path is pinned (`CPT_CONFIG_PATH` — a root daemon's `$HOME` is `/var/root`, so the default config path would surprise). The plist template ships at [packaging/launchd/computer-power-tracker.plist](packaging/launchd/computer-power-tracker.plist).
 
 `install.sh` installs the **binary only** — service setup is a separate, deliberate step. Full instructions (install/enable/verify/stop, the user-vs-system decision, troubleshooting): [docs/service-installation.md](docs/service-installation.md).
 
@@ -314,7 +315,8 @@ above — never a fabricated value). The whole-system power sensor below is the 
 it reads unprivileged sources.
 
 **Remedy:** run `computer-power-tracker` elevated (e.g. `sudo computer-power-tracker`).
-The planned macOS service mode (#13) runs as a root LaunchDaemon and is unaffected.
+The macOS service mode (#113) runs as a root LaunchDaemon and is unaffected — see
+[Run as a service](#run-as-a-service).
 
 When elevated, you get `cpu-0.cpu_power` and `gpu-0.gpu_power` (W) — the tool's SoC
 energy-model estimates (its man page documents them as estimates, not metrology). Map

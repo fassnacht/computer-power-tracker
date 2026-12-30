@@ -89,7 +89,7 @@ public static class AppConfigDefaults
           # macOS: CPU/GPU power sensors are read through powermetrics, which must be
           # invoked as the superuser — without elevation CPT collects no CPU/GPU power
           # sensors (it warns once per process): run it elevated (e.g. sudo); the
-          # planned service mode (#13) runs as a root LaunchDaemon and is unaffected.
+          # root LaunchDaemon service (#113) runs as root and is unaffected.
           # The whole-system power sensor (system-0.system_power) is NOT affected — it
           # reads unprivileged ioreg sources (battery discharge / wall input; while the
           # battery charges, the wall reading includes the charging power).

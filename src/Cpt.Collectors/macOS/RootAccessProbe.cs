@@ -5,7 +5,7 @@ namespace Cpt.Collectors.macOS;
 
 /// <summary>
 /// Production <see cref="IRootAccessProbe"/> on top of libc's <c>geteuid()</c> (ticket
-/// #12): the effective uid is THE privilege check — sudo and a root LaunchDaemon (#13)
+/// #12): the effective uid is THE privilege check — sudo and a root LaunchDaemon (#113)
 /// both run with euid 0, and powermetrics' superuser gate keys off the same status.
 /// <para>
 /// <b>Non-macOS safety (the WmiSystemInfo/Ring0DeviceProbe pattern, tickets #36/#79):</b>
