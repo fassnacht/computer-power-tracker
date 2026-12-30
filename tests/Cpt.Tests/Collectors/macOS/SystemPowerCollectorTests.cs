@@ -36,8 +36,17 @@ public class SystemPowerCollectorTests
     /// <paramref name="includeTelemetryBlock"/> = false omits the whole PowerTelemetryData
     /// line. The noise fields (accumulators, a u64-range value, BatteryPower) are always
     /// present — the parser must pick ONLY the trusted fields.
+    /// <para>
+    /// Shared with the diagnose suite (ticket #111): <see cref="Cpt.Tests.Diagnose.MacOSSystemPowerProbeTests"/>
+    /// and the macOS rows of <see cref="Cpt.Tests.Diagnose.MirrorContractTests"/> build their
+    /// dumps through this builder (internal, same assembly) — the #118 collector and the #111
+    /// probe are tested against the SAME fixture shapes. <paramref name="cycleCount"/> is
+    /// diagnose-only (the collector never parses it — #118 scope); <paramref name="includeBatteryNode"/> = false
+    /// models a dump WITHOUT the AppleSmartBattery node (a desktop Mac — the parser's
+    /// node-absent path).
+    /// </para>
     /// </summary>
-    private static string IRegDump(
+    internal static string IRegDump(
         string? externalConnected = null,
         string? isCharging = null,
         string? voltage = null,
@@ -47,8 +56,23 @@ public class SystemPowerCollectorTests
         string? systemCurrentIn = null,
         bool includeTelemetryBlock = true,
         bool includeChildNode = true,
-        string telemetrySpacing = "")
+        string telemetrySpacing = "",
+        string? cycleCount = null,
+        bool includeBatteryNode = true)
     {
+        if (!includeBatteryNode)
+        {
+            // A dump WITHOUT the battery node (desktop Mac): an unrelated node stands in —
+            // the parsers anchor on "<class AppleSmartBattery," and must find nothing.
+            return string.Join("\n",
+            [
+                "+-o AppleACPIPlatformExpert  <class AppleACPIPlatformExpert, id 0x1, registered, matched, active, busy 0 (1 ms), retain 10>",
+                "  | {",
+                "  |   \"IOClass\" = \"AppleACPIPlatformExpert\"",
+                "  | }",
+            ]) + "\n";
+        }
+
         var lines = new List<string>
         {
             RootNodeLine,
@@ -69,6 +93,11 @@ public class SystemPowerCollectorTests
         if (isCharging is not null)
         {
             lines.Add($"  |   \"IsCharging\" = {isCharging}");
+        }
+
+        if (cycleCount is not null)
+        {
+            lines.Add($"  |   \"CycleCount\" = {cycleCount}");
         }
 
         if (includeTelemetryBlock)

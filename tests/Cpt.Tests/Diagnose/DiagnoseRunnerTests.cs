@@ -1,6 +1,7 @@
 using Cpt.Collectors.Windows;
 using Cpt.Host.Diagnose;
 using Cpt.Tests.Collectors.Linux;
+using Cpt.Tests.Collectors.macOS;
 using Cpt.Tests.Collectors.Windows;
 
 namespace Cpt.Tests.Diagnose;
@@ -30,6 +31,7 @@ public class DiagnoseRunnerTests
         var runner = new DiagnoseRunner(
             linux: true,
             windows: false,
+            macos: false,
             seams: new DiagnoseSeams { Sysfs = fixture.Reader, Filesystem = new FakeDiagnoseFilesystem() },
             extraProbes: null);
 
@@ -57,6 +59,7 @@ public class DiagnoseRunnerTests
         var runner = new DiagnoseRunner(
             linux: false,
             windows: true,
+            macos: false,
             seams: new DiagnoseSeams
             {
                 HardwareMonitor = monitor,
@@ -77,16 +80,53 @@ public class DiagnoseRunnerTests
     [Fact]
     public async Task RunAsync_UnsupportedPlatform_ReportsTheGap()
     {
-        var runner = new DiagnoseRunner(linux: false, windows: false, seams: null, extraProbes: null);
+        // No Linux, no Windows, no macOS (ticket #111 added the macOS branch) — the
+        // remaining platforms (BSD & friends) get the gap verdict.
+        var runner = new DiagnoseRunner(linux: false, windows: false, macos: false, seams: null, extraProbes: null);
 
         var report = await runner.RunAsync();
 
         Assert.False(string.IsNullOrWhiteSpace(report.Platform)); // the OS description stands in
         var section = Assert.Single(report.Sections);
         Assert.Equal("Platform support", section.Title);
-        Assert.Contains("macOS support is planned", section.Verdict);
+        Assert.Contains("No power-source probes", section.Verdict);
+        Assert.Contains("nothing can be diagnosed", section.Verdict);
         Assert.Empty(report.WouldPublishKeys);
         Assert.False(report.HasReadablePowerSource);
+    }
+
+    [Fact]
+    public async Task RunAsync_MacOSPlatform_ComposesTheMacOSProbes()
+    {
+        // Ticket #111: the macOS composition — the root-gated SoC probe first, the
+        // unprivileged whole-system power probe second (the #118 sensor's fact report).
+        // The non-root case on a valid on-AC dump: powermetrics is remedy-reported (no
+        // keys), the system-power source IS readable (#118 overrides #46 for it) — the
+        // machine's real posture: one readable power source without elevation.
+        var runner = new DiagnoseRunner(
+            linux: false,
+            windows: false,
+            macos: true,
+            seams: new DiagnoseSeams
+            {
+                RootAccess = new FakeRootAccessProbe(isRoot: false),
+                ProcessRunner = new FakeProcessRunner(SystemPowerCollectorTests.IRegDump(
+                    externalConnected: "Yes",
+                    isCharging: "No",
+                    systemPowerIn: "2695",
+                    systemVoltageIn: "20030",
+                    systemCurrentIn: "134")),
+            },
+            extraProbes: null);
+
+        var report = await runner.RunAsync();
+
+        Assert.Equal("macOS", report.Platform);
+        Assert.Equal(
+            ["macOS SoC power (powermetrics)", "Whole-system power (ioreg AppleSmartBattery)"],
+            report.Sections.Select(section => section.Title));
+        Assert.Equal(["system-0.system_power"], report.WouldPublishKeys);
+        Assert.True(report.HasReadablePowerSource);
     }
 
     [Fact]
@@ -96,6 +136,7 @@ public class DiagnoseRunnerTests
         var runner = new DiagnoseRunner(
             linux: true,
             windows: false,
+            macos: false,
             seams: new DiagnoseSeams { Sysfs = fixture.Reader, Filesystem = new FakeDiagnoseFilesystem() },
             extraProbes: [new ThrowingProbe()]);
 
@@ -117,6 +158,7 @@ public class DiagnoseRunnerTests
         var runner = new DiagnoseRunner(
             linux: true,
             windows: false,
+            macos: false,
             seams: new DiagnoseSeams { Sysfs = fixture.Reader, Filesystem = new FakeDiagnoseFilesystem() },
             extraProbes: null);
 
@@ -130,6 +172,7 @@ public class DiagnoseRunnerTests
         var runner = new DiagnoseRunner(
             linux: false,
             windows: false,
+            macos: false,
             seams: null,
             extraProbes:
             [

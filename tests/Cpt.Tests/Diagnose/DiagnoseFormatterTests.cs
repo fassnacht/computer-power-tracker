@@ -158,7 +158,11 @@ public class DiagnoseFormatterTests
 
         Assert.Contains("Coverage", text);
         Assert.Contains("hardware sensor or counter", text); // N3: keys are backed by sensors/counters ...
-        Assert.Contains("energy-counter deltas", text);      // ... RAPL power being a counter delta, not a direct watt reading
+        Assert.Contains("energy-counter delta", text);        // ... RAPL power being a counter delta, not a direct watt reading
+        Assert.Contains("derivation caveats", text);          // the caveat framing (ticket #111: the note grew platform-specific clauses)
+        Assert.Contains("energy-model estimates", text);      // ... macOS cpu/gpu power being powermetrics estimates, not metrology
+        Assert.Contains("AppleSmartBattery PMU telemetry", text); // ... the macOS system-power key's source (#118)
+        Assert.Contains("empirical consistency check (#53/#118)", text); // ... under the #53 validation
         Assert.Contains("calculated.system.overall", text);  // the #87 formula engine's overall is named ...
         Assert.Contains("config-free by design (#46)", text); // ... and the config-free diagnose posture is stated (no alias resolution here)
         Assert.DoesNotContain("roadmap", text);               // the stale "planned / roadmap Phase 5" framing must not regress
@@ -172,9 +176,11 @@ public class DiagnoseFormatterTests
     [Fact]
     public void Format_UnsupportedPlatformSection_Renders()
     {
+        // The gap verdict's shape on a platform without probes (post-#111: Linux, Windows
+        // AND macOS have probes — the gap is for the remaining platforms).
         var report = new DiagnoseReport(
             "Darwin Kernel Version 99",
-            [new DiagnoseSection("Platform support", "No power-source probes for Darwin yet — macOS support is planned.", [])],
+            [new DiagnoseSection("Platform support", "No power-source probes for Darwin yet — nothing can be diagnosed on this platform.", [])],
             []);
 
         var text = DiagnoseFormatter.Format(report);

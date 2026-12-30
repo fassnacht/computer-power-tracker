@@ -19,8 +19,11 @@ public static class DiagnoseFormatter
 
     private const string CoverageNote = """
         Directly measured: every sensor key above is backed by a hardware sensor or counter
-        on this machine (RAPL power is derived from energy-counter deltas over the sampling
-        interval, not a direct watt reading).
+        on this machine — with derivation caveats: RAPL power is an energy-counter delta over
+        the sampling interval (not a direct watt reading); the macOS cpu/gpu keys are
+        powermetrics energy-model estimates (SoC subsystem estimates, not metrology), and the
+        macOS system-power key reads AppleSmartBattery PMU telemetry — wall input or battery
+        discharge — under an empirical consistency check (#53/#118).
         Not measured: the overall power draw is a fixed formula — the ONE sensor mapped to
         each formula part (the aliases config) divided by the VRM efficiency, plus fixed
         watts for components without sensors (RAM, storage, fans, USB) — published as
